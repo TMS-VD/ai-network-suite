@@ -1,0 +1,149 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- 测试夹具：小型园区拓扑（结构仿照 Packet Tracer 8.2.2 解密 XML） -->
+<PACKETTRACER5>
+  <VERSION>6.1.0.0073</VERSION>
+  <NETWORK>
+    <DEVICES>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="2950-24">Switch</TYPE>
+          <NAME translate="true">SW1</NAME>
+          <POWER>true</POWER>
+          <MODULE>
+            <TYPE>eNonRemovableModule</TYPE>
+            <MODEL />
+            <SLOT>
+              <TYPE>eChassis</TYPE>
+              <MODULE>
+                <TYPE>eChassis</TYPE>
+                <MODEL>WS-C2950-24</MODEL>
+                <PORT><TYPE>eCopperFastEthernet</TYPE><POWER>true</POWER><MACADDRESS>0001.6364.0B01</MACADDRESS><IP /><SUBNET /></PORT>
+                <PORT><TYPE>eCopperFastEthernet</TYPE><POWER>true</POWER><MACADDRESS>0001.6364.0B02</MACADDRESS><IP /><SUBNET /></PORT>
+                <PORT><TYPE>eCopperFastEthernet</TYPE><POWER>true</POWER><MACADDRESS>0001.6364.0B18</MACADDRESS><IP /><SUBNET /></PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+        </ENGINE>
+      </DEVICE>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="PC-PT">Pc</TYPE>
+          <NAME translate="true">PC1</NAME>
+          <POWER>true</POWER>
+          <MODULE>
+            <TYPE>eNonRemovableModule</TYPE>
+            <MODEL />
+            <SLOT>
+              <TYPE>ePtHostModule</TYPE>
+              <MODULE>
+                <TYPE>ePtHostModule</TYPE>
+                <MODEL>PT-HOST-NM-1CFE</MODEL>
+                <PORT>
+                  <TYPE>eCopperFastEthernet</TYPE>
+                  <POWER>true</POWER>
+                  <MACADDRESS>0040.0B75.D598</MACADDRESS>
+                  <IP>192.168.1.2</IP>
+                  <SUBNET>255.255.255.0</SUBNET>
+                  <PORT_GATEWAY>192.168.1.1</PORT_GATEWAY>
+                </PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+        </ENGINE>
+      </DEVICE>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="PC-PT">Pc</TYPE>
+          <NAME translate="true">PC2</NAME>
+          <POWER>true</POWER>
+          <MODULE>
+            <TYPE>eNonRemovableModule</TYPE>
+            <MODEL />
+            <SLOT>
+              <TYPE>ePtHostModule</TYPE>
+              <MODULE>
+                <TYPE>ePtHostModule</TYPE>
+                <MODEL>PT-HOST-NM-1CFE</MODEL>
+                <PORT>
+                  <TYPE>eCopperFastEthernet</TYPE>
+                  <POWER>true</POWER>
+                  <MACADDRESS>0040.0B75.D599</MACADDRESS>
+                  <IP>192.168.1.3</IP>
+                  <SUBNET>255.255.255.0</SUBNET>
+                  <PORT_GATEWAY>192.168.1.1</PORT_GATEWAY>
+                </PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+        </ENGINE>
+      </DEVICE>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="1841">Router</TYPE>
+          <NAME translate="true">R1</NAME>
+          <POWER>true</POWER>
+          <MODULE>
+            <TYPE>eNonRemovableModule</TYPE>
+            <MODEL />
+            <SLOT>
+              <TYPE>eChassis</TYPE>
+              <MODULE>
+                <TYPE>eChassis</TYPE>
+                <MODEL>1841</MODEL>
+                <PORT>
+                  <TYPE>eCopperFastEthernet</TYPE>
+                  <POWER>true</POWER>
+                  <MACADDRESS>000C.8501.0101</MACADDRESS>
+                  <IP>192.168.1.1</IP>
+                  <SUBNET>255.255.255.0</SUBNET>
+                </PORT>
+                <PORT>
+                  <TYPE>eCopperFastEthernet</TYPE>
+                  <POWER>true</POWER>
+                  <MACADDRESS>000C.8501.0102</MACADDRESS>
+                  <IP>10.0.0.1</IP>
+                  <SUBNET>255.255.255.0</SUBNET>
+                </PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+        </ENGINE>
+      </DEVICE>
+    </DEVICES>
+    <LINKS>
+      <LINK>
+        <TYPE>eCopper</TYPE>
+        <CABLE>
+          <LENGTH>0</LENGTH>
+          <FROM>0</FROM>
+          <PORT>FastEthernet0/1</PORT>
+          <TO>1</TO>
+          <PORT>FastEthernet0</PORT>
+          <TYPE>eStraightThrough</TYPE>
+        </CABLE>
+      </LINK>
+      <LINK>
+        <TYPE>eCopper</TYPE>
+        <CABLE>
+          <LENGTH>0</LENGTH>
+          <FROM>0</FROM>
+          <PORT>FastEthernet0/2</PORT>
+          <TO>2</TO>
+          <PORT>FastEthernet0</PORT>
+          <TYPE>eStraightThrough</TYPE>
+        </CABLE>
+      </LINK>
+      <LINK>
+        <TYPE>eCopper</TYPE>
+        <CABLE>
+          <LENGTH>0</LENGTH>
+          <FROM>0</FROM>
+          <PORT>FastEthernet0/24</PORT>
+          <TO>3</TO>
+          <PORT>FastEthernet0/0</PORT>
+          <TYPE>eStraightThrough</TYPE>
+        </CABLE>
+      </LINK>
+    </LINKS>
+  </NETWORK>
+</PACKETTRACER5>

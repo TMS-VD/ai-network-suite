@@ -1,0 +1,32 @@
+{
+  "devices": [
+    {
+      "name": "SW1",
+      "type": "switch",
+      "config": [
+        "hostname SW1",
+        "vlan 10",
+        "name VLAN10",
+        "exit",
+        "interface FastEthernet0/1",
+        "switchport mode access",
+        "switchport access vlan 10",
+        "exit",
+        "interface FastEthernet0/2",
+        "switchport mode access",
+        "switchport access vlan 10",
+        "exit",
+        "enable",
+        "configure terminal",
+        "end",
+        "write memory"
+      ]
+    },
+    { "name": "PC1", "type": "pc" },
+    { "name": "PC2", "type": "pc" }
+  ],
+  "links": [
+    { "src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0" },
+    { "src": "SW1", "src_port": "FastEthernet0/2", "dst": "PC2", "dst_port": "FastEthernet0" }
+  ]
+}

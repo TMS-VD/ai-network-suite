@@ -1,0 +1,19 @@
+{
+  "devices": [
+    { "name": "SW1", "type": "switch" },
+    { "name": "R1", "type": "router" },
+    { "name": "PC1", "type": "pc" },
+    { "name": "PC2", "type": "pc" }
+  ],
+  "interfaces": [
+    { "device": "SW1", "port": "f0/1", "vlan": 10, "ip": null },
+    { "device": "SW1", "port": "f0/2", "vlan": 10, "ip": null },
+    { "device": "R1", "port": "g0/0", "ip": "192.168.1.1/24" },
+    { "device": "R1", "port": "g0/1", "ip": "10.0.0.1/24" }
+  ],
+  "connections": [
+    { "src": "PC1", "dst": "SW1" },
+    { "src": "PC2", "dst": "SW1" },
+    { "src": "SW1", "dst": "R1" }
+  ]
+}

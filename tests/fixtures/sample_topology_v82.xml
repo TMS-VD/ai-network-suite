@@ -1,0 +1,105 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- 测试夹具：Packet Tracer 8.2 格式（save-ref-id 引用 + 非网络设备） -->
+<PACKETTRACER5>
+  <VERSION>8.2.0.0162</VERSION>
+  <NETWORK>
+    <DEVICES>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="2811">Router</TYPE>
+          <NAME translate="true">R1</NAME>
+          <MODULE>
+            <SLOT>
+              <MODULE>
+                <PORT><TYPE>eCopperFastEthernet</TYPE><IP>192.168.1.1</IP><SUBNET>255.255.255.0</SUBNET></PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+          <SAVE_REF_ID>save-ref-id:111</SAVE_REF_ID>
+        </ENGINE>
+      </DEVICE>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="2960-24TT">Switch</TYPE>
+          <NAME translate="true">SW1</NAME>
+          <MODULE>
+            <SLOT>
+              <MODULE>
+                <PORT><TYPE>eCopperFastEthernet</TYPE></PORT>
+                <PORT><TYPE>eCopperFastEthernet</TYPE></PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+          <SAVE_REF_ID>save-ref-id:222</SAVE_REF_ID>
+        </ENGINE>
+      </DEVICE>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="Power Distribution Device">Power Distribution Device</TYPE>
+          <NAME translate="true">PDU1</NAME>
+          <MODULE />
+          <SAVE_REF_ID>save-ref-id:333</SAVE_REF_ID>
+        </ENGINE>
+      </DEVICE>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="1841">Router</TYPE>
+          <NAME translate="true">R2</NAME>
+          <MODULE>
+            <SLOT>
+              <MODULE>
+                <PORT><TYPE>eCopperFastEthernet</TYPE></PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+          <RUNNINGCONFIG>
+            <LINE>!</LINE>
+            <LINE>hostname R2</LINE>
+            <LINE>interface FastEthernet0/1</LINE>
+            <LINE>ip address 172.16.0.1 255.255.255.0</LINE>
+            <LINE>!</LINE>
+          </RUNNINGCONFIG>
+          <SAVE_REF_ID>save-ref-id:555</SAVE_REF_ID>
+        </ENGINE>
+      </DEVICE>
+      <DEVICE>
+        <ENGINE>
+          <TYPE customModel="" model="PC-PT">Pc</TYPE>
+          <NAME translate="true">PC1</NAME>
+          <MODULE>
+            <SLOT>
+              <MODULE>
+                <PORT><TYPE>eCopperFastEthernet</TYPE><IP>192.168.1.10</IP><SUBNET>255.255.255.0</SUBNET></PORT>
+              </MODULE>
+            </SLOT>
+          </MODULE>
+          <SAVE_REF_ID>save-ref-id:444</SAVE_REF_ID>
+        </ENGINE>
+      </DEVICE>
+    </DEVICES>
+    <LINKS>
+      <LINK>
+        <TYPE>eCopper</TYPE>
+        <CABLE>
+          <LENGTH>1</LENGTH>
+          <FUNCTIONAL>true</FUNCTIONAL>
+          <FROM>save-ref-id:111</FROM>
+          <PORT>FastEthernet0/0</PORT>
+          <TO>save-ref-id:222</TO>
+          <PORT>FastEthernet0/1</PORT>
+        </CABLE>
+      </LINK>
+      <LINK>
+        <TYPE>eCopper</TYPE>
+        <CABLE>
+          <LENGTH>1</LENGTH>
+          <FUNCTIONAL>true</FUNCTIONAL>
+          <FROM>save-ref-id:222</FROM>
+          <PORT>FastEthernet0/2</PORT>
+          <TO>save-ref-id:444</TO>
+          <PORT>FastEthernet0</PORT>
+        </CABLE>
+      </LINK>
+    </LINKS>
+  </NETWORK>
+</PACKETTRACER5>

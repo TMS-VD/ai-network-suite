@@ -1,0 +1,286 @@
+"""质量提升机制测试：场景模板、防呆检查、ISP 默认路由注入、模板银行。"""
+
+import os
+import unittest
+from pathlib import Path
+
+import topology_builder as tb
+import topology_quality as tq
+import topology_scenarios as ts
+
+PROJECT = Path(__file__).resolve().parent.parent
+SKELETON = PROJECT / "data" / "skeleton_82.pkt"
+OUT = PROJECT / "out"
+
+
+class TestScenarios(unittest.TestCase):
+    def test_has_recommended_scenario(self):
+        titles = [t for t, _ in ts.SCENARIOS]
+        self.assertIn("中型公司（高可用三层架构，推荐）", titles)
+        self.assertIn("自定义", titles)
+
+    def test_scenario_texts_nonempty_except_custom(self):
+        for title, text in ts.SCENARIOS:
+            if title != "自定义":
+                self.assertTrue(len(text) > 50, f"{title} 提示词过短")
+
+
+class TestQualityCheck(unittest.TestCase):
+    def test_no_core_with_two_switches_warns(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"},
+                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/0"},
+                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/1"},
+            ],
+        }
+        warns = tq.check_topology_quality(spec)
+        joined = "\n".join(warns)
+        self.assertIn("核心", joined)
+        self.assertIn("直连", joined)
+
+    def test_core_present_no_core_warning(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
+                {"src": "CoreSW", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/0"},
+            ],
+        }
+        warns = "\n".join(tq.check_topology_quality(spec))
+        self.assertNotIn("缺少核心", warns)
+
+    def test_missing_server_warns_for_larger_topo(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"}, {"name": "PC2", "type": "pc"},
+            ],
+            "links": [],
+        }
+        warns = "\n".join(tq.check_topology_quality(spec))
+        self.assertIn("Server", warns)
+
+    def test_server_present_no_server_warning(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"}, {"name": "SRV1", "type": "server"},
+            ],
+            "links": [],
+        }
+        warns = "\n".join(tq.check_topology_quality(spec))
+        self.assertNotIn("缺少 Server", warns)
+
+    def test_pc_direct_to_isp_is_severe_warning(self):
+        """内网 PC 直连 ISP 必须给出严重警告。"""
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"}, {"name": "ISP1", "type": "router"},
+                {"name": "PC1", "type": "pc"}, {"name": "PC3", "type": "pc"},
+            ],
+            "links": [
+                {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "FastEthernet0/1"},
+                {"src": "PC3", "src_port": "FastEthernet0", "dst": "ISP1", "dst_port": "FastEthernet0/1"},
+            ],
+        }
+        warns = "\n".join(tq.check_topology_quality(spec))
+        self.assertIn("PC3", warns)
+        self.assertIn("严重", warns)
+        self.assertIn("ISP1", warns)
+
+    def test_daisy_chain_switch_warns_dual_uplink_ok(self):
+        """接入交换机串联（SW1->SW2->Core）应警告；双上行直连则不警告。"""
+        chain = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "SW2", "dst_port": "FastEthernet0/1"},
+                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
+            ],
+        }
+        chain_warns = "\n".join(tq.check_topology_quality(chain))
+        self.assertIn("SW1", chain_warns)
+        self.assertIn("串联", chain_warns)
+
+        dual = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
+                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/2"},
+            ],
+        }
+        dual_warns = "\n".join(tq.check_topology_quality(dual))
+        self.assertNotIn("串联", dual_warns)
+
+    def test_triangle_loop_warning(self):
+        """接入交换机之间互连（三角形环路）应警告；双星型则不警告。"""
+        tri = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
+                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/2"},
+                {"src": "SW1", "src_port": "FastEthernet0/23", "dst": "SW2", "dst_port": "FastEthernet0/23"},
+            ],
+        }
+        warns = "\n".join(tq.check_topology_quality(tri))
+        self.assertIn("环路", warns)
+        self.assertIn("SW1", warns)
+
+        star = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
+                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/2"},
+            ],
+        }
+        self.assertNotIn("环路", "\n".join(tq.check_topology_quality(star)))
+
+
+class TestSanitizeTopology(unittest.TestCase):
+    """确定性拓扑修复：修正 LLM 布线错误。"""
+
+    SPEC = {
+        "devices": [
+            {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+            {"name": "FW1", "type": "router"}, {"name": "ISP1", "type": "router"},
+            {"name": "PC1", "type": "pc"}, {"name": "PC3", "type": "pc"}, {"name": "SRV1", "type": "server"},
+        ],
+        "links": [
+            {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "SW2", "dst_port": "FastEthernet0/24"},
+            {"src": "PC3", "src_port": "FastEthernet0", "dst": "CoreSW", "dst_port": "FastEthernet0/5"},
+            {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "FastEthernet0/1"},
+            {"src": "SRV1", "src_port": "FastEthernet0", "dst": "ISP1", "dst_port": "FastEthernet0/1"},
+        ],
+    }
+
+    def test_removes_access_switch_interconnect(self):
+        fixed = tq.sanitize_topology(self.SPEC)
+        self.assertFalse(any({l["src"], l["dst"]} == {"SW1", "SW2"} for l in fixed["links"]))
+        self.assertTrue(any("已移除" in w for w in fixed["warnings"]))
+
+    def test_rewires_hosts_off_core_and_edge(self):
+        fixed = tq.sanitize_topology(self.SPEC)
+        pc3 = next(l for l in fixed["links"] if l["src"] == "PC3" or l["dst"] == "PC3")
+        sw_end = pc3["dst"] if pc3["src"] == "PC3" else pc3["src"]
+        self.assertEqual(sw_end, "SW1")  # PC 从核心改接接入交换机
+        srv = next(l for l in fixed["links"] if l["src"] == "SRV1" or l["dst"] == "SRV1")
+        self.assertNotIn("ISP1", (srv["src"], srv["dst"]))
+        self.assertIn("CoreSW", (srv["src"], srv["dst"]))  # Server 从路由器改接核心
+        self.assertTrue(any("改接" in w for w in fixed["warnings"]))
+
+    def test_server_on_core_is_kept(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "SRV1", "type": "server"},
+            ],
+            "links": [{"src": "SRV1", "src_port": "FastEthernet0", "dst": "CoreSW", "dst_port": "FastEthernet0/6"}],
+        }
+        fixed = tq.sanitize_topology(spec)
+        self.assertEqual(len(fixed["links"]), 1)
+        self.assertTrue(any(l["src"] == "SRV1" and l["dst"] == "CoreSW" for l in fixed["links"]))
+
+    def test_keeps_valid_links_and_assigns_free_ports(self):
+        fixed = tq.sanitize_topology(self.SPEC)
+        self.assertTrue(any(l["src"] == "PC1" and l["dst"] == "SW1" for l in fixed["links"]))
+        pc1 = next(l for l in fixed["links"] if l["src"] == "PC1")
+        pc3 = next(l for l in fixed["links"] if l["src"] == "PC3")
+        self.assertEqual(pc1["dst_port"], "FastEthernet0/1")
+        self.assertEqual(pc3["dst_port"], "FastEthernet0/2")  # 端口不冲突
+
+
+class TestIspDefaultRoute(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "config": ["hostname SW1"]},
+                {"name": "FW1", "type": "router", "config": ["hostname FW1"]},
+                {"name": "ISP1", "type": "router", "config": ["hostname ISP1", "interface FastEthernet0/0"]},
+                {"name": "PC1", "type": "pc", "config": []},
+            ],
+            "links": [
+                {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "FastEthernet0/1"},
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/0"},
+                {"src": "FW1", "src_port": "FastEthernet0/1", "dst": "ISP1", "dst_port": "FastEthernet0/0"},
+            ],
+        }
+        OUT.mkdir(exist_ok=True)
+        cls.pkt = OUT / "_isp_test.pkt"
+        tb.build_pkt(cls.spec, skeleton_path=str(SKELETON), out_path=str(cls.pkt))
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.pkt.exists():
+            cls.pkt.unlink()
+
+    def test_isp_gets_default_route(self):
+        result = tb.verify_pkt(str(self.pkt))
+        isp = next(d for d in result["devices"] if d["name"] == "ISP1")
+        joined = "\n".join(isp["config_lines"])
+        self.assertIn("ip route 0.0.0.0 0.0.0.0 FastEthernet0/0", joined)
+
+    def test_fw_unchanged(self):
+        result = tb.verify_pkt(str(self.pkt))
+        fw = next(d for d in result["devices"] if d["name"] == "FW1")
+        self.assertNotIn("ip route 0.0.0.0", "\n".join(fw["config_lines"]))
+
+
+class TestTemplateBank(unittest.TestCase):
+    def test_bank_has_seeded_models(self):
+        bank = tb._bank_templates()
+        keys = " ".join(bank.keys())
+        self.assertIn("2960", keys)
+        self.assertIn("2811", keys)
+        self.assertIn("pc-pt", keys)
+
+    def test_server_missing_template_gives_guidance(self):
+        """未知型号且类型无骨架回退时给出 collect_templates 引导。"""
+        spec = {"devices": [{"name": "X", "type": "server", "model": "NoSuchModel"}], "links": []}
+        with self.assertRaises(ValueError) as ctx:
+            tb.build_pkt(spec, skeleton_path=str(SKELETON))
+        self.assertIn("collect_templates", str(ctx.exception))
+
+    def test_server_requires_imported_template(self):
+        """server 类型依赖模板银行中的 Server-PT（8.2.0 格式）；已导入则直接生成。"""
+        spec = {"devices": [{"name": "SRV1", "type": "server"}], "links": []}
+        bank = tb._bank_templates()
+        if any("server-pt" in k for k in bank):
+            out = OUT / "_srv_test.pkt"
+            tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))
+            r = tb.verify_pkt(str(out))
+            self.assertEqual(next(d for d in r["devices"])["type"], "Server")
+            out.unlink()
+        else:
+            with self.assertRaises(ValueError) as ctx:
+                tb.build_pkt(spec, skeleton_path=str(SKELETON))
+            self.assertIn("collect_templates", str(ctx.exception))
+
+    def test_model_hint_picks_3560_or_falls_back(self):
+        """3560-24PS 模板已导入时生成三层交换机；未导入时回退 2960 不报错。"""
+        spec = {"devices": [{"name": "CoreSW", "type": "switch", "model": "3560-24PS"}], "links": []}
+        out = OUT / "_core_test.pkt"
+        tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))
+        r = tb.verify_pkt(str(out))
+        t = next(d for d in r["devices"])["type"]
+        self.assertIn(t, ("MultiLayerSwitch", "Switch"))
+        out.unlink()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
