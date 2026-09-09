@@ -1,0 +1,622 @@
+"""AI 交互层：自然语言 <-> 结构化数据（整合版，双能力）。
+
+能力 1（读拓扑 -> 配置）：.pkt 拓扑摘要 + 自然语言 -> 每台设备配置命令。
+能力 2（自然语言 -> 拓扑）：自然语言 -> 拓扑规格 JSON（供 topology_builder
+生成带配置的 .pkt）。
+
+API 配置来源（优先级从高到低）：
+  config_file（GUI 自提供 API 的 config.json）
+  > 环境变量 DEEPSEEK_API_BASE / DEEPSEEK_API_KEY / DEEPSEEK_MODEL
+  > 项目根目录 .env（python-dotenv 加载）
+  > 内置默认值（base=https://api.deepseek.com/v1, model=deepseek-chat）
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from typing import Any
+
+import requests
+from dotenv import load_dotenv
+
+import api_providers
+from models import validate_topology
+
+DEFAULT_API_BASE = "https://api.deepseek.com/v1"
+DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_SUBNET = "192.168.1.0/24"
+
+# 拓扑驱动的逐设备配置生成提示词（设计调整后的主流程）
+TOPO_SYSTEM_PROMPT = """你是一名资深网络工程师与配置专家。下面会给出一份 Cisco Packet Tracer 拓扑摘要（设备、端口、IP、连接关系），以及用户的配置需求。
+
+你的任务：基于该拓扑，为每台网络设备生成完整、可直接粘贴进 Cisco Packet Tracer 设备的 Cisco IOS 配置命令，并输出严格的 JSON：
+
+{"devices": [{"name": "<设备名>", "type": "switch|router|pc|server", "config": ["<命令1>", "<命令2>", ...]}]}
+
+规则：
+1. 只输出 JSON，禁止任何解释、注释、前言或 Markdown 代码围栏。
+2. 设备名必须与拓扑摘要中的设备名完全一致；只为拓扑中真实存在的设备生成配置。
+3. 主机（PC/Server）不需要 IOS 配置：config 给空数组 []。
+4. config 中每条命令是完整的一行 Cisco IOS 命令（完整拼写，不用简写变体），层级用缩进体现。
+5. 每台设备的 config 必须以 "enable" 开始、以 "end" 结束；模式切换使用 "exit"。
+6. 严格遵循用户需求：VLAN 编号、IP 网段、路由协议（OSPF/RIP/静态路由）、DHCP 等，缺什么补什么。
+7. 端口名必须使用拓扑摘要中的端口名（如 FastEthernet0/1）；已在拓扑中配置的 IP 必须沿用；未配置的按用户需求规划，用户未指定网段时默认 192.168.1.0/24 并给出每台设备的地址规划。
+8. 交换机划分 VLAN 时：创建 vlan 块，并把对应接入端口划入 VLAN；涉及跨 VLAN 互通时按拓扑实际设备给出合理方案。
+9. 输出必须完整、可执行，覆盖用户的全部需求，不追问。
+10. 主机（PC）必须获得可用的 IP 地址方案，否则仿真无法互通：若拓扑中有路由器/三层设备，请为其配置 DHCP 服务（ip dhcp pool LAN / network <网段> / default-router <网关> / dns-server 8.8.8.8 / exit），并在每台 PC 的 config 里给出说明注释（如 ! PC1: 通过 DHCP 获取 192.168.1.x，网关 192.168.1.1）。
+11. 若设备扮演防火墙角色（设备名含 FW/Firewall/Firewall 或用户需求提到"防火墙"），必须配置 NAT（interface 上 ip nat inside / ip nat outside + access-list + ip nat inside source list ... overload）+ 默认路由 + **回程静态路由指向各内网网段（经核心交换机网关，如 ip route 192.168.10.0 255.255.255.0 192.168.100.1）**；若拓扑含多台交换机且需求涉及多个 VLAN/网段，核心交换机需配置 SVI（interface vlan N / ip address）做 VLAN 间路由，接入交换机到核心的端口用 switchport mode trunk。
+12. **三层交换机（型号含 3560 / MultiLayerSwitch 等）绝不能跳过配置**：必须输出 ip routing；为每个 VLAN 配置 interface vlan N / ip address 作为网关；与服务器/路由器相连的接口正确放行；这是全网互通的枢纽，缺它所有 VLAN 都会成为孤岛。
+13. **若拓扑中有 Server**：给 Server 输出配置注释（建议静态 IP，如 192.168.10.254/24，并提示用户在 CPT 中双击 Server → Services → DHCP/DNS 配置地址池）；同时在核心/三层设备的每个 VLAN SVI 上配置 ip helper-address <Server IP>，使 PC 的 DHCP 请求能到达服务器。
+14. **接入交换机双上行到核心时**：两条上联链路配置 EtherChannel（interface range FastEthernet0/23-24 + channel-group 1 mode on + switchport mode trunk），核心侧对应接口同样配置 channel-group，实现真正的高可用与带宽利用（否则 STP 会阻塞一条链路）。
+15. **ISP/出口路由器**：配置 Loopback0（模拟公网地址，如 8.8.8.8/32）与默认路由（ip route 0.0.0.0 0.0.0.0 <出口接口>），并配置回程静态路由指向内网网段。"""
+
+SYSTEM_PROMPT = """你是一名网络配置专家。用户会用自然语言描述网络拓扑需求，你必须将其转换为严格的 JSON 对象，用于生成 Cisco IOS 配置命令。
+
+输出 JSON 必须完全符合以下结构（只允许输出一个 JSON 对象，禁止任何解释性文字、前言、注释或 Markdown 代码围栏）：
+
+{
+  "devices": [{"name": "<设备名>", "type": "switch|router|pc"}],
+  "interfaces": [{"device": "<所属设备名>", "port": "<端口>", "vlan": <整数或null>, "ip": "<a.b.c.d/前缀> 或 null"}],
+  "connections": [{"src": "<设备名>", "dst": "<设备名>"}]
+}
+
+规则：
+1. 只输出 JSON，禁止输出任何解释、注释、前言或 Markdown 代码围栏。
+2. 设备类型只能是 switch（交换机）、router（路由器）、pc（主机）。
+3. 端口名使用 Cisco 习惯写法，如 f0/1、f0/2、g0/0、g0/1；同一台设备内端口不得重复。
+4. 用户明确提到 VLAN 时必须保留其编号；未提到时 vlan 填 null（生成时默认 VLAN 1）。
+5. 用户未指定 IP 网段时，必须默认使用 192.168.1.0/24，并为各接口按顺序分配 192.168.1.1、192.168.1.2……（带 /24 前缀），且必须体现在 JSON 的 ip 字段中。
+6. interfaces 的 device 字段必须引用 devices 中已存在的设备名；交换机接入端口通常无需 ip（填 null），路由器/三层接口才需要 ip。
+7. connections 的 src/dst 必须引用 devices 中已存在的设备名，表达用户要求的设备间连接关系（如 PC 连到交换机、交换机连到路由器）。
+8. 用户的自然语言只描述网络拓扑，不涉及设备密码、用户名等无关内容；无法理解的需求按上述规则输出最合理的 JSON，不要追问。"""
+
+# 剥离 Markdown 代码围栏（兜底，防止模型输出 ```json ... ```）
+_JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$")
+
+
+def load_config(config_file: str | None = None) -> dict[str, str]:
+    """读取 AI 接口配置。
+
+    Args:
+        config_file: 可选 JSON 配置文件（第二阶段 GUI 使用，优先级最高）。
+
+    Returns:
+        {"api_base": ..., "api_key": ..., "model": ...}
+    """
+    load_dotenv()  # 读取项目根目录 .env（不覆盖已存在的环境变量）
+    cfg = {
+        "api_base": os.environ.get("DEEPSEEK_API_BASE", DEFAULT_API_BASE),
+        "api_key": os.environ.get("DEEPSEEK_API_KEY", ""),
+        "model": os.environ.get("DEEPSEEK_MODEL", DEFAULT_MODEL),
+    }
+    if config_file and os.path.isfile(config_file):
+        try:
+            with open(config_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for key in ("api_base", "api_key", "model"):
+                value = data.get(key)
+                if isinstance(value, str) and value.strip():
+                    cfg[key] = value.strip()
+        except (OSError, json.JSONDecodeError):
+            pass  # 配置文件损坏时静默回退到环境变量
+    return cfg
+
+
+def _extract_json_text(content: str) -> str:
+    """清理模型输出，返回纯 JSON 文本。
+
+    依次兜底：
+      1) 去空白、剥掉位于首/尾的 Markdown 代码围栏（```json ... ```）；
+      2) 若首尾仍有杂文（模型加了前言/解释），取首个 '{' 到末个 '}' 之间的内容。
+    """
+    text = content.strip()
+    text = _JSON_FENCE_RE.sub("", text).strip()
+    if text and not text.startswith("{"):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start:end + 1]
+    return text.strip()
+
+
+def _chat_json(
+    messages: list[dict[str, str]],
+    cfg: dict[str, str],
+    timeout: int,
+    max_tokens: int = 4096,
+) -> dict[str, Any]:
+    """调用 DeepSeek 并稳健解析 JSON：杂文剥离 + 失败自动重试（最多 3 次）。
+
+    重试策略（应对 DeepSeek 服务端偶发空响应/非 JSON 输出）：
+      - 交替启用/关闭 response_format=json_object（json_object 模式偶发空响应，
+        重试时去掉该参数是重要缓解手段，模型仍会按提示词输出 JSON）；
+      - 空内容与解析失败均重试，间隔 1 秒。
+
+    Raises:
+        RuntimeError: 未配置 key / 接口失败 / 多次尝试仍失败（错误信息附带
+            模型原始返回预览或给出可操作建议）。
+    """
+    last_content = ""
+    for attempt in range(3):
+        json_mode = attempt % 2 == 0  # True, False, True
+        content = _chat(messages, cfg, timeout, max_tokens=max_tokens, json_mode=json_mode)
+        last_content = content or ""
+        if not str(last_content).strip():
+            time.sleep(1.0)  # 空内容：短暂等待后重试
+            continue
+        try:
+            return json.loads(_extract_json_text(str(content)))
+        except json.JSONDecodeError:
+            time.sleep(0.8)
+            continue
+    if not str(last_content).strip():
+        raise RuntimeError(
+            "DeepSeek 连续 3 次返回空内容（服务端偶发问题或代理干扰）。请稍后重试；"
+            "若持续发生，请检查 API 余额与代理（Clash）设置后重试。"
+        )
+    preview = str(last_content).strip()[:200]
+    raise RuntimeError(
+        f"DeepSeek 返回内容不是合法 JSON（已重试 3 次）。模型原始返回预览: {preview!r}"
+    )
+
+
+def normalize_and_validate(data: dict[str, Any]) -> dict[str, Any]:
+    """Pydantic 校验 + 缺省 IP 网段补全（检查点 2 的确定性保障）。
+
+    任何缺少 ip 的接口按 192.168.1.1、192.168.1.2…… 顺序补全，
+    并写回返回的 JSON（体现"体现在 JSON 中"的要求）。
+
+    Raises:
+        pydantic.ValidationError: 结构不合法。
+    """
+    topology = validate_topology(data)
+    interfaces = [i.model_dump() for i in topology.interfaces]
+    used: set[int] = set()
+    for iface in interfaces:
+        ip = iface.get("ip") or ""
+        m = re.match(r"192\.168\.1\.(\d+)", ip)
+        if m:
+            used.add(int(m.group(1)))
+    idx = 1
+    for iface in interfaces:
+        if not iface.get("ip"):
+            while idx in used:
+                idx += 1
+            iface["ip"] = f"192.168.1.{idx}/24"
+            used.add(idx)
+            idx += 1
+    return {
+        "devices": [d.model_dump() for d in topology.devices],
+        "interfaces": interfaces,
+        "connections": [c.model_dump() for c in topology.connections],
+    }
+
+
+def _misconfig_hints(cfg: dict[str, str]) -> list[str]:
+    """针对常见 API 配置错误给出中文提示（仅在请求失败时附加到错误信息）。"""
+    hints: list[str] = []
+    base = (cfg.get("api_base") or "").strip().lower()
+    if "anthropic" in base or base.endswith("/messages"):
+        hints.append(
+            "你填写的是 Anthropic 兼容端点；本工具使用 OpenAI 兼容接口（POST <base>/chat/completions）。"
+            "DeepSeek 官方 OpenAI 兼容地址为 https://api.deepseek.com/v1"
+        )
+    if "/chat/completions" in base:
+        hints.append("服务地址不要包含 /chat/completions 路径，填到 https://api.deepseek.com/v1 这种级别即可")
+    model = (cfg.get("model") or "").strip()
+    if model and base:
+        provider = api_providers.infer_provider(base)
+        p = api_providers.provider_by_id(provider) if provider else None
+        if p and not p.get("custom") and p.get("models") and model not in p["models"]:
+            hints.append(
+                f"模型名 {model!r} 不在 {p['name']} 的常用列表（{', '.join(p['models'])}）中；"
+                "若接口报『模型不存在/400』，请改选列表中的模型"
+            )
+    return hints
+
+
+def _chat(
+    messages: list[dict[str, str]],
+    cfg: dict[str, str],
+    timeout: int,
+    max_tokens: int = 4096,
+    json_mode: bool = True,
+) -> str:
+    """调用 DeepSeek chat completions，返回模型输出的 content 文本。
+
+    Args:
+        json_mode: 是否启用 response_format=json_object（JSON 模式要求提示词
+            中含 "json" 字样，否则 DeepSeek 会返回 400；连接测试请传 False）。
+
+    Raises:
+        RuntimeError: 未配置 key / 接口调用失败 / 返回结构异常。
+    """
+    api_key = cfg.get("api_key", "")
+    if not api_key:
+        raise RuntimeError("未配置 DEEPSEEK_API_KEY（请在 .env 中设置，或使用 --offline 本地解析）")
+    url = f"{cfg['api_base'].rstrip('/')}/chat/completions"
+    payload: dict = {
+        "model": cfg.get("model") or DEFAULT_MODEL,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": max_tokens,
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    try:
+        resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
+        resp.raise_for_status()
+    except requests.RequestException as exc:
+        hints = _misconfig_hints(cfg)
+        suffix = "\n提示: " + "；".join(hints) if hints else ""
+        raise RuntimeError(f"DeepSeek 接口调用失败: {exc}{suffix}") from exc
+    try:
+        return resp.json()["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(f"DeepSeek 返回结构异常: {exc}") from exc
+
+
+def parse_with_llm(
+    user_text: str,
+    config: dict[str, str] | None = None,
+    timeout: int = 60,
+) -> dict[str, Any]:
+    """调用 DeepSeek 将自然语言转成标准化 JSON（无拓扑的快速模式）。
+
+    Raises:
+        RuntimeError: 未配置 API Key 或接口调用/解析失败。
+        pydantic.ValidationError: 模型输出结构不合法。
+    """
+    cfg = config or load_config()
+    data = _chat_json(
+        [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_text},
+        ],
+        cfg,
+        timeout,
+    )
+    return normalize_and_validate(data)
+
+
+def _normalize_config_block(lines: list[Any]) -> list[str]:
+    """规范化单台设备的配置命令块：去空行、保证 enable 开头、end 结尾（保留缩进）。"""
+    out: list[str] = []
+    for line in lines:
+        if not isinstance(line, str):
+            continue
+        line = line.rstrip()
+        if line.strip():
+            out.append(line)
+    if not out:
+        return out
+    if out[0].lower() != "enable":
+        out.insert(0, "enable")
+    if "end" not in {l.strip().lower() for l in out}:
+        out.extend(["end", "write memory"])
+    return out
+
+
+def generate_configs_from_topology(
+    topology_summary: str,
+    user_text: str,
+    config: dict[str, str] | None = None,
+    known_names: list[str] | None = None,
+    timeout: int = 180,
+    max_tokens: int = 8192,
+) -> dict[str, Any]:
+    """基于拓扑摘要 + 自然语言需求，让 LLM 生成每台设备的配置命令。
+
+    Args:
+        topology_summary: topology_reader.build_topology_summary 的输出文本。
+        user_text: 用户的配置需求（如"为所有交换机划分VLAN 10"）。
+        known_names: 拓扑中的设备名列表；模型输出中不存在的设备会被跳过并告警。
+        timeout: 接口调用超时（秒）。大型拓扑生成较慢，默认 180s。
+        max_tokens: 生成的最大 token 数。大拓扑配置输出可能超过默认值，
+            设为 8192 以降低 JSON 被截断的风险。
+
+    Returns:
+        {"devices": [{"name", "type", "config": [命令...]}], "warnings": [str]}
+    """
+    cfg = config or load_config()
+    user_msg = f"{topology_summary}\n\n用户的配置需求：{user_text}"
+    data = _chat_json(
+        [
+            {"role": "system", "content": TOPO_SYSTEM_PROMPT},
+            {"role": "user", "content": user_msg},
+        ],
+        cfg,
+        timeout,
+        max_tokens=max_tokens,
+    )
+
+    devices = data.get("devices")
+    if not isinstance(devices, list):
+        raise RuntimeError("模型输出缺少 devices 列表（字段应为 \"devices\": [...]）")
+
+    known = set(known_names or [])
+    warnings: list[str] = []
+    result: list[dict[str, Any]] = []
+    for dev in devices:
+        name = str(dev.get("name", "")).strip() if isinstance(dev, dict) else ""
+        if not name:
+            continue
+        if known and name not in known:
+            warnings.append(f"已跳过拓扑中不可配置/不存在的设备: {name}")
+            continue
+        cfg_lines = _normalize_config_block(dev.get("config") or []) if isinstance(dev, dict) else []
+        dtype = str(dev.get("type", "")).strip() if isinstance(dev, dict) else ""
+        cfg_lines = _deterministic_fixes(name, dtype, cfg_lines)
+        result.append({"name": name, "type": dtype, "config": cfg_lines})
+
+    # 跨设备确定性兜底：从核心配置提取 SVI 网段与 helper-address，
+    # 为 Server 生成"CPT 图形界面"精确配置步骤；PC 空配置补 DHCP 说明
+    svlan_net: dict[int, str] = {}
+    helper: str | None = None
+    for dev in result:
+        if dev["type"] != "switch":
+            continue
+        cur_vlan: int | None = None
+        for line in dev["config"]:
+            s = line.strip()
+            m = re.match(r"^interface\s+(\S+)$", s)
+            if m:
+                mv = re.match(r"^Vlan(\d+)$", m.group(1))
+                cur_vlan = int(mv.group(1)) if mv else None  # 非 Vlan 接口重置
+                continue
+            m = re.match(r"^ip\s+address\s+(\d+\.\d+\.\d+)\.\d+\s+(\S+)$", s)
+            if cur_vlan is not None and m:
+                svlan_net[cur_vlan] = f"{m.group(1)}.0"
+            m = re.match(r"^ip\s+helper-address\s+(\S+)$", s)
+            if m and helper is None:
+                helper = m.group(1)
+    for dev in result:
+        if dev["type"] == "server":
+            dev["config"] = _server_cpt_hint(dev["name"], helper, svlan_net)
+        if dev["type"] == "pc":
+            dev["config"] = [
+                f"! {dev['name']} 配置步骤（CPT 图形界面）：",
+                "! 双击该 PC → Desktop → IP Configuration → 选 DHCP（自动获取），然后关闭窗口；",
+                "! 保存拓扑后 PC 会从 DHCP 服务器自动获取 IP（核心交换机已配置 ip helper-address 指向服务器）。",
+            ]
+    return {"devices": result, "warnings": warnings}
+
+
+def _server_cpt_hint(name: str, helper: str | None, svlan_net: dict[int, str]) -> list[str]:
+    """Server（Server-PT）的 CPT 图形界面配置步骤（与 CLI 字段严格对应，避免用户对不上号）。"""
+    lines = [f"! {name} 配置步骤（CPT 图形界面，无需 CLI）："]
+    if helper:
+        net = ".".join(helper.split(".")[:3]) + ".0"
+        gw = ".".join(helper.split(".")[:3]) + ".1"
+        lines.append(
+            f"! ① Desktop → IP Configuration 选 Static：IP {helper} / 子网掩码 255.255.255.0 / "
+            f"网关 {gw} / DNS 8.8.8.8"
+        )
+    else:
+        lines.append(
+            "! ① Desktop → IP Configuration 选 Static：IP 192.168.X.254 / 子网掩码 255.255.255.0 / "
+            "网关 192.168.X.1 / DNS 8.8.8.8"
+        )
+    pools = []
+    for vlan in sorted(svlan_net):
+        net = svlan_net[vlan]
+        gw = net.rsplit(".", 1)[0] + ".1"
+        pools.append(
+            f"!    - 池 VLAN{vlan}：Default Gateway {gw}，DNS 8.8.8.8，"
+            f"Start IP {net.rsplit('.', 1)[0]}.2，Subnet Mask 255.255.255.0"
+        )
+    if pools:
+        lines.append("! ② Services → DHCP 设为 On，新建地址池：")
+        lines.extend(pools)
+    else:
+        lines.append(
+            "! ② Services → DHCP 设为 On，按各 VLAN 网段新建地址池（Default Gateway=各网段网关，"
+            "DNS 8.8.8.8，Start IP 从 .2 起，Subnet Mask 255.255.255.0）"
+        )
+    lines.append("! ③ Services → DNS 设为 On。")
+    return lines
+
+
+_ISP_NAME_RE = re.compile(r"(isp|internet|公网|edge|出口|wan)", re.IGNORECASE)
+
+
+def _deterministic_fixes(name: str, dtype: str, cfg_lines: list[str]) -> list[str]:
+    """配置生成后的确定性兜底（不依赖 LLM 自觉，防偶发遗漏）。
+
+    1) ISP/出口路由器缺少默认路由时自动补（用配置中第一个 interface 作出口）；
+    2) Server 无配置时自动补 CPT Services 配置提示注释。
+    """
+    joined = "\n".join(cfg_lines)
+    if dtype == "router" and _ISP_NAME_RE.search(name) and "ip route 0.0.0.0 0.0.0.0" not in joined:
+        m = re.search(r"^interface (\S+)$", joined, re.M)
+        wan = m.group(1) if m else "FastEthernet0/0"
+        cfg_lines.append(f"ip route 0.0.0.0 0.0.0.0 {wan}")
+    if dtype == "server" and not cfg_lines:
+        cfg_lines.append(
+            "! Server 配置提示：建议静态 IP 192.168.X.254/24（与核心交换机 ip helper-address 一致）；"
+            "在 CPT 中双击该服务器 → Services → DHCP 新建地址池（network 192.168.10.0/24 与 192.168.20.0/24，"
+            "default-router 分别为 192.168.10.1 / 192.168.20.1），DNS 填 8.8.8.8"
+        )
+    return cfg_lines
+
+
+_HANZI_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_COUNT_RE = r"([0-9一二两三四五六七八九十]+)\s*台?\s*"
+_PC_RE = re.compile(_COUNT_RE + r"(?:PC|电脑|主机)", re.IGNORECASE)
+_SW_RE = re.compile(_COUNT_RE + r"(?:交换机|SW)", re.IGNORECASE)
+_ROUTER_RE = re.compile(_COUNT_RE + r"(?:路由器|router)", re.IGNORECASE)
+_VLAN_RE = re.compile(r"VLAN\s*[:：]?\s*(\d+)", re.IGNORECASE)
+
+
+def _to_int(token: str) -> int:
+    """把数字或中文数字 token 转成 int（"十" 按 10 处理，仅支持 1-10）。"""
+    token = token.strip()
+    if token.isdigit():
+        return int(token)
+    if token in _HANZI_NUM:
+        return _HANZI_NUM[token]
+    return 2  # 无法识别时回退默认值
+
+
+def parse_locally(user_text: str) -> dict[str, Any]:
+    """离线正则迷你解析器：无网络 / 无 key 时的确定性回退（演示与测试用）。
+
+    支持句式示例："帮我把两台PC连到交换机，划分VLAN 10"、
+    "3台PC 1台交换机 划分VLAN 20"、"一台路由器 两台PC 交换机"。
+    """
+    text = user_text.strip()
+    vlan = int(_VLAN_RE.search(text).group(1)) if _VLAN_RE.search(text) else None
+    pc_count = _to_int(_PC_RE.search(text).group(1)) if _PC_RE.search(text) else 2
+    sw_count = _to_int(_SW_RE.search(text).group(1)) if _SW_RE.search(text) else 1
+    router_count = _to_int(_ROUTER_RE.search(text).group(1)) if _ROUTER_RE.search(text) else 0
+
+    devices: list[dict[str, Any]] = []
+    interfaces: list[dict[str, Any]] = []
+    connections: list[dict[str, Any]] = []
+
+    for i in range(1, sw_count + 1):
+        devices.append({"name": f"SW{i}", "type": "switch"})
+    for i in range(1, router_count + 1):
+        devices.append({"name": f"R{i}", "type": "router"})
+    for i in range(1, pc_count + 1):
+        devices.append({"name": f"PC{i}", "type": "pc"})
+
+    # 交换机接入端口：每台 PC 一个（f0/i），归属第一台交换机，VLAN 按用户指定或 1
+    for i in range(1, pc_count + 1):
+        interfaces.append({"device": "SW1", "port": f"f0/{i}", "vlan": vlan, "ip": None})
+        connections.append({"src": f"PC{i}", "dst": "SW1"})
+    # 路由器与交换机互联
+    if router_count:
+        interfaces.append({"device": "SW1", "port": "f0/24", "vlan": vlan, "ip": None})
+        for i in range(1, router_count + 1):
+            interfaces.append({"device": f"R{i}", "port": "g0/0", "vlan": None, "ip": None})
+            connections.append({"src": "SW1", "dst": f"R{i}"})
+
+    return normalize_and_validate(
+        {"devices": devices, "interfaces": interfaces, "connections": connections}
+    )
+
+
+def parse(
+    user_text: str,
+    offline: bool = False,
+    config: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """统一入口：offline 走本地正则解析，否则调用 DeepSeek。"""
+    if offline:
+        return parse_locally(user_text)
+    return parse_with_llm(user_text, config=config)
+
+
+# ============ 能力 2：自然语言 -> 拓扑规格（供 topology_builder 生成 .pkt） ============
+
+TOPO_GEN_SYSTEM_PROMPT = """你是一名网络工程师。用户会用自然语言描述想要的网络拓扑，你必须将其转换为严格的 JSON 规格，用于程序生成 Cisco Packet Tracer 的 .pkt 文件。
+
+输出 JSON 结构（只输出 JSON，禁止任何解释、注释或代码围栏）：
+{"devices": [{"name": "<设备名>", "type": "switch|router|pc|server", "model": "<可选型号>", "config": ["<running-config行>", ...]}], "links": [{"src": "<设备名>", "src_port": "<端口>", "dst": "<设备名>", "dst_port": "<端口>"}]}
+
+规则：
+1. 设备类型仅限 switch（交换机）/ router（路由器）/ pc（主机）/ server（服务器）；设备名唯一且简洁（如 SW1、R1、PC1、SRV1）。
+   **型号选择（model 字段）**：核心交换机用 "3560-24PS"（三层交换机，支持 SVI 做 VLAN 间路由）；接入交换机用 "2960-24TT"；路由器 "2811"；PC/Server 用默认型号。不写 model 时按默认处理。
+2. 端口命名必须符合 Cisco Packet Tracer 习惯（**链路端口只用 FastEthernet**，当前不支持 GigabitEthernet 链路）：
+   - 交换机（2960 系列）：FastEthernet0/1 ~ FastEthernet0/24
+   - 路由器（2811/1841）：FastEthernet0/0、FastEthernet0/1、Serial0/0/0、Serial0/0/1
+   - PC / Server：FastEthernet0
+3. links 的 src/dst 必须引用 devices 中存在的设备名；src_port/dst_port 必须是该类型设备合法的端口。
+4. config 是每台设备的 running-config 内容（不要 enable/configure terminal/end/write memory 等模式包装命令）：
+   - 交换机划分 VLAN：["hostname SW1", "vlan 10", "name VLAN10", "exit", "interface FastEthernet0/1", "switchport mode access", "switchport access vlan 10", "exit", ...]
+   - 路由器配置接口 IP、路由协议/静态路由；PC 的 config 给 []。
+5. 用户未指定 IP 网段时默认按 192.168.1.0/24 规划各设备地址。
+6. 设备数量控制在 1~12 台；拓扑要贴近真实场景。
+7. **架构质量（硬性规则）**：规模>=4 台网络设备时优先三层架构——接入交换机上联核心/汇聚交换机，核心再连接防火墙/路由器等边界设备，**接入层不要直连边界设备**。
+8. **内网主机规则（必须遵守）**：PC/Server 等内网主机**只能连接交换机**（接入或核心），**绝不允许直连 ISP/出口路由器**（除非用户明确表示某主机是外网测试机）；"PC" 命名的设备一律视为内网员工电脑。
+9. **冗余规则（硬性）**：存在多台接入交换机 + 核心交换机时，每台接入交换机必须**直接**上联核心（禁止接入交换机之间互连，**不得形成 SW1-SW2-Core 三角形环路**）；高可用 = 每台接入交换机用**两根线**分别连到核心（双上行，可配 EtherChannel/STP 防环）。
+10. 中型公司场景：**Server 必须保留**（用户明确要求时不得省略，SRV1 连到核心交换机，提供 DHCP/DNS）；可选增强：防火墙第三个接口挂 1 台 DMZ 服务器（对外服务）。
+11. **布线示例（中型公司标准）**：接入交换机各 2 根线到核心（SW1: Fa0/23、Fa0/24 → CoreSW: Fa0/1、Fa0/2；SW2: Fa0/23、Fa0/24 → CoreSW: Fa0/3、Fa0/4）；核心到防火墙 1 根（CoreSW: Fa0/5 → FW1: Fa0/0）；防火墙到 ISP 1 根（FW1: Fa0/1 → ISP1: Fa0/0）；每台 PC 1 根到接入交换机（PC1/PC2 → SW1: Fa0/1、Fa0/2；PC3/PC4 → SW2: Fa0/1、Fa0/2）；Server 1 根到核心（SRV1: Fa0 → CoreSW: Fa0/6）。接入交换机之间禁止连线。
+12. 输出必须完整、可执行，不追问。"""
+
+# 端口命名约定校验（自动修正到该类型默认端口）
+# 注意：当前骨架的电缆模板为 FastEthernet 铜缆，GigabitEthernet 链路会导致
+# CPT 打开失败（Incompatible），故只允许 FastEthernet（+ 路由器 Serial）端口。
+_PORT_OK: dict[str, re.Pattern] = {
+    "switch": re.compile(r"^FastEthernet0/([1-9]|1[0-9]|2[0-4])$"),
+    "router": re.compile(r"^(FastEthernet0/[01]|Serial0/0/[01])$"),
+    "pc": re.compile(r"^FastEthernet0$"),
+    "server": re.compile(r"^FastEthernet0$"),
+}
+_PORT_DEFAULT = {"switch": "FastEthernet0/1", "router": "FastEthernet0/0", "pc": "FastEthernet0", "server": "FastEthernet0"}
+_PORT_MAX = {"switch": 24, "router": 2, "pc": 1, "server": 1}  # 用于 FastEthernet0/N 修正
+
+
+def _fix_port(device_type: str, port: str) -> tuple[str, str | None]:
+    """校验端口名；不合法则修正为默认端口并返回警告。"""
+    port = (port or "").strip()
+    if not port:
+        return _PORT_DEFAULT[device_type], f"端口为空，已改为 {_PORT_DEFAULT[device_type]}"
+    if _PORT_OK[device_type].match(port):
+        return port, None
+    # 交换机端口超范围修正（如 FastEthernet0/99 -> 0/24）
+    m = re.match(r"^FastEthernet0/(\d+)$", port)
+    if device_type == "switch" and m:
+        n = min(int(m.group(1)), _PORT_MAX["switch"])
+        return f"FastEthernet0/{n}", f"端口 {port} 超出范围，已修正为 FastEthernet0/{n}"
+    return _PORT_DEFAULT[device_type], f"端口 {port!r} 不符合 {device_type} 命名约定，已改为 {_PORT_DEFAULT[device_type]}"
+
+
+def generate_topology_spec(
+    user_text: str,
+    config: dict[str, str] | None = None,
+    timeout: int = 180,
+    max_tokens: int = 8192,
+) -> dict[str, Any]:
+    """自然语言 -> 拓扑规格 JSON（供 topology_builder 生成 .pkt）。
+
+    Returns:
+        {"devices": [...], "links": [...], "warnings": [str]}
+    """
+    cfg = config or load_config()
+    data = _chat_json(
+        [
+            {"role": "system", "content": TOPO_GEN_SYSTEM_PROMPT},
+            {"role": "user", "content": user_text},
+        ],
+        cfg,
+        timeout,
+        max_tokens=max_tokens,
+    )
+
+    devices = data.get("devices")
+    links = data.get("links")
+    if not isinstance(devices, list) or not devices:
+        raise RuntimeError("模型输出缺少 devices 列表")
+    if not isinstance(links, list):
+        raise RuntimeError("模型输出缺少 links 列表")
+
+    warnings: list[str] = []
+    names = [str(d.get("name", "")).strip() for d in devices]
+    if len(names) != len(set(names)) or any(not n for n in names):
+        raise RuntimeError("设备名缺失或重复")
+    type_of = dict(zip(names, [str(d.get("type", "")).strip().lower() for d in devices]))
+    for n, t in type_of.items():
+        if t not in ("switch", "router", "pc", "server"):
+            raise RuntimeError(f"设备 {n} 的类型 {t!r} 不受支持（仅 switch/router/pc/server）")
+
+    clean_links: list[dict[str, str]] = []
+    for l in links:
+        src, dst = l.get("src", "").strip(), l.get("dst", "").strip()
+        if src not in type_of or dst not in type_of:
+            warnings.append(f"连接引用了不存在的设备，已跳过: {src} -> {dst}")
+            continue
+        src_port, w1 = _fix_port(type_of[src], l.get("src_port", ""))
+        dst_port, w2 = _fix_port(type_of[dst], l.get("dst_port", ""))
+        if w1:
+            warnings.append(f"{src}: {w1}")
+        if w2:
+            warnings.append(f"{dst}: {w2}")
+        clean_links.append({"src": src, "src_port": src_port, "dst": dst, "dst_port": dst_port})
+
+    return {"devices": devices, "links": clean_links, "warnings": warnings}
