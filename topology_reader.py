@@ -1,0 +1,251 @@
+"""拓扑读取层：Cisco Packet Tracer 的 .pkt 文件 -> LLM 可读的拓扑摘要。
+
+对应项目设计调整（读取保存出的拓扑文件，让 LLM 基于拓扑 + 自然语言生成设备配置）：
+
+  1. .pkt（二进制、加密混淆）→ 使用 vendored 的 Unpacket（tools/unpacket，MIT）
+     完整复现 Packet Tracer 的加密/混淆流程，还原为原始 XML；
+  2. XML → 结构化数据（设备、端口、IP、连接）；
+  3. 结构化数据 → 紧凑的、LLM 友好的拓扑摘要文本（作为 System Prompt 的一部分）。
+
+端口名策略：LINK 中引用的端口名（如 FastEthernet0/1）是权威来源；
+带 IP/子网信息的端口按设备类型启发式命名；未匹配的 LINK 端口自愈补入
+设备端口列表，保证摘要中的连接信息始终准确。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+import xml.etree.ElementTree as ET
+from typing import Any
+
+# vendored Unpacket 目录（绝对导入 `from Decipher...`，需注入 sys.path，不改动 vendor 代码）
+_UNPACKET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "unpacket")
+
+# 端口类型 -> Cisco 端口名前缀
+_PORT_PREFIX = {
+    "eCopperFastEthernet": "FastEthernet",
+    "eFiberFastEthernet": "FastEthernet",
+    "eCopperGigabitEthernet": "GigabitEthernet",
+    "eFiberGigabitEthernet": "GigabitEthernet",
+    "eSerial": "Serial",
+    "eFiber": "Fiber",
+}
+
+
+def _decrypt_pkt(data: bytes) -> str:
+    """调用 vendored Unpacket 解密 .pkt 字节，返回 XML 文本。"""
+    if _UNPACKET_DIR not in sys.path:
+        sys.path.insert(0, _UNPACKET_DIR)
+    from Decipher.pt_crypto import decrypt_pkt  # type: ignore
+
+    return decrypt_pkt(data).decode("utf-8", errors="replace")
+
+
+def decrypt_pkt_to_xml(pkt_path: str) -> str:
+    """读取 .pkt 文件并解密为 XML 文本。"""
+    with open(pkt_path, "rb") as f:
+        data = f.read()
+    return _decrypt_pkt(data)
+
+
+def _category(device_type: str) -> str:
+    """把 CPT 设备类型归类为 switch / router / pc / server / other。
+
+    注意：三层交换机在 CPT 中类型名为 MultiLayerSwitch（型号 3560 等），
+    必须归为 switch 才能参与配置生成（ip routing / SVI 网关等）。
+    """
+    t = (device_type or "").strip().lower()
+    if t in ("switch", "router", "pc", "server"):
+        return t
+    if "switch" in t:  # MultiLayerSwitch 等三层交换机
+        return "switch"
+    if t.startswith("pc"):
+        return "pc"
+    if "router" in t:  # WirelessRouter 等
+        return "router"
+    return "other"
+
+
+def _derive_port_name(device_type: str, port_type: str, counter: dict[str, int]) -> str:
+    """按设备类型与端口类型启发式命名（与 LINK 引用名尽量一致）。"""
+    prefix = _PORT_PREFIX.get(port_type, "Port")
+    n = counter.get(port_type, 0)
+    counter[port_type] = n + 1
+    t = (device_type or "").strip().lower()
+    if t == "switch":
+        return f"{prefix}0/{n + 1}"
+    if t == "router":
+        return f"{prefix}0/{n}"
+    return f"{prefix}{n}"  # 主机等：FastEthernet0、FastEthernet1...
+
+
+def parse_topology_xml(xml_text: str) -> dict[str, Any]:
+    """解析拓扑 XML，返回结构化数据。
+
+    Returns:
+        {
+          "version": str,
+          "devices": [
+            {"index": int, "name": str, "type": str, "model": str,
+             "category": str, "ports": [{"name","ip","subnet","mac"}]}
+          ],
+          "links": [{"src": {"device": int, "port": str}, "dst": {"device": int, "port": str}}],
+        }
+    """
+    root = ET.fromstring(xml_text)
+    version = (root.findtext("VERSION") or "").strip()
+
+    devices: list[dict[str, Any]] = []
+    device_elements: list[ET.Element] = []
+    ref_map: dict[str, int] = {}  # save-ref-id -> 设备索引（8.2 格式）
+    for idx, dev_el in enumerate(root.findall(".//NETWORK/DEVICES/DEVICE")):
+        engine = dev_el.find("ENGINE")
+        type_el = engine.find("TYPE") if engine is not None else None
+        model = type_el.get("model", "") if type_el is not None else ""
+        dtype = (type_el.text or "").strip() if type_el is not None else ""
+        name_el = engine.find("NAME") if engine is not None else None
+        name = (name_el.text or f"Device{idx}").strip() if name_el is not None else f"Device{idx}"
+        cat = _category(dtype)
+
+        # 8.2 格式：设备体内存 <SAVE_REF_ID>save-ref-id:<数字></SAVE_REF_ID>，LINK 用它引用设备
+        ref_id = ""
+        ref_el = dev_el.find(".//SAVE_REF_ID")
+        if ref_el is not None and ref_el.text:
+            ref_id = ref_el.text.strip()
+            if ref_id.startswith("save-ref-id:"):
+                ref_id = ref_id[len("save-ref-id:"):]
+            if ref_id:
+                ref_map[ref_id] = idx
+
+        # 端口：先给全部 PORT 元素按类型/顺序命名（保证命名序号正确），
+        # 再只保留有 IP/子网信息量的端口（MAC 对配置生成无意义，视为噪声）。
+        ports: list[dict[str, str]] = []
+        counter: dict[str, int] = {}
+        for port_el in dev_el.findall(".//PORT"):
+            port_type = (port_el.findtext("TYPE") or "").strip()
+            pname = _derive_port_name(dtype, port_type, counter)
+            ip = (port_el.findtext("IP") or "").strip()
+            subnet = (port_el.findtext("SUBNET") or "").strip()
+            mac = (port_el.findtext("MACADDRESS") or "").strip()
+            if ip or subnet:
+                ports.append({"name": pname, "ip": ip, "subnet": subnet, "mac": mac})
+
+        # P2：从 RUNNINGCONFIG 提取已有接口 IP（使生成配置时能沿用已有地址规划）
+        rc_lines = []
+        rc_el = dev_el.find(".//RUNNINGCONFIG")
+        if rc_el is not None:
+            rc_lines = [(l.text or "").strip() for l in rc_el.findall("LINE")]
+        existing_names = {p["name"] for p in ports}
+        cur_iface: str | None = None
+        for line in rc_lines:
+            m = re.match(r"^interface\s+(\S+)$", line)
+            if m:
+                cur_iface = m.group(1)
+                continue
+            m = re.match(r"^ip\s+address\s+(\S+)\s+(\S+)$", line)
+            if m and cur_iface and cur_iface not in existing_names:
+                ports.append({"name": cur_iface, "ip": m.group(1), "subnet": m.group(2), "mac": ""})
+                existing_names.add(cur_iface)
+
+        devices.append(
+            {
+                "index": idx,
+                "name": name,
+                "type": dtype,
+                "model": model,
+                "category": cat,
+                # 只有 switch/router/pc/server 参与配置生成；配电设备等非网络设备排除
+                "configurable": cat in ("switch", "router", "pc", "server"),
+                "ref_id": ref_id,
+                "ports": ports,
+            }
+        )
+        device_elements.append(dev_el)
+
+    # 连接：LINK/CABLE 中 FROM/TO 可能是整数索引（6.1 格式）或 save-ref-id（8.2 格式）
+    def _resolve(ref: str | None, n_devices: int) -> int | None:
+        ref = (ref or "").strip()
+        if ref.isdigit():
+            idx = int(ref)
+            return idx if 0 <= idx < n_devices else None
+        if ref.startswith("save-ref-id:"):
+            return ref_map.get(ref[len("save-ref-id:"):])
+        return None
+
+    links: list[dict[str, Any]] = []
+    for link in root.findall(".//LINK"):
+        cable = link.find("CABLE")
+        if cable is None:
+            continue
+        port_els = cable.findall("PORT")
+        from_idx = _resolve(cable.findtext("FROM"), len(devices))
+        to_idx = _resolve(cable.findtext("TO"), len(devices))
+        if from_idx is None or to_idx is None:
+            continue
+        from_port = (port_els[0].text or "").strip() if len(port_els) > 0 else ""
+        to_port = (port_els[1].text or "").strip() if len(port_els) > 1 else ""
+        links.append(
+            {"src": {"device": from_idx, "port": from_port}, "dst": {"device": to_idx, "port": to_port}}
+        )
+
+    # 自愈：LINK 引用的端口若不在设备端口列表，补入（保证摘要连接信息准确）
+    port_names_by_device: dict[int, set[str]] = {d["index"]: {p["name"] for p in d["ports"]} for d in devices}
+    for link in links:
+        for end in (link["src"], link["dst"]):
+            idx, pname = end["device"], end["port"]
+            if pname and pname not in port_names_by_device[idx]:
+                devices[idx]["ports"].append({"name": pname, "ip": "", "subnet": "", "mac": ""})
+                port_names_by_device[idx].add(pname)
+
+    return {"version": version, "devices": devices, "links": links}
+
+
+def build_topology_summary(data: dict[str, Any]) -> str:
+    """把结构化拓扑转成紧凑的 LLM 可读摘要文本。"""
+    lines: list[str] = []
+    devices, links = data["devices"], data["links"]
+    lines.append(f"【拓扑概览】格式版本 {data.get('version') or '未知'}，设备 {len(devices)} 台，连接 {len(links)} 条。")
+    lines.append("【设备列表】")
+    for dev in devices:
+        port_desc = []
+        for p in dev["ports"]:
+            info = p["name"]
+            if p["ip"]:
+                mask = f"/{_mask_to_prefix(p['subnet'])}" if p["subnet"] else ""
+                info += f" (IP {p['ip']}{mask})"
+            port_desc.append(info)
+        suffix = "（非网络设备，不参与配置生成）" if not dev.get("configurable", True) else ""
+        lines.append(f"- {dev['name']}（{dev['type']}，型号 {dev['model'] or '未知'}）{suffix}")
+        if port_desc:
+            lines.append(f"    端口: {'; '.join(port_desc)}")
+    lines.append("【连接关系】")
+    for link in links:
+        src = devices[link["src"]["device"]]
+        dst = devices[link["dst"]["device"]]
+        lines.append(f"- {src['name']}.{link['src']['port']} <-> {dst['name']}.{link['dst']['port']}")
+    return "\n".join(lines)
+
+
+def _mask_to_prefix(subnet: str) -> int:
+    """点分十进制掩码 -> 前缀长度（如 255.255.255.0 -> 24）。"""
+    try:
+        bits = sum(bin(int(octet)).count("1") for octet in subnet.split("."))
+        return bits
+    except ValueError:
+        return 0
+
+
+def load_topology(path: str) -> tuple[dict[str, Any], str]:
+    """按扩展名加载拓扑：.pkt 解密，.xml 直读。返回 (结构化数据, 摘要文本)。"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".pkt":
+        xml_text = decrypt_pkt_to_xml(path)
+    elif ext in (".xml",):
+        with open(path, "r", encoding="utf-8") as f:
+            xml_text = f.read()
+    else:
+        raise ValueError(f"不支持的拓扑文件格式: {ext}（仅支持 .pkt / .xml）")
+    data = parse_topology_xml(xml_text)
+    return data, build_topology_summary(data)

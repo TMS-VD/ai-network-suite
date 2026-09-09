@@ -1,0 +1,515 @@
+"""拓扑构建器：结构化 JSON -> Cisco Packet Tracer 可打开的 .pkt（逆向方向）。
+
+设计（关键：不让 LLM 直接写 XML）：
+  用户自然语言 -> LLM 输出结构化 JSON（设备/连接/配置）
+  -> 本模块以真实 CPT 8.2 文件（data/skeleton_82.pkt）为骨架模板，
+     设备元素优先从"模板银行"（data/templates/<型号>.xml）取用，
+     克隆后改写 NAME / SAVE_REF_ID / DEV_ADDR / 坐标 / RUNNINGCONFIG
+  -> 重建 LINKS -> 自动为 ISP 设备注入默认路由 -> repacket 加密 -> .pkt
+
+模板银行：从真实 CPT 8.2 文件提取设备元素（collect_templates.py），
+保证任意设备型号（Server/ASA/3560…）都能被生成——用户用 CPT 保存一个
+含目标设备的 8.2 文件即可扩充设备库。
+
+JSON 规格（spec）：
+{
+  "devices": [
+    {"name": "SW1", "type": "switch", "config": ["hostname SW1", "vlan 10", ...]},
+    {"name": "PC1", "type": "pc"}
+  ],
+  "links": [
+    {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"}
+  ]
+}
+
+config 为 running-config 内容（hostname/vlan/interface...），会自动剥掉
+enable/configure terminal/end/write memory 等模式包装命令。
+"""
+
+from __future__ import annotations
+
+import copy
+import os
+import re
+import sys
+import uuid as _uuid_mod
+import xml.etree.ElementTree as ET
+from typing import Any
+
+_DIR = os.path.dirname(os.path.abspath(__file__))
+# PyInstaller onefile：运行时数据在 _MEIPASS；源码运行在项目目录
+_BASE = getattr(sys, "_MEIPASS", _DIR)
+_UNPACKET_DIR = os.path.join(_DIR, "tools", "unpacket")
+_DEFAULT_SKELETON = os.path.join(_BASE, "data", "skeleton_82.pkt")
+_TEMPLATES_DIR = os.path.join(_BASE, "data", "templates")
+
+# 物理工作区（PHYSICALWORKSPACE）常量：骨架中定义过的容器链。
+# 每台设备必须拥有独立的物理槽 UUID，并在 PHYSICALWORKSPACE 中有对应 NODE，
+# 否则 CPT 保存时会写出损坏的物理工作区数据（重开崩溃/空白画布）。
+_PW_ROOT_CHAIN = (
+    "{1f350a80-0eaa-46c1-9db9-911bf7770134},"
+    "{a19cffa7-331c-4348-9d67-986362de9008},"
+    "{6be1396f-179b-46b3-8086-a4099a7b96d1},"
+    "{7d48e3e9-77c2-40d0-91bb-2e8ab9a377ee}"
+)
+_PW_DEVICE_CONTAINER = "{bfa606fd-ed19-4e8d-9cb6-d1d7a75be7b6}"
+
+# 支持生成的设备类型 -> 模板银行/骨架中取模板时优先匹配的型号（模糊即可）
+SUPPORTED_TYPES = ("switch", "router", "pc", "server")
+_TEMPLATE_HINT = {
+    "switch": "2960",
+    "router": "2811",
+    "pc": "PC-PT",
+    "server": "Server-PT",
+}
+
+# 端口命名约定（供 spec 编写与后续 LLM 提示词使用）
+PORT_CONVENTIONS = {
+    "switch": "FastEthernet0/1 ~ FastEthernet0/24（2960 系列），上联口 GigabitEthernet0/1/2",
+    "router": "FastEthernet0/0、FastEthernet0/1、Serial0/0/0、Serial0/0/1（2811/1841）",
+    "pc": "FastEthernet0",
+}
+
+_MODE_WRAP = {"enable", "configure terminal", "end", "write memory"}
+
+
+# ---------- 加密 / 解密（vendored Unpacket，绝对导入需注入 sys.path） ----------
+def _load_unpacket():
+    if _UNPACKET_DIR not in sys.path:
+        sys.path.insert(0, _UNPACKET_DIR)
+    from Decipher.pt_crypto import decrypt_pkt  # type: ignore
+    from repacket import compress_qt, encrypt_pkt, obf_stage1, obf_stage2  # type: ignore
+
+    return decrypt_pkt, compress_qt, obf_stage2, encrypt_pkt, obf_stage1
+
+
+def decrypt_pkt_bytes(data: bytes) -> str:
+    decrypt_pkt, *_ = _load_unpacket()
+    return decrypt_pkt(data).decode("utf-8", errors="replace")
+
+
+def encrypt_xml_bytes(xml_bytes: bytes) -> bytes:
+    _, compress_qt, obf_stage2, encrypt_pkt, obf_stage1 = _load_unpacket()
+    return obf_stage1(encrypt_pkt(obf_stage2(compress_qt(xml_bytes))))
+
+
+# ---------- 规格处理 ----------
+def normalize_running_config(lines: list[str]) -> list[str]:
+    """剥掉 enable/configure terminal/end/write memory 等模式包装命令。"""
+    out = []
+    for line in lines or []:
+        s = line.strip()
+        if not s:
+            continue
+        if s.lower() in _MODE_WRAP:
+            continue
+        out.append(s)
+    return out or ["!"]
+
+
+# ---------- 构建 ----------
+_ADDR_BASE = 2096000000000
+_addr_counter = [0]
+
+
+def _next_addr() -> int:
+    """生成全局唯一的内存地址（设备/端口/链接端点共用）。"""
+    _addr_counter[0] += 1
+    return _ADDR_BASE + _addr_counter[0]
+
+
+def _bank_templates() -> dict[str, ET.Element]:
+    """加载模板银行 data/templates/*.xml（每个文件为一个 DEVICE 元素，按型号小写索引）。"""
+    bank: dict[str, ET.Element] = {}
+    if not os.path.isdir(_TEMPLATES_DIR):
+        return bank
+    for fn in os.listdir(_TEMPLATES_DIR):
+        if not fn.lower().endswith(".xml"):
+            continue
+        try:
+            el = ET.parse(os.path.join(_TEMPLATES_DIR, fn)).getroot()
+        except ET.ParseError:
+            continue
+        model = (el.find("./ENGINE/TYPE").get("model", "") if el.find("./ENGINE/TYPE") is not None else "")
+        key = model.lower() or os.path.splitext(fn)[0].lower()
+        bank.setdefault(key, el)
+    return bank
+
+
+def _find_template(root: ET.Element, device_type: str, model_hint: str | None = None) -> ET.Element:
+    """优先从模板银行取模板（按型号 hint，支持 spec 中每台设备的 model 字段），
+    否则回退骨架中同类型设备。"""
+    hint = model_hint or _TEMPLATE_HINT.get(device_type, "")
+    bank = _bank_templates()
+    if hint:
+        for key, el in bank.items():
+            if hint.lower() in key:
+                return copy.deepcopy(el)
+    # 骨架回退
+    candidates = []
+    for dev in root.findall(".//DEVICES/DEVICE"):
+        t = dev.findtext("./ENGINE/TYPE")
+        model = dev.find("./ENGINE/TYPE")
+        model_name = model.get("model", "") if model is not None else ""
+        t = (t or "").strip().lower()
+        if t == device_type:
+            candidates.append((model_name, dev))
+    if not candidates:
+        raise ValueError(
+            f"没有 {device_type} 类型设备的模板。可用 collect_templates.py 从真实 CPT 8.2 "
+            f"文件导入该型号模板到 data/templates/ 后再试"
+        )
+    if hint:
+        for model_name, dev in candidates:
+            if hint.lower() in model_name.lower():
+                return copy.deepcopy(dev)
+    return copy.deepcopy(candidates[0][1])
+
+
+def _set_all(el: ET.Element, tag: str, value: str):
+    for sub in el.iter(tag):
+        sub.text = value
+
+
+def _setup_device_physical(dev: ET.Element, device_uuid: str, slot_index: int) -> None:
+    """为克隆设备分配独立物理槽（唯一 UUID + 独立位置）。
+
+    骨架中每台设备都有属于自己的物理槽 UUID 与 PHYSICALWORKSPACE NODE；
+    若多台设备共享同一槽，CPT 保存时会写出损坏的物理工作区数据。
+    """
+    phys = f"{_PW_ROOT_CHAIN},{_PW_DEVICE_CONTAINER},{device_uuid}"
+    ws = dev.find("WORKSPACE")
+    if ws is None:
+        ws = ET.SubElement(dev, "WORKSPACE")
+    # WORKSPACE/PHYSICAL（设备物理路径）
+    el = ws.find("PHYSICAL")
+    if el is None:
+        el = ET.SubElement(ws, "PHYSICAL")
+    el.text = phys
+    # WORKSPACE/PHYSICAL_CPUR
+    cp = ws.find("PHYSICAL_CPUR")
+    if cp is None:
+        cp = ET.SubElement(ws, "PHYSICAL_CPUR")
+    for tag, val in (("PARENT_PATH", _PW_ROOT_CHAIN), ("CONTAINER_ID", _PW_DEVICE_CONTAINER)):
+        e = cp.find(tag)
+        if e is None:
+            e = ET.SubElement(cp, tag)
+        e.text = val
+    x = 100 + (slot_index % 8) * 110
+    y = 100 + (slot_index // 8) * 90
+    for tag, val in (("X", str(x)), ("Y", str(y))):
+        e = cp.find(tag)
+        if e is None:
+            e = ET.SubElement(cp, tag)
+        e.text = val
+
+
+def _device_node_template(pw: ET.Element, ref_dev_name: str) -> ET.Element | None:
+    """从 PHYSICALWORKSPACE 中找一台设备的 NODE 作为克隆模板。"""
+    for node in pw.iter("NODE"):
+        if (node.findtext("NAME") or "").strip() == ref_dev_name:
+            return copy.deepcopy(node)
+    return None
+
+
+_STALE_SKELETON_NAMES = {"Router0", "Switch0", "PC0", "PC1", "PC2", "Power Distribution Device0"}
+
+
+def _purge_stale_device_nodes(el: ET.Element) -> None:
+    """从 PHYSICALWORKSPACE 全树移除骨架旧设备的 NODE（避免残留引用已删除设备）。"""
+    for child in list(el):
+        if child.tag == "NODE" and (child.findtext("NAME") or "").strip() in _STALE_SKELETON_NAMES:
+            el.remove(child)
+        else:
+            _purge_stale_device_nodes(child)
+
+
+def _append_device_node(pw: ET.Element, template: ET.Element, name: str, device_uuid: str, slot_index: int) -> None:
+    """把设备的 NODE（独立槽）追加到物理父容器 CHILDREN 下。"""
+    container = None
+    for node in pw.iter("NODE"):
+        if (node.findtext("UUID_STR") or "").strip() == _PW_DEVICE_CONTAINER:
+            container = node
+            break
+    if container is None:
+        return  # 骨架异常时跳过（不影响逻辑层）
+    children = container.find("CHILDREN")
+    if children is None:
+        children = ET.SubElement(container, "CHILDREN")
+    node = copy.deepcopy(template)
+    name_el = node.find("NAME")
+    if name_el is not None:
+        name_el.text = name
+    for tag, val in (("X", str(100 + (slot_index % 8) * 110)), ("Y", str(100 + (slot_index // 8) * 90))):
+        e = node.find(tag)
+        if e is not None:
+            e.text = val
+    u = node.find("UUID_STR")
+    if u is not None:
+        u.text = device_uuid
+    else:
+        ET.SubElement(node, "UUID_STR").text = device_uuid
+    children.append(node)
+
+
+def _clone_device(
+    template: ET.Element, name: str, ref_id: str, x: float, y: float, config: list[str],
+) -> ET.Element:
+    dev = copy.deepcopy(template)
+    # 名称
+    name_el = dev.find(".//ENGINE/NAME")
+    if name_el is not None:
+        name_el.text = name
+    # 引用 ID
+    ref_el = dev.find(".//SAVE_REF_ID")
+    if ref_el is not None:
+        ref_el.text = f"save-ref-id:{ref_id}"
+    # 设备内存地址：每台克隆设备重新生成唯一值（避免多台同型号设备地址冲突）
+    for addr_el in dev.iter("DEV_ADDR"):
+        addr_el.text = str(_next_addr())
+    # 坐标
+    _set_all(dev, "X", f"{x:.1f}")
+    _set_all(dev, "Y", f"{y:.1f}")
+    # 配置注入
+    rc = dev.find(".//RUNNINGCONFIG")
+    if rc is not None:
+        for line in rc.findall("LINE"):
+            rc.remove(line)
+        for line in normalize_running_config(config):
+            ET.SubElement(rc, "LINE").text = line
+    return dev
+
+
+def _make_link(template: ET.Element, src_ref: str, src_port: str, dst_ref: str, dst_port: str) -> ET.Element:
+    """克隆真实 LINK 模板（保留完整 CABLE 结构），改写端点，重新生成地址字段。"""
+    link = copy.deepcopy(template)
+    cable = link.find("CABLE")
+    if cable is None:
+        raise ValueError("LINK 模板缺少 CABLE")
+    cable.find("FROM").text = f"save-ref-id:{src_ref}"
+    cable.find("TO").text = f"save-ref-id:{dst_ref}"
+    ports = cable.findall("PORT")
+    if len(ports) >= 2:
+        ports[0].text = src_port
+        ports[1].text = dst_port
+    for tag in ("FROM_DEVICE_MEM_ADDR", "TO_DEVICE_MEM_ADDR", "FROM_PORT_MEM_ADDR", "TO_PORT_MEM_ADDR"):
+        el = cable.find(tag)
+        if el is not None:
+            el.text = str(_next_addr())
+    return link
+
+
+def build_topology_xml(spec: dict[str, Any], skeleton_root: ET.Element) -> ET.Element:
+    """按 spec 生成拓扑 XML（在骨架基础上克隆/重建）。"""
+    devices = spec.get("devices") or []
+    links = spec.get("links") or []
+    if not devices:
+        raise ValueError("spec 至少需要一个设备")
+
+    names = [d.get("name", "").strip() for d in devices]
+    if len(names) != len(set(names)):
+        raise ValueError("设备名不能重复")
+    for d in devices:
+        if d.get("type") not in SUPPORTED_TYPES:
+            raise ValueError(
+                f"暂不支持设备类型 {d.get('type')!r}（支持: {', '.join(SUPPORTED_TYPES)}）"
+            )
+
+    # 重建 DEVICES：先为每个目标设备克隆模板（此时骨架设备还在），再清空重建
+    devices_el = skeleton_root.find(".//DEVICES")
+    pw = skeleton_root.find("PHYSICALWORKSPACE")
+    # 设备物理槽 NODE 模板（从骨架第一台设备取）与物理父容器
+    node_tpl = None
+    if pw is not None and devices_el is not None:
+        first_dev = devices_el.find("DEVICE")
+        if first_dev is not None:
+            node_tpl = _device_node_template(pw, (first_dev.findtext(".//ENGINE/NAME") or "").strip())
+        # 清理物理父容器下骨架旧设备的 NODE（避免残留引用已删除设备）
+        _purge_stale_device_nodes(pw)
+        for node in pw.iter("NODE"):
+            if (node.findtext("UUID_STR") or "").strip() == _PW_DEVICE_CONTAINER:
+                ch = node.find("CHILDREN")
+                if ch is not None:
+                    for n in list(ch):
+                        ch.remove(n)
+                break
+    clones: list[tuple[str, ET.Element]] = []
+    base_id = 10**18 + 7919
+    for i, d in enumerate(devices):
+        name = d["name"].strip()
+        ref_id = str(base_id + i * 65537)
+        x = 300 + (i % 3) * 280
+        y = 200 + (i // 3) * 220
+        template = _find_template(skeleton_root, d["type"], d.get("model"))
+        clone = _clone_device(template, name, ref_id, x, y, d.get("config") or [])
+        # 每台设备独立物理槽（唯一 UUID + PHYSICALWORKSPACE NODE），
+        # 防止共享槽导致 CPT 保存时写出损坏的物理工作区数据
+        device_uuid = f"{{{str(_uuid_mod.uuid4())}}}"
+        _setup_device_physical(clone, device_uuid, i)
+        if pw is not None and node_tpl is not None:
+            _append_device_node(pw, node_tpl, name, device_uuid, i)
+        clones.append((name, ref_id, clone))
+    for dev in devices_el.findall("DEVICE"):
+        devices_el.remove(dev)
+    ref_ids: list[str] = []
+    for name, ref_id, clone in clones:
+        ref_ids.append(ref_id)
+        devices_el.append(clone)
+
+    # 重建 LINKS：先克隆真实 LINK 模板（含完整 CABLE），再清空重建
+    links_el = skeleton_root.find(".//LINKS")
+    link_template = links_el.find("LINK")
+    if link_template is None:
+        raise ValueError("骨架中没有 LINK 模板")
+    link_template = copy.deepcopy(link_template)
+    name_to_id = dict(zip(names, ref_ids))
+    new_links: list[ET.Element] = []
+    for l in links:
+        src, dst = l["src"], l["dst"]
+        if src not in name_to_id or dst not in name_to_id:
+            raise ValueError(f"连接引用了不存在的设备: {src} -> {dst}")
+        new_links.append(
+            _make_link(link_template, name_to_id[src], l["src_port"], name_to_id[dst], l["dst_port"])
+        )
+    for link in links_el.findall("LINK"):
+        links_el.remove(link)
+    for link in new_links:
+        links_el.append(link)
+
+    _inject_isp_default_route(skeleton_root, name_to_id, ref_ids, links)
+    return skeleton_root
+
+
+# 默认路由注入：识别 ISP/出口路由器，确保其 RUNNINGCONFIG 有默认路由
+# （让生成的 .pkt 打开即具备初步互通条件）
+_ISP_NAME_RE = re.compile(r"(isp|internet|公网|出口|edge|wan)", re.IGNORECASE)
+
+
+def _inject_isp_default_route(root: ET.Element, name_to_id: dict, ref_ids: list[str], links: list[dict]) -> None:
+    isp_name = None
+    for name in name_to_id:
+        if _ISP_NAME_RE.search(name):
+            isp_name = name
+            break
+    if not isp_name or not name_to_id:
+        return
+    dev = None
+    for d in root.findall(".//DEVICES/DEVICE"):
+        if (d.findtext(".//ENGINE/NAME") or "").strip() == isp_name:
+            dev = d
+            break
+    if dev is None:
+        return
+    rc = dev.find(".//RUNNINGCONFIG")
+    if rc is None:
+        return
+    lines = [(l.text or "") for l in rc.findall("LINE")]
+    if any(re.match(r"^\s*ip\s+route\s+0\.0\.0\.0\s+0\.0\.0\.0", ln) for ln in lines):
+        return
+    # 取 ISP 的第一个链路端口作为默认路由出口
+    wan_port = ""
+    for l in links:
+        if l.get("src") == isp_name:
+            wan_port = l.get("src_port", "")
+            break
+        if l.get("dst") == isp_name:
+            wan_port = l.get("dst_port", "")
+            break
+    if not wan_port:
+        return
+    ET.SubElement(rc, "LINE").text = f"ip route 0.0.0.0 0.0.0.0 {wan_port}"
+
+
+def export_device_templates(pkt_path: str, out_dir: str = _TEMPLATES_DIR) -> list[str]:
+    """从真实 CPT 8.2 文件提取全部设备元素到模板银行（data/templates/）。
+
+    用于扩充设备库：用户用 CPT 保存一个含目标设备（Server/ASA/3560…）的
+    8.2 文件，运行本函数即可导入对应型号模板。
+    """
+    with open(pkt_path, "rb") as f:
+        data = f.read()
+    root = ET.fromstring(decrypt_pkt_bytes(data))
+    os.makedirs(out_dir, exist_ok=True)
+    written: list[str] = []
+    for i, dev in enumerate(root.findall(".//DEVICES/DEVICE")):
+        type_el = dev.find("./ENGINE/TYPE")
+        model = type_el.get("model", "") if type_el is not None else ""
+        dtype = (type_el.text or "").strip() if type_el is not None else ""
+        if not model:
+            continue
+        safe = re.sub(r"[^\w.\-]+", "_", model) or f"device_{i}"
+        path = os.path.join(out_dir, f"{safe}.xml")
+        ET.ElementTree(dev).write(path, encoding="utf-8", xml_declaration=False, short_empty_elements=False)
+        written.append(f"{model} ({dtype}) -> {os.path.basename(path)}")
+    return written
+
+
+def build_pkt(
+    spec: dict[str, Any],
+    skeleton_path: str = _DEFAULT_SKELETON,
+    out_path: str | None = None,
+) -> bytes:
+    """spec -> .pkt 字节（可写盘）。"""
+    with open(skeleton_path, "rb") as f:
+        skeleton_data = f.read()
+    xml_text = decrypt_pkt_bytes(skeleton_data)
+    root = ET.fromstring(xml_text)
+    build_topology_xml(spec, root)
+    # short_empty_elements=False：空元素写成显式开闭对 <A></A>（CPT 解析器不接受自闭合 <A/>）
+    xml_bytes = ET.tostring(root, encoding="utf-8", short_empty_elements=False)
+    pkt = encrypt_xml_bytes(xml_bytes)
+    if out_path:
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+        with open(out_path, "wb") as f:
+            f.write(pkt)
+    return pkt
+
+
+def verify_pkt(pkt_path: str) -> dict[str, Any]:
+    """把生成的 .pkt 解密回来并统计设备/连接（往返校验）。"""
+    with open(pkt_path, "rb") as f:
+        data = f.read()
+    xml_text = decrypt_pkt_bytes(data)
+    root = ET.fromstring(xml_text)
+    devices = []
+    for dev in root.findall(".//DEVICES/DEVICE"):
+        name = dev.findtext("./ENGINE/NAME") or "?"
+        t = dev.findtext("./ENGINE/TYPE") or "?"
+        rc_lines = [l.text or "" for l in dev.findall(".//RUNNINGCONFIG/LINE")]
+        devices.append({"name": name.strip(), "type": t.strip(), "config_lines": rc_lines})
+    links = []
+    for cable in root.findall(".//LINKS/LINK/CABLE"):
+        frm = cable.findtext("FROM")
+        ports = [p.text or "" for p in cable.findall("PORT")]
+        to = cable.findtext("TO")
+        links.append({"src_ref": frm, "src_port": ports[0] if ports else "", "dst_ref": to, "dst_port": ports[1] if len(ports) > 1 else ""})
+    return {"devices": devices, "links": links}
+
+
+def has_template(device_type: str, skeleton_path: str = _DEFAULT_SKELETON) -> bool:
+    """检查某设备类型是否已有可用模板（模板银行或骨架）。"""
+    hint = _TEMPLATE_HINT.get(device_type, "")
+    if hint and any(hint.lower() in k for k in _bank_templates()):
+        return True
+    try:
+        with open(skeleton_path, "rb") as f:
+            xml_text = decrypt_pkt_bytes(f.read())
+        root = ET.fromstring(xml_text)
+    except Exception:  # noqa: BLE001
+        return False
+    for dev in root.findall(".//DEVICES/DEVICE"):
+        t = (dev.findtext("./ENGINE/TYPE") or "").strip().lower()
+        if t == device_type:
+            return True
+    return False
+
+
+def drop_devices(spec: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """从规格中移除指定设备及其相关连接（用于无模板类型的优雅降级）。"""
+    drop_set = set(names)
+    devices = [d for d in spec.get("devices", []) if d.get("name") not in drop_set]
+    links = [
+        l for l in spec.get("links", [])
+        if l.get("src") not in drop_set and l.get("dst") not in drop_set
+    ]
+    return {**spec, "devices": devices, "links": links}
