@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+.venv/
+out/
+.env
+config.json
+selftest.txt
+gui_smoke.txt
+_selftest_config.json
+ui_*.png
+*.spec
+build/
+dist/
+legacy/
+build_log.txt
