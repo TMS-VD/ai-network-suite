@@ -29,9 +29,10 @@ env/
 *.exe
 build/
 dist/
-# TODO(REQ-A-11): *.spec 目前被忽略导致构建不可复现，且已与 build_exe.ps1 漂移。
-#                  结构规整阶段应改为入库单一来源后，删除下面这一行。
-*.spec
+# NetConfigSuite.spec **必须入库**：它是打包参数的单一来源（REQ-A-11）。
+# 此前被 `*.spec` 忽略，导致干净 clone 无法复现构建，且与 build_exe.ps1 逐渐漂移
+# （评估缺陷 F-41/F-50）。
+!NetConfigSuite.spec
 
 # ---- 运行时/自检产出 --------------------------------------------------------
 out/

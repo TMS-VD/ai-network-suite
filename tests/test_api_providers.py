@@ -6,7 +6,7 @@
 import unittest
 from unittest import mock
 
-import api_providers as ap
+from ai_network_suite import api_providers as ap
 
 
 class TestProviderRegistry(unittest.TestCase):
@@ -39,7 +39,7 @@ class TestProviderRegistry(unittest.TestCase):
         self.assertEqual(p["id"], "deepseek")
 
     def test_ollama_fallback_when_fetch_fails(self):
-        with mock.patch("api_providers._fetch_ollama_models", return_value=[]):
+        with mock.patch("ai_network_suite.api_providers._fetch_ollama_models", return_value=[]):
             models = ap.models_for("ollama")
         self.assertIsInstance(models, list)
         self.assertGreater(len(models), 0)  # 回退到内置列表

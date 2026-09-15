@@ -9,11 +9,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import topology_builder as tb
+from ai_network_suite import paths
+from ai_network_suite import topology_builder as tb
 
 PROJECT = Path(__file__).resolve().parent.parent
 SAMPLE = PROJECT / "samples" / "example_spec.json"
-SKELETON = PROJECT / "data" / "skeleton_82.pkt"
+SKELETON = paths.skeleton_path()
 
 
 class TestNormalize(unittest.TestCase):

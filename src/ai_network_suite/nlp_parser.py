@@ -1,4 +1,4 @@
-"""AI 交互层：自然语言 <-> 结构化数据（整合版，双能力）。
+﻿"""AI 交互层：自然语言 <-> 结构化数据（整合版，双能力）。
 
 能力 1（读拓扑 -> 配置）：.pkt 拓扑摘要 + 自然语言 -> 每台设备配置命令。
 能力 2（自然语言 -> 拓扑）：自然语言 -> 拓扑规格 JSON（供 topology_builder
@@ -22,8 +22,8 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
-import api_providers
-from models import validate_topology
+from . import api_providers
+from .models import validate_topology
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"

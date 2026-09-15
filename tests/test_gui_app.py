@@ -5,7 +5,7 @@ from unittest import mock
 
 import ttkbootstrap as tb
 
-import gui_app
+from ai_network_suite import gui_app
 
 THEME = "darkly"
 
@@ -57,7 +57,7 @@ class TestTwoSections(_AppTestCase):
 
     def test_each_busy_flag_guards_own_button(self):
         self._fill_reqs()
-        with mock.patch("gui_app.threading.Thread"):
+        with mock.patch("ai_network_suite.gui_app.threading.Thread"):
             # 生成拓扑忙碌 -> 生成拓扑被拦，生成配置不受影响
             self.app._busy_topo = True
             self.app.on_gen_topo()
@@ -75,7 +75,7 @@ class TestTwoSections(_AppTestCase):
     def test_no_cross_trigger(self):
         """执行任一功能不应触发另一个功能（无串联）。"""
         self._fill_reqs()
-        with mock.patch("gui_app.threading.Thread") as thr:
+        with mock.patch("ai_network_suite.gui_app.threading.Thread") as thr:
             self.app.on_gen_topo()
             self.assertTrue(self.app._busy_topo)
             self.assertFalse(self.app._busy_cfg)

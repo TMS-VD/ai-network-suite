@@ -1,4 +1,15 @@
-requests>=2.28.1
-python-dotenv>=1.0.0
-pydantic>=2.0.0
-ttkbootstrap>=1.10.0
+# ============================================================================
+# 运行时依赖说明
+# ============================================================================
+# 依赖的**单一来源**是 pyproject.toml：
+#   [project.dependencies]                    —— 运行时依赖
+#   [project.optional-dependencies].dev       —— 开发/测试/打包依赖
+#
+# 推荐安装方式：
+#   pip install -e .            # 仅运行时
+#   pip install -e ".[dev]"     # 开发（含 pytest / ruff / mypy / pyinstaller）
+#
+# 本文件保留仅为兼容 `pip install -r requirements.txt` 的习惯用法，
+# 它通过安装本包来间接读取 pyproject 的依赖声明，因此**不会与 pyproject 漂移**。
+# ============================================================================
+-e .

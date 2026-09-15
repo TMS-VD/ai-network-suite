@@ -22,24 +22,12 @@ if (-not (Test-Path ".venv\Scripts\python.exe")) {
     Write-Host "    已创建 .venv（$(& .\.venv\Scripts\python --version)）" -ForegroundColor Green
 }
 
-Write-Host "==> 安装/更新依赖与 pyinstaller ..." -ForegroundColor Cyan
-& .\.venv\Scripts\python -m pip install --disable-pip-version-check -q -r requirements.txt pyinstaller
+Write-Host "==> 安装/更新依赖与打包工具 ..." -ForegroundColor Cyan
+& .\.venv\Scripts\python -m pip install --disable-pip-version-check -q -e . pyinstaller
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-Write-Host "==> PyInstaller 打包（onefile / windowed）..." -ForegroundColor Cyan
-& .\.venv\Scripts\pyinstaller --noconfirm --onefile --windowed `
-    --name NetConfigSuite `
-    --paths tools/unpacket `
-    --hidden-import Decipher.pt_crypto `
-    --hidden-import Decipher.eax `
-    --hidden-import Decipher.twofish `
-    --hidden-import Decipher.cmac `
-    --hidden-import Decipher.ctr `
-    --collect-data ttkbootstrap `
-    --add-data "tests/fixtures/sample_topology.pkt;fixtures" `
-    --add-data "data/skeleton_82.pkt;data" `
-    --add-data "data/templates;data/templates" `
-    gui_app.py
+Write-Host "==> PyInstaller 打包（配置见 NetConfigSuite.spec，打包参数的单一来源）..." -ForegroundColor Cyan
+& .\.venv\Scripts\pyinstaller --noconfirm NetConfigSuite.spec
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 # 清掉上一次构建的报告，避免把陈旧报告误读成本次结果

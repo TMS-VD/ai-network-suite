@@ -1,9 +1,9 @@
-"""拓扑构建器：结构化 JSON -> Cisco Packet Tracer 可打开的 .pkt（逆向方向）。
+﻿"""拓扑构建器：结构化 JSON -> Cisco Packet Tracer 可打开的 .pkt（逆向方向）。
 
 设计（关键：不让 LLM 直接写 XML）：
   用户自然语言 -> LLM 输出结构化 JSON（设备/连接/配置）
-  -> 本模块以真实 CPT 8.2 文件（data/skeleton_82.pkt）为骨架模板，
-     设备元素优先从"模板银行"（data/templates/<型号>.xml）取用，
+  -> 本模块以真实 CPT 8.2 文件（resources/skeleton_82.pkt）为骨架模板，
+     设备元素优先从"模板银行"（resources/templates/<型号>.xml）取用，
      克隆后改写 NAME / SAVE_REF_ID / DEV_ADDR / 坐标 / RUNNINGCONFIG
   -> 重建 LINKS -> 自动为 ISP 设备注入默认路由 -> repacket 加密 -> .pkt
 
@@ -31,17 +31,17 @@ from __future__ import annotations
 import copy
 import os
 import re
-import sys
 import uuid as _uuid_mod
 import xml.etree.ElementTree as ET
 from typing import Any
 
-_DIR = os.path.dirname(os.path.abspath(__file__))
-# PyInstaller onefile：运行时数据在 _MEIPASS；源码运行在项目目录
-_BASE = getattr(sys, "_MEIPASS", _DIR)
-_UNPACKET_DIR = os.path.join(_DIR, "tools", "unpacket")
-_DEFAULT_SKELETON = os.path.join(_BASE, "data", "skeleton_82.pkt")
-_TEMPLATES_DIR = os.path.join(_BASE, "data", "templates")
+from . import paths
+from .pkt_crypto import decrypt_pkt_bytes, encrypt_xml_bytes
+
+# 路径统一由 paths 模块解析：源码运行与打包运行行为一致。
+# 不再使用 os.path.dirname(__file__)——包化后它会指向源码包目录而非仓库根。
+_DEFAULT_SKELETON = str(paths.skeleton_path())
+_TEMPLATES_DIR = str(paths.templates_dir())
 
 # 物理工作区（PHYSICALWORKSPACE）常量：骨架中定义过的容器链。
 # 每台设备必须拥有独立的物理槽 UUID，并在 PHYSICALWORKSPACE 中有对应 NODE，
@@ -73,26 +73,6 @@ PORT_CONVENTIONS = {
 _MODE_WRAP = {"enable", "configure terminal", "end", "write memory"}
 
 
-# ---------- 加密 / 解密（vendored Unpacket，绝对导入需注入 sys.path） ----------
-def _load_unpacket():
-    if _UNPACKET_DIR not in sys.path:
-        sys.path.insert(0, _UNPACKET_DIR)
-    from Decipher.pt_crypto import decrypt_pkt  # type: ignore
-    from repacket import compress_qt, encrypt_pkt, obf_stage1, obf_stage2  # type: ignore
-
-    return decrypt_pkt, compress_qt, obf_stage2, encrypt_pkt, obf_stage1
-
-
-def decrypt_pkt_bytes(data: bytes) -> str:
-    decrypt_pkt, *_ = _load_unpacket()
-    return decrypt_pkt(data).decode("utf-8", errors="replace")
-
-
-def encrypt_xml_bytes(xml_bytes: bytes) -> bytes:
-    _, compress_qt, obf_stage2, encrypt_pkt, obf_stage1 = _load_unpacket()
-    return obf_stage1(encrypt_pkt(obf_stage2(compress_qt(xml_bytes))))
-
-
 # ---------- 规格处理 ----------
 def normalize_running_config(lines: list[str]) -> list[str]:
     """剥掉 enable/configure terminal/end/write memory 等模式包装命令。"""
@@ -119,7 +99,7 @@ def _next_addr() -> int:
 
 
 def _bank_templates() -> dict[str, ET.Element]:
-    """加载模板银行 data/templates/*.xml（每个文件为一个 DEVICE 元素，按型号小写索引）。"""
+    """加载模板银行 resources/templates/*.xml（每个文件为一个 DEVICE 元素，按型号小写索引）。"""
     bank: dict[str, ET.Element] = {}
     if not os.path.isdir(_TEMPLATES_DIR):
         return bank
@@ -157,7 +137,7 @@ def _find_template(root: ET.Element, device_type: str, model_hint: str | None = 
     if not candidates:
         raise ValueError(
             f"没有 {device_type} 类型设备的模板。可用 collect_templates.py 从真实 CPT 8.2 "
-            f"文件导入该型号模板到 data/templates/ 后再试"
+            f"文件导入该型号模板到 resources/templates/ 后再试"
         )
     if hint:
         for model_name, dev in candidates:
@@ -421,7 +401,7 @@ def _inject_isp_default_route(root: ET.Element, name_to_id: dict, ref_ids: list[
 
 
 def export_device_templates(pkt_path: str, out_dir: str = _TEMPLATES_DIR) -> list[str]:
-    """从真实 CPT 8.2 文件提取全部设备元素到模板银行（data/templates/）。
+    """从真实 CPT 8.2 文件提取全部设备元素到模板银行（resources/templates/）。
 
     用于扩充设备库：用户用 CPT 保存一个含目标设备（Server/ASA/3560…）的
     8.2 文件，运行本函数即可导入对应型号模板。

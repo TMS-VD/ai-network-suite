@@ -1,0 +1,121 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-network-suite"
+description = "自然语言 → 高可用企业级网络拓扑(.pkt) + 每台设备完整 Cisco IOS 配置"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "TMS-VD" }]
+keywords = ["cisco", "packet-tracer", "network-automation", "llm", "topology", "ios"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Win32 (MS Windows)",
+  "Intended Audience :: Education",
+  "Intended Audience :: Telecommunications Industry",
+  "License :: OSI Approved :: Apache Software License",
+  "Operating System :: Microsoft :: Windows",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: System :: Networking",
+]
+dynamic = ["version"]
+dependencies = [
+  "requests>=2.28.1",
+  "python-dotenv>=1.0.0",
+  "pydantic>=2.0.0",
+  "ttkbootstrap>=1.10.0",
+  # XML 解析加固（REQ-D-11 / ADR-04）：消除外部实体与 billion-laughs DoS 面
+  "defusedxml>=0.7.1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=7.4",
+  "pytest-cov>=4.1",
+  "ruff>=0.6",
+  "mypy>=1.10",
+  "pyinstaller>=6.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/TMS-VD/ai-network-suite"
+Repository = "https://github.com/TMS-VD/ai-network-suite"
+Issues = "https://github.com/TMS-VD/ai-network-suite/issues"
+Changelog = "https://github.com/TMS-VD/ai-network-suite/blob/main/CHANGELOG.md"
+
+[project.scripts]
+# 命令行（无界面）
+ai-network-suite = "ai_network_suite.main:main"
+# 可视化面板
+ai-network-suite-gui = "ai_network_suite.gui_app:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "ai_network_suite.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ai_network_suite*"]
+
+[tool.setuptools.package-data]
+ai_network_suite = ["resources/**/*"]
+
+# ============================================================================
+# 工具配置
+# ============================================================================
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+# 第三方 vendored 代码不参与本项目风格约束（其版权声明要求原文保留）
+extend-exclude = ["tools/unpacket", "legacy", "build", "dist"]
+
+[tool.ruff.lint]
+# 说明：E501（行宽）当前仍有历史超长行（含提示词长句），列在 TODO 中逐步收紧。
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
+ignore = [
+  "E501",   # 行宽：历史长行待清理（见 docs/02 NFR-06）
+  "RUF001", # 全角标点：中文文案与注释中的正常用法
+  "RUF002",
+  "RUF003",
+  "SIM108", # 三元表达式：部分分支为可读性保留 if/else
+]
+
+[tool.ruff.lint.per-file-ignores]
+# 测试允许 assert 与较长函数
+"tests/*" = ["S101"]
+
+[tool.mypy]
+python_version = "3.10"
+# 渐进式收紧：先保证"不引入新错误"，NFR-06 目标为逐步提高严格度。
+warn_unused_ignores = true
+warn_redundant_casts = true
+warn_unused_configs = true
+no_implicit_optional = true
+ignore_missing_imports = true
+# vendored 代码不做类型检查
+exclude = ["^tools/unpacket/", "^legacy/", "^build/", "^dist/"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"
+filterwarnings = ["error::DeprecationWarning:ai_network_suite.*"]
+
+[tool.coverage.run]
+source = ["ai_network_suite"]
+omit = ["src/ai_network_suite/__main__.py"]
+
+[tool.coverage.report]
+# 当前实测基线；NFR-03 目标为整体 >=80%、cli_generator 与布局引擎 >=90%
+show_missing = true
+exclude_lines = [
+  "pragma: no cover",
+  "if TYPE_CHECKING:",
+  "raise NotImplementedError",
+  "if __name__ == \"__main__\":",
+]

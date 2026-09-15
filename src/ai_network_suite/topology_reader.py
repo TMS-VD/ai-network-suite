@@ -16,12 +16,10 @@ from __future__ import annotations
 
 import os
 import re
-import sys
 import xml.etree.ElementTree as ET
 from typing import Any
 
-# vendored Unpacket 目录（绝对导入 `from Decipher...`，需注入 sys.path，不改动 vendor 代码）
-_UNPACKET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "unpacket")
+from .pkt_crypto import decrypt_pkt_bytes
 
 # 端口类型 -> Cisco 端口名前缀
 _PORT_PREFIX = {
@@ -34,20 +32,11 @@ _PORT_PREFIX = {
 }
 
 
-def _decrypt_pkt(data: bytes) -> str:
-    """调用 vendored Unpacket 解密 .pkt 字节，返回 XML 文本。"""
-    if _UNPACKET_DIR not in sys.path:
-        sys.path.insert(0, _UNPACKET_DIR)
-    from Decipher.pt_crypto import decrypt_pkt  # type: ignore
-
-    return decrypt_pkt(data).decode("utf-8", errors="replace")
-
-
 def decrypt_pkt_to_xml(pkt_path: str) -> str:
     """读取 .pkt 文件并解密为 XML 文本。"""
     with open(pkt_path, "rb") as f:
         data = f.read()
-    return _decrypt_pkt(data)
+    return decrypt_pkt_bytes(data)
 
 
 def _category(device_type: str) -> str:

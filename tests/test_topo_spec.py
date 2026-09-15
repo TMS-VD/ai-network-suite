@@ -7,7 +7,7 @@ import json
 import unittest
 from unittest import mock
 
-import nlp_parser
+from ai_network_suite import nlp_parser
 
 
 class FakeResp:
@@ -22,7 +22,7 @@ class FakeResp:
 
 
 def _fake(content):
-    return mock.patch("nlp_parser.requests.post", return_value=FakeResp(content))
+    return mock.patch("ai_network_suite.nlp_parser.requests.post", return_value=FakeResp(content))
 
 
 class TestGenerateTopologySpec(unittest.TestCase):
@@ -30,7 +30,7 @@ class TestGenerateTopologySpec(unittest.TestCase):
 
     def setUp(self):
         self._lc = mock.patch(
-            "nlp_parser.load_config",
+            "ai_network_suite.nlp_parser.load_config",
             return_value={"api_base": "http://x/v1", "api_key": "sk-test", "model": "deepseek-chat"},
         )
         self._lc.start()

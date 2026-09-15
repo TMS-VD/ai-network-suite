@@ -1,0 +1,126 @@
+"""路径解析：包资源目录与运行时数据目录的**唯一**入口。
+
+为什么需要这个模块
+------------------
+包化（``src/`` 布局）之前，代码用 ``os.path.dirname(__file__)`` 同时充当
+"资源基准目录"和"项目根目录"。一旦模块移入包内，这两个语义就会冲突：
+``config.json``（含用户 API Key）会被写进**源码包目录**而不是仓库根。
+
+因此这里把两类路径显式分开，并作为全项目唯一解析点：
+
+===============  ====================================================
+类别             规则
+===============  ====================================================
+资源（只读）     源码运行 → ``<包目录>/resources/``；
+                打包运行 → ``_MEIPASS/resources/``
+运行时数据       默认"便携"：打包运行 → exe 同目录；
+（可写，如       源码运行 → **仓库根**（向上探测 ``pyproject.toml``）；
+ config.json）   两者都可用环境变量 ``AI_NETWORK_SUITE_CONFIG_DIR`` 覆盖
+===============  ====================================================
+
+一致性约束
+----------
+``resources/`` 的打包目标路径必须与 ``build_exe.ps1`` / ``NetConfigSuite.spec``
+中的 ``--add-data`` 目标（``resources``）保持一致，否则打包后资源定位失败。
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+__all__ = [
+    "CONFIG_DIR_ENV",
+    "app_dir",
+    "app_config_file",
+    "fixtures_dir",
+    "is_frozen",
+    "package_dir",
+    "resource_dir",
+    "skeleton_path",
+    "source_root",
+    "templates_dir",
+    "unpacket_dir",
+]
+
+#: 覆盖 config.json 所在目录的环境变量
+CONFIG_DIR_ENV = "AI_NETWORK_SUITE_CONFIG_DIR"
+
+#: 判定"是否处于源码检出"的标记文件
+_SOURCE_MARKER = "pyproject.toml"
+
+
+def is_frozen() -> bool:
+    """是否运行于 PyInstaller 打包产物中。"""
+    return bool(getattr(sys, "frozen", False))
+
+
+def package_dir() -> Path:
+    """本包的安装/检出目录。"""
+    return Path(__file__).resolve().parent
+
+
+def resource_dir() -> Path:
+    """只读资源目录（骨架文件、设备模板、兼容性夹具）。"""
+    if is_frozen():
+        base = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+        return base / "resources"
+    return package_dir() / "resources"
+
+
+def skeleton_path() -> Path:
+    """CPT 8.2 骨架文件路径。"""
+    return resource_dir() / "skeleton_82.pkt"
+
+
+def templates_dir() -> Path:
+    """设备模板银行目录。"""
+    return resource_dir() / "templates"
+
+
+def fixtures_dir() -> Path:
+    """内置兼容性夹具目录（真实 CPT 格式样例，供自检使用）。"""
+    return resource_dir() / "fixtures"
+
+
+def source_root() -> Path | None:
+    """源码检出根目录；不在检出中（如已安装到 site-packages）时返回 ``None``。
+
+    向上探测 ``pyproject.toml`` 作为标记，避免"模块所在目录即项目根"的错误假设。
+    """
+    for parent in package_dir().parents:
+        if (parent / _SOURCE_MARKER).is_file():
+            return parent
+    return None
+
+
+def unpacket_dir() -> Path | None:
+    """vendored Unpacket 源码目录（``tools/unpacket``）；仅源码检出下存在。"""
+    root = source_root()
+    if root is None:
+        return None
+    candidate = root / "tools" / "unpacket"
+    return candidate if candidate.is_dir() else None
+
+
+def app_dir() -> Path:
+    """运行时数据目录（``config.json`` 所在目录）。
+
+    优先级：环境变量 ``AI_NETWORK_SUITE_CONFIG_DIR`` >
+    打包运行（exe 同目录，便携）> 源码检出根目录 > 用户主目录兜底。
+    """
+    override = os.environ.get(CONFIG_DIR_ENV)
+    if override:
+        return Path(override).expanduser().resolve()
+    if is_frozen():
+        return Path(sys.executable).resolve().parent
+    root = source_root()
+    if root is not None:
+        return root
+    return Path.home() / ".ai-network-suite"
+
+
+def app_config_file() -> Path:
+    """``config.json`` 的完整路径。"""
+    return app_dir() / "config.json"

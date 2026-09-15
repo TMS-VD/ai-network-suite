@@ -12,7 +12,7 @@
 
 from __future__ import annotations
 
-from models import Device, Interface, NetworkTopology, validate_topology
+from .models import Device, Interface, NetworkTopology, validate_topology
 
 # 缺省网段（检查点 2：用户未指定 IP 网段时自动补全）
 DEFAULT_SUBNET = "192.168.1.0/24"

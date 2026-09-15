@@ -1,16 +1,22 @@
 """topology_reader 的单元测试：XML 解析、端口/IP 提取、连接提取、.pkt 解密往返。
 
-夹具（tests/fixtures/）：
-  sample_topology.xml  —— 手写的小型拓扑（SW1 2950-24 + PC1/PC2 + R1 1841）
-  sample_topology.pkt  —— 由该 XML 经 Unpacket repacket 加密生成（往返一致）
+夹具位置：
+  tests/fixtures/sample_topology.xml      —— 手写的小型拓扑（SW1 2950-24 + PC1/PC2 + R1 1841）
+  tests/fixtures/sample_topology_v82.xml  —— CPT 8.2 内部格式样例
+  <包资源>/resources/fixtures/sample_topology.pkt
+      —— 真实 CPT 格式的加密样例；它是**包资源**（自检也依赖它），
+         因此自 tests/fixtures/ 移至包内，测试通过 paths 解析而非硬编码相对路径。
 """
 
 import unittest
 from pathlib import Path
 
-import topology_reader as tr
+from ai_network_suite import paths
+from ai_network_suite import topology_reader as tr
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+#: 真实 CPT 格式加密样例（包资源，同时被 --selftest 使用）
+PKT_FIXTURE = paths.fixtures_dir() / "sample_topology.pkt"
 
 
 class TestParseXml(unittest.TestCase):
@@ -67,7 +73,7 @@ class TestParseXml(unittest.TestCase):
 
 class TestPktDecrypt(unittest.TestCase):
     def test_roundtrip_fixture(self):
-        data, summary = tr.load_topology(str(FIXTURES / "sample_topology.pkt"))
+        data, summary = tr.load_topology(str(PKT_FIXTURE))
         names = [d["name"] for d in data["devices"]]
         self.assertEqual(names, ["SW1", "PC1", "PC2", "R1"])
         self.assertIn("192.168.1.2/24", summary)

@@ -1,0 +1,774 @@
+"""整合版可视化控制面板（ttkbootstrap 暗色现代风）。
+
+两个独立功能（互不串联，各自按钮各自执行）：
+  ① 生成拓扑（上）：自然语言 -> LLM -> 拓扑规格 JSON -> 生成带配置的 .pkt
+     用户可在 Cisco Packet Tracer 中直接打开。
+  ② 生成配置指令（下）：读取已有 .pkt/.xml 拓扑 + 自然语言 -> 每台设备配置文本
+     （供复制粘贴）。
+
+共享：API 设置（提供商/模型/Key，config.json 便携持久化）、输出区、状态栏。
+健壮性：后台线程 + 队列轮询不卡 UI、忙碌拦截（防重复点击重复扣费）、
+阶段进度 + 耗时计时、慢速看门狗、错误非阻塞显示。
+
+自检：--selftest（无界面核心链路）；--gui-smoke（窗口创建验证）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+import ttkbootstrap as tb
+from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, YES
+
+from . import api_providers
+from . import app_config
+from . import cli_generator
+from . import nlp_parser
+from . import paths
+from . import topology_builder
+from . import topology_quality
+from . import topology_reader
+from . import topology_scenarios
+
+APP_TITLE = "AI 网络拓扑一体化工具"
+APP_SUBTITLE = "NetConfigSuite · ① 生成拓扑(.pkt)  ② 读取拓扑生成配置指令"
+THEME = "darkly"
+OUT_FONT = ("Consolas", 10)
+UI_FONT = "Microsoft YaHei UI"
+DEFAULT_TOPO_OUT = os.path.join("out", "topology.pkt")
+
+
+class NetConfigGenApp:
+    def __init__(self, root: tb.Window):
+        self.root = root
+        self.q: queue.Queue = queue.Queue()
+        self.cfg = app_config.load_app_config()
+        self.last_cfg_result: dict | None = None
+
+        self._configure_styles()
+        self._build_header()
+        self._build_api_frame()
+        self._build_topo_frame()   # ① 生成拓扑（上）
+        self._build_cfg_frame()    # ② 生成配置指令（下）
+        self._build_statusbar()
+        self._build_output_frame()
+
+        self._load_provider_from_config()
+        self._poll_after = None
+        self._poll_after = self.root.after(120, self._poll_queue)
+        # 忙碌状态（两功能独立）
+        self._busy_topo = False
+        self._busy_cfg = False
+        self._busy_topo_start = 0.0
+        self._busy_cfg_start = 0.0
+        self._busy_topo_phase = ""
+        self._busy_cfg_phase = ""
+        self._warned_slow = False
+        self._tick_after = None
+
+    # ---------- 样式 ----------
+    def _configure_styles(self):
+        style = self.root.style
+        style.configure("TLabel", font=(UI_FONT, 10))
+        style.configure("Title.TLabel", font=(UI_FONT, 16, "bold"))
+        style.configure("Subtitle.TLabel", font=(UI_FONT, 9))
+        style.configure("TButton", font=(UI_FONT, 10))
+        style.configure("TCombobox", font=(UI_FONT, 10))
+        style.configure("TEntry", font=(UI_FONT, 10))
+
+    # ---------- 界面构建 ----------
+    def _build_header(self):
+        header = tb.Frame(self.root, padding=(14, 10))
+        header.pack(fill=X)
+        tb.Label(header, text=APP_TITLE, style="Title.TLabel", bootstyle="inverse-primary").pack(side=LEFT)
+        tb.Label(header, text=APP_SUBTITLE, style="Subtitle.TLabel", bootstyle="secondary").pack(side=LEFT, padx=(10, 0))
+        self.badge_var = tk.StringVar(value="● 就绪")
+        tb.Label(header, textvariable=self.badge_var, bootstyle="success").pack(side=RIGHT)
+
+    def _section(self, title: str, icon: str) -> tb.Labelframe:
+        frame = tb.Labelframe(self.root, text=f"  {icon} {title} ", padding=12, bootstyle="info")
+        frame.pack(fill=X, padx=14, pady=(0, 8))
+        return frame
+
+    def _build_api_frame(self):
+        frame = self._section("AI 接口设置（两功能共用）", "⚙️")
+        for col in (1, 3):
+            frame.columnconfigure(col, weight=1)
+
+        tb.Label(frame, text="提供商").grid(row=0, column=0, sticky="w")
+        self.provider_var = tk.StringVar()
+        self.provider_box = tb.Combobox(
+            frame, textvariable=self.provider_var, values=api_providers.provider_names(),
+            state="readonly", width=22,
+        )
+        self.provider_box.grid(row=0, column=1, sticky="w", padx=8)
+        self.provider_box.bind("<<ComboboxSelected>>", self._on_provider_change)
+
+        tb.Label(frame, text="模型").grid(row=0, column=2, sticky="w", padx=(16, 0))
+        self.model_var = tk.StringVar()
+        self.model_box = tb.Combobox(frame, textvariable=self.model_var, width=26)
+        self.model_box.grid(row=0, column=3, sticky="w", padx=8)
+        self.refresh_models_btn = tb.Button(frame, text="刷新模型", bootstyle="secondary-outline", command=self._refresh_models)
+        self.refresh_models_btn.grid(row=0, column=4, sticky="w", padx=2)
+
+        tb.Label(frame, text="服务地址").grid(row=1, column=0, sticky="w", pady=(10, 0))
+        self.api_base_var = tk.StringVar()
+        self.api_base_entry = tb.Entry(frame, textvariable=self.api_base_var, width=40)
+        self.api_base_entry.grid(row=1, column=1, sticky="we", padx=8, pady=(10, 0))
+
+        tb.Label(frame, text="API Key").grid(row=1, column=2, sticky="w", padx=(16, 0), pady=(10, 0))
+        self.api_key_var = tk.StringVar(value=self.cfg.get("api_key", ""))
+        tb.Entry(frame, textvariable=self.api_key_var, width=30, show="•").grid(row=1, column=3, sticky="we", padx=8, pady=(10, 0))
+
+        btns = tb.Frame(frame)
+        btns.grid(row=2, column=0, columnspan=5, sticky="w", pady=(10, 0))
+        tb.Button(btns, text="测试连接", bootstyle="success", command=self.test_connection).pack(side=LEFT, padx=(0, 8))
+        tb.Button(btns, text="保存配置", bootstyle="primary", command=self.save_config).pack(side=LEFT)
+
+    def _build_topo_frame(self):
+        """① 生成拓扑（上）：自然语言 -> 带配置的 .pkt。"""
+        frame = self._section("① 生成拓扑（自然语言 → 带配置的 .pkt）", "🌐")
+        frame.columnconfigure(1, weight=1)
+
+        # 场景模板：内置质量提升的预输入提示词（选择后可继续编辑）
+        tb.Label(frame, text="场景模板").grid(row=0, column=0, sticky="w")
+        self.scenario_var = tk.StringVar(value=topology_scenarios.DEFAULT_SCENARIO)
+        scenario_box = tb.Combobox(
+            frame, textvariable=self.scenario_var,
+            values=[s[0] for s in topology_scenarios.SCENARIOS],
+            state="readonly", width=30,
+        )
+        scenario_box.grid(row=0, column=1, sticky="w", padx=8)
+        scenario_box.bind("<<ComboboxSelected>>", self._on_scenario_selected)
+        tb.Label(frame, text="选择后自动填充高质量需求描述，可修改", bootstyle="secondary").grid(
+            row=0, column=2, columnspan=2, sticky="w", padx=8
+        )
+
+        tb.Label(frame, text="需求描述").grid(row=1, column=0, sticky="nw", pady=(8, 0))
+        self.topo_req_text = tb.Text(frame, width=70, height=3, font=(UI_FONT, 10))
+        self.topo_req_text.grid(row=1, column=1, sticky="we", padx=8, pady=(8, 0))
+        self._on_scenario_selected()  # 默认填充推荐场景
+
+        tb.Label(frame, text="输出路径").grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.topo_out_var = tk.StringVar(value=DEFAULT_TOPO_OUT)
+        tb.Entry(frame, textvariable=self.topo_out_var).grid(row=2, column=1, sticky="we", padx=8, pady=(6, 0))
+        tb.Button(frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo_out).grid(row=2, column=2, padx=2, pady=(6, 0))
+        tb.Button(frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_out).grid(row=2, column=3, padx=2, pady=(6, 0))
+
+        self.gen_topo_btn = tb.Button(frame, text="生成拓扑", bootstyle="success", width=14, command=self.on_gen_topo)
+        self.gen_topo_btn.grid(row=1, column=3, rowspan=2, padx=(12, 0), sticky="ns")
+        self.topo_progress = tb.Progressbar(frame, mode="indeterminate", bootstyle="success-striped")
+        self.topo_progress.grid(row=3, column=1, sticky="we", padx=8, pady=(6, 0))
+        self.topo_progress.grid_remove()
+
+    def _on_scenario_selected(self, _event=None):
+        """场景模板选中 -> 填充需求描述（自定义则清空）。"""
+        for title, text in topology_scenarios.SCENARIOS:
+            if title == self.scenario_var.get():
+                self.topo_req_text.delete("1.0", END)
+                if text:
+                    self.topo_req_text.insert("1.0", text)
+                return
+
+    def _build_cfg_frame(self):
+        """② 生成配置指令（下）：读取已有拓扑 + 需求 -> 每台设备配置。"""
+        frame = self._section("② 生成配置指令（读取已有拓扑 → 每台设备配置）", "📄")
+        frame.columnconfigure(1, weight=1)
+
+        tb.Label(frame, text="拓扑文件").grid(row=0, column=0, sticky="w")
+        self.topo_var = tk.StringVar()
+        tb.Entry(frame, textvariable=self.topo_var).grid(row=0, column=1, sticky="we", padx=8)
+        tb.Button(frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo).grid(row=0, column=2, padx=2)
+        tb.Button(frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_with_system).grid(row=0, column=3, padx=2)
+        self.topo_info_var = tk.StringVar(value="支持 .pkt / .xml（不选则进入快速模式：本地离线演示）")
+        tb.Label(frame, textvariable=self.topo_info_var, bootstyle="secondary").grid(row=1, column=1, sticky="w", padx=8, pady=(2, 0))
+
+        tb.Label(frame, text="配置需求").grid(row=2, column=0, sticky="nw", pady=(8, 0))
+        self.req_text = tb.Text(frame, width=70, height=2, font=(UI_FONT, 10))
+        self.req_text.grid(row=2, column=1, sticky="we", padx=8, pady=(8, 0))
+        self.req_text.insert("1.0", "例如：为所有交换机划分VLAN 10，把PC划入，配置路由器使全网互通")
+
+        self.gen_cfg_btn = tb.Button(frame, text="生成配置", bootstyle="primary", width=14, command=self.on_gen_cfg)
+        self.gen_cfg_btn.grid(row=0, column=3, rowspan=3, padx=(12, 0), sticky="ns")
+        self.cfg_progress = tb.Progressbar(frame, mode="indeterminate", bootstyle="info-striped")
+        self.cfg_progress.grid(row=3, column=1, sticky="we", padx=8, pady=(6, 0))
+        self.cfg_progress.grid_remove()
+
+    def _build_output_frame(self):
+        frame = tb.Labelframe(self.root, text="  输出（两功能共用）  ", padding=12, bootstyle="info")
+        frame.pack(fill=BOTH, expand=YES, padx=14, pady=(0, 8))
+        frame.columnconfigure(0, weight=1)
+
+        self.out_text = tb.ScrolledText(frame, wrap="none", font=OUT_FONT, height=14,
+                                        background="#1e1e2e", foreground="#e6e6e6",
+                                        insertbackground="#ffffff", selectbackground="#3b3b4f", relief="flat")
+        self.out_text.grid(row=0, column=0, sticky="nsew")
+        frame.rowconfigure(0, weight=1)
+
+        btns = tb.Frame(frame)
+        btns.grid(row=1, column=0, sticky="w", pady=(8, 0))
+        tb.Button(btns, text="复制全部", bootstyle="info-outline", command=self.copy_output).pack(side=LEFT, padx=(0, 8))
+        tb.Button(btns, text="导出配置 .txt（按设备）", bootstyle="primary-outline", command=self.export_configs).pack(side=LEFT, padx=(0, 8))
+        tb.Button(btns, text="清空", bootstyle="secondary-outline", command=lambda: self.out_text.delete("1.0", END)).pack(side=LEFT)
+        tb.Label(btns, text="两个功能独立执行，互不影响。", bootstyle="secondary").pack(side=RIGHT)
+
+    def _build_statusbar(self):
+        self.status_var = tk.StringVar(value="就绪")
+        bar = tb.Label(self.root, textvariable=self.status_var, bootstyle="secondary", anchor="w", padding=(12, 6))
+        bar.pack(side="bottom", fill=X, padx=14, pady=(0, 10))
+
+    # ---------- 提供商 / 模型联动 ----------
+    def _load_provider_from_config(self):
+        provider_id = self.cfg.get("provider") or api_providers.infer_provider(self.cfg.get("api_base", ""))
+        provider = api_providers.provider_by_id(provider_id)
+        if not provider:
+            provider = api_providers.provider_by_id(api_providers.PROVIDER_DEFAULT)
+        self._apply_provider(provider, keep_model=self.cfg.get("model", ""))
+        if self.cfg.get("api_base"):
+            self.api_base_var.set(self.cfg["api_base"])
+        if self.cfg.get("model"):
+            self.model_var.set(self.cfg["model"])
+        self.api_key_var.set(self.cfg.get("api_key", ""))
+
+    def _on_provider_change(self, _event=None):
+        provider = api_providers.provider_by_name(self.provider_var.get())
+        if provider:
+            self._apply_provider(provider)
+
+    def _apply_provider(self, provider: dict, keep_model: str = ""):
+        self.provider_var.set(provider["name"])
+        self.api_base_var.set(provider.get("base", ""))
+        self.api_base_entry.configure(state="normal")
+        models = api_providers.models_for(provider["id"])
+        self.model_box.configure(values=models)
+        if keep_model and keep_model in models:
+            self.model_var.set(keep_model)
+        elif models:
+            self.model_var.set(models[0])
+        else:
+            self.model_var.set("")
+        self.refresh_models_btn.config(state="normal" if provider.get("dynamic") else "disabled")
+
+    def _refresh_models(self):
+        provider = api_providers.provider_by_name(self.provider_var.get())
+        if not provider or not provider.get("dynamic"):
+            return
+        self.status_var.set("正在拉取本地模型列表…")
+        threading.Thread(target=self._work_refresh_models, args=(provider["id"],), daemon=True).start()
+
+    def _work_refresh_models(self, provider_id: str):
+        models = api_providers.models_for(provider_id)
+        self.q.put(("models", (provider_id, models)))
+
+    # ---------- API 设置 ----------
+    def _current_api_cfg(self) -> dict:
+        return {
+            "api_base": self.api_base_var.get().strip(),
+            "api_key": self.api_key_var.get().strip(),
+            "model": self.model_var.get().strip() or "deepseek-chat",
+        }
+
+    def _current_provider_id(self) -> str:
+        provider = api_providers.provider_by_name(self.provider_var.get())
+        return provider["id"] if provider else api_providers.PROVIDER_DEFAULT
+
+    def save_config(self):
+        self.cfg.update(self._current_api_cfg())
+        self.cfg["provider"] = self._current_provider_id()
+        path = app_config.save_app_config(self.cfg)
+        self.status_var.set(f"配置已保存: {path}")
+        self.badge_var.set("● 配置已保存")
+
+    def test_connection(self):
+        cfg = self._current_api_cfg()
+        self.status_var.set("正在测试连接…")
+        threading.Thread(target=self._work_test_connection, args=(cfg,), daemon=True).start()
+
+    def _work_test_connection(self, cfg: dict):
+        try:
+            content = nlp_parser._chat(
+                [{"role": "user", "content": "只回复两个字：正常"}], cfg, timeout=30, max_tokens=1, json_mode=False
+            )
+            self.q.put(("status", f"✓ 测试连接成功（模型响应: {content.strip()!r}）"))
+        except Exception as exc:  # noqa: BLE001
+            self.q.put(("err", f"测试连接失败: {exc}"))
+
+    # ---------- ① 生成拓扑 ----------
+    def _browse_topo_out(self):
+        path = filedialog.asksaveasfilename(
+            title="保存生成的拓扑", defaultextension=".pkt",
+            initialfile=os.path.basename(self.topo_out_var.get() or "topology.pkt"),
+            filetypes=[("Packet Tracer 拓扑", "*.pkt")],
+        )
+        if path:
+            self.topo_out_var.set(path)
+
+    def _open_topo_out(self):
+        path = self.topo_out_var.get().strip()
+        if not path or not os.path.isfile(path):
+            messagebox.showinfo("未生成", "请先执行“生成拓扑”，或选择已存在的输出文件。")
+            return
+        try:
+            os.startfile(path)  # noqa: S606
+            self.status_var.set(f"已用系统默认程序打开: {path}")
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("打开失败", str(exc))
+
+    def on_gen_topo(self):
+        if self._busy_topo:
+            self.status_var.set("拓扑生成进行中，请等待完成。")
+            return
+        req = self.topo_req_text.get("1.0", END).strip()
+        if not req:
+            messagebox.showwarning("缺少需求", "请输入拓扑需求描述。")
+            return
+        out_path = self.topo_out_var.get().strip() or DEFAULT_TOPO_OUT
+        cfg = self._current_api_cfg()
+        if not cfg["api_base"]:
+            messagebox.showwarning("缺少服务地址", "请填写服务地址（API Base）。")
+            return
+        self.gen_topo_btn.config(state="disabled")
+        self._busy_topo = True
+        self._busy_topo_start = time.time()
+        self._busy_topo_phase = "准备中…"
+        self.status_var.set("生成拓扑中…（LLM + 构建 .pkt）")
+        self.topo_progress.grid()
+        self.topo_progress.start(12)
+        self._tick_busy()
+        threading.Thread(target=self._work_gen_topo, args=(req, out_path, cfg), daemon=True).start()
+
+    def _work_gen_topo(self, req: str, out_path: str, cfg: dict):
+        try:
+            self._busy_topo_phase = "调用 DeepSeek 生成拓扑规格…"
+            spec = nlp_parser.generate_topology_spec(req, config=cfg)
+            # 确定性拓扑修复（修正 LLM 布线错误：防环路、主机改接接入交换机）
+            spec = topology_quality.sanitize_topology(spec)
+            # 无模板设备类型优雅降级（如未导入模板的型号跳过并告警）
+            missing = [d["name"] for d in spec["devices"] if not topology_builder.has_template(d["type"])]
+            if missing:
+                types = {d["name"]: d["type"] for d in spec["devices"]}
+                spec = topology_builder.drop_devices(spec, missing)
+                spec.setdefault("warnings", []).append(
+                    f"以下设备因缺少模板已跳过: {', '.join(f'{n}({types[n]})' for n in missing)}；"
+                    "可用 collect_templates.py 从真实 CPT 8.2 文件导入对应型号模板后重新生成"
+                )
+            self._busy_topo_phase = "构建并加密 .pkt…"
+            topology_builder.build_pkt(spec, out_path=out_path)
+            lines = ["【拓扑生成成功】", f"已生成: {os.path.abspath(out_path)}"]
+            for w in spec.get("warnings", []):
+                lines.append(f"[提示] {w}")
+            quality = topology_quality.check_topology_quality(spec)
+            if quality:
+                lines += ["", "【架构质量建议】"]
+                lines += [f"  - {q}" for q in quality]
+            lines += ["", "【拓扑规格 JSON】", json.dumps({k: v for k, v in spec.items() if k != "warnings"}, ensure_ascii=False, indent=2)]
+            lines += ["", "【下一步】在 Cisco Packet Tracer 中打开该 .pkt，即可看到拓扑与已注入的设备配置。"]
+            self.q.put(("topo_ok", "\n".join(lines), spec))
+        except Exception as exc:  # noqa: BLE001
+            self.q.put(("topo_err", str(exc)))
+
+    # ---------- ② 生成配置指令 ----------
+    def _browse_topo(self):
+        path = filedialog.askopenfilename(
+            title="选择 Cisco Packet Tracer 拓扑文件",
+            filetypes=[("Packet Tracer 拓扑", "*.pkt *.xml"), ("所有文件", "*.*")],
+        )
+        if path:
+            self.topo_var.set(path)
+            self.topo_info_var.set(path)
+
+    def _open_topo_with_system(self):
+        topo = self.topo_var.get().strip()
+        if not topo:
+            messagebox.showinfo("未选择文件", "请先选择拓扑文件。")
+            return
+        if not os.path.isfile(topo):
+            messagebox.showerror("文件不存在", f"找不到文件:\n{topo}")
+            return
+        try:
+            os.startfile(topo)  # noqa: S606
+            self.status_var.set(f"已用系统默认程序打开: {topo}")
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("打开失败", str(exc))
+
+    def on_gen_cfg(self):
+        if self._busy_cfg:
+            self.status_var.set("配置生成进行中，请等待完成。")
+            return
+        topo = self.topo_var.get().strip()
+        req = self.req_text.get("1.0", END).strip()
+        if not req:
+            messagebox.showwarning("缺少需求", "请输入配置需求。")
+            return
+        cfg = self._current_api_cfg()
+        if not cfg["api_base"]:
+            messagebox.showwarning("缺少服务地址", "请填写服务地址（API Base）。")
+            return
+        self.gen_cfg_btn.config(state="disabled")
+        self._busy_cfg = True
+        self._busy_cfg_start = time.time()
+        self._busy_cfg_phase = "准备中…"
+        self.status_var.set("生成配置中…")
+        self.cfg_progress.grid()
+        self.cfg_progress.start(12)
+        self._tick_busy()
+        threading.Thread(target=self._work_gen_cfg, args=(topo, req, cfg), daemon=True).start()
+
+    def _work_gen_cfg(self, topo: str, req: str, cfg: dict):
+        try:
+            self.cfg.update(cfg)
+            self.cfg["provider"] = self._current_provider_id()
+            try:
+                app_config.save_app_config(self.cfg)
+            except OSError:
+                pass
+            if topo:
+                self._busy_cfg_phase = "正在解密并解析拓扑文件…"
+                data, summary = topology_reader.load_topology(topo)
+                known = [d["name"] for d in data["devices"] if d.get("configurable", True)]
+                self._busy_cfg_phase = "正在调用 DeepSeek 生成设备配置…"
+                t_llm = time.time()
+                result = nlp_parser.generate_configs_from_topology(
+                    summary, req, config=cfg, known_names=known, timeout=600, max_tokens=8192
+                )
+                llm_secs = time.time() - t_llm
+                parts = [f"【拓扑摘要】（LLM 调用耗时 {llm_secs:.0f}s）", summary, "", "【生成的设备配置】"]
+                for dev in result["devices"]:
+                    parts.append(f"===== {dev['name']} ({dev['type']}) =====")
+                    parts.append("\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)")
+                    parts.append("")
+                for w in result.get("warnings", []):
+                    parts.append(f"[提示] {w}")
+                self.q.put(("cfg_ok", "\n".join(parts).rstrip(), result))
+            else:
+                data = nlp_parser.parse(req, offline=True)
+                cli = cli_generator.generate_cli(data)
+                text = (
+                    "【快速模式：本地离线解析（未读取拓扑）】\n\n"
+                    + "【解析得到的 JSON】\n"
+                    + json.dumps(data, ensure_ascii=False, indent=2)
+                    + "\n\n【生成的 CLI 配置】\n"
+                    + cli
+                )
+                self.q.put(("cfg_ok", text, None))
+        except Exception as exc:  # noqa: BLE001
+            self.q.put(("cfg_err", str(exc)))
+
+    # ---------- 输出 ----------
+    def copy_output(self):
+        text = self.out_text.get("1.0", END).strip()
+        if not text:
+            return
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.status_var.set("已复制到剪贴板")
+
+    def export_configs(self):
+        if not self.last_cfg_result:
+            messagebox.showinfo("无可导出内容", "请先在“生成配置指令”中生成配置。")
+            return
+        out_dir = filedialog.askdirectory(title="选择导出目录（每台设备一个 .txt）")
+        if not out_dir:
+            return
+        for dev in self.last_cfg_result["devices"]:
+            name = dev["name"]
+            content = "\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)"
+            with open(os.path.join(out_dir, f"{name}.txt"), "w", encoding="utf-8") as f:
+                f.write(content + "\n")
+        self.status_var.set(f"已导出到: {out_dir}")
+
+    # ---------- 队列轮询（UI 线程更新） ----------
+    def _show_result(self, text: str, result: dict | None, is_topo: bool):
+        self.out_text.delete("1.0", END)
+        self.out_text.insert("1.0", text)
+        if is_topo:
+            self.last_cfg_result = None
+        else:
+            self.last_cfg_result = result
+        self.status_var.set("✓ 生成完成")
+        self.badge_var.set("● 就绪")
+
+    def _poll_queue(self):
+        try:
+            while True:
+                item = self.q.get_nowait()
+                kind = item[0]
+                try:
+                    if kind == "topo_ok":
+                        self._show_result(item[1], item[2], is_topo=True)
+                        self._busy_topo = False
+                    elif kind == "cfg_ok":
+                        self._show_result(item[1], item[2], is_topo=False)
+                        self._busy_cfg = False
+                    elif kind == "topo_err":
+                        self.out_text.insert(END, f"\n[错误-生成拓扑] {item[1]}\n")
+                        self.status_var.set("出错（详见输出区）")
+                        self.badge_var.set("● 出错")
+                        self._busy_topo = False
+                    elif kind == "cfg_err":
+                        self.out_text.insert(END, f"\n[错误-生成配置] {item[1]}\n")
+                        self.status_var.set("出错（详见输出区）")
+                        self.badge_var.set("● 出错")
+                        self._busy_cfg = False
+                    elif kind == "err":  # 测试连接等
+                        self.out_text.insert(END, f"\n[错误] {item[1]}\n")
+                        self.status_var.set("出错（详见输出区）")
+                        self.badge_var.set("● 出错")
+                    elif kind == "status":
+                        self.status_var.set(item[1])
+                    elif kind == "models":
+                        provider_id, models = item[1], item[2]
+                        if self._current_provider_id() == provider_id:
+                            self.model_box.configure(values=models)
+                            if models and self.model_var.get() not in models:
+                                self.model_var.set(models[0])
+                            self.status_var.set(f"✓ 已刷新模型列表（{len(models)} 个）")
+                    else:
+                        raise ValueError(f"未知的消息类型: {kind!r}")
+                except Exception as exc:  # noqa: BLE001
+                    self.out_text.insert(END, f"\n[内部错误] 处理结果失败: {exc}\n")
+                    self.status_var.set("出错（详见输出区）")
+                    self.badge_var.set("● 出错")
+                    self._busy_topo = False
+                    self._busy_cfg = False
+        except queue.Empty:
+            pass
+        finally:
+            if not self._busy_topo:
+                self.gen_topo_btn.config(state="normal")
+                self.topo_progress.stop()
+                self.topo_progress.grid_remove()
+            if not self._busy_cfg:
+                self.gen_cfg_btn.config(state="normal")
+                self.cfg_progress.stop()
+                self.cfg_progress.grid_remove()
+            try:
+                self._poll_after = self.root.after(120, self._poll_queue)
+            except tk.TclError:
+                pass  # 窗口已销毁
+
+    def _tick_busy(self):
+        """任一功能忙碌时每秒刷新状态：功能 + 阶段 + 已用时间；超时给慢速提示。"""
+        if not (self._busy_topo or self._busy_cfg):
+            return
+        parts = []
+        if self._busy_topo:
+            parts.append(f"生成拓扑 {int(time.time() - self._busy_topo_start)}s（{self._busy_topo_phase}）")
+        if self._busy_cfg:
+            parts.append(f"生成配置 {int(time.time() - self._busy_cfg_start)}s（{self._busy_cfg_phase}）")
+        self.status_var.set("生成中… " + " | ".join(parts))
+        if not self._warned_slow and (self._busy_topo or self._busy_cfg) and \
+                max(time.time() - self._busy_topo_start if self._busy_topo else 0,
+                    time.time() - self._busy_cfg_start if self._busy_cfg else 0) >= 180:
+            self._warned_slow = True
+            self.out_text.insert(END, "\n[提示] 耗时已超过 3 分钟，可能网络/代理不畅；错误会显示在本区域，不会卡住界面。\n")
+        try:
+            self._tick_after = self.root.after(1000, self._tick_busy)
+        except tk.TclError:
+            pass
+
+
+# ---------- 自检模式（验证打包产物 / 无界面回归） ----------
+class SelfTestReport:
+    """自检结果收集器：每项检查记录**真实布尔值**，任一失败即整体失败。
+
+    设计要点（对应评估缺陷 F-01/F-02）：
+
+    - 检查结果是 ``bool``，而不是被格式化进字符串、永远为真的字面量；
+    - ``SKIP`` 只在"源码运行"时被容忍（夹具不在 bundle 目录）；
+      **打包产物（frozen）缺少必需资源一律计为 FAIL**，因为 `--add-data` 必须打入；
+    - 失败项汇总后由 ``main()`` 转为非零退出码，构建脚本才能真正拦截坏包。
+    """
+
+    def __init__(self) -> None:
+        self._lines: list[str] = []
+        self.failures: list[str] = []
+
+    def info(self, text: str) -> None:
+        """记录一条不计入成败的观察值。"""
+        self._lines.append(text)
+
+    def check(self, name: str, ok: bool, detail: str = "") -> bool:
+        """记录一项检查；``ok`` 为 False 时计入失败列表。"""
+        suffix = f"  {detail}" if detail else ""
+        self._lines.append(f"{name}={'PASS' if ok else 'FAIL'}{suffix}")
+        if not ok:
+            self.failures.append(name)
+        return ok
+
+    def skip(self, name: str, reason: str) -> None:
+        """记录一项被跳过的检查（不计入失败）。"""
+        self._lines.append(f"{name}=SKIP  {reason}")
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+    def render(self) -> str:
+        tail = (
+            "RESULT=PASS (全部检查通过)"
+            if self.ok
+            else f"RESULT=FAIL ({len(self.failures)} 项失败: {', '.join(self.failures)})"
+        )
+        head = [f"selftest_frozen={bool(getattr(sys, 'frozen', False))}", ""]
+        return "\n".join(head + self._lines + ["", tail])
+
+
+def run_selftest() -> tuple[str, bool]:
+    """无界面跑核心链路。
+
+    Returns:
+        ``(report_text, ok)``。``ok`` 为 False 时调用方**必须**以非零退出码结束，
+        否则构建脚本无法拦截坏包（这正是评估缺陷 F-01 的根因）。
+    """
+    rep = SelfTestReport()
+
+    # --- 配置层 ---
+    cfg_path = app_config.config_path()
+    cfg = app_config.load_app_config(cfg_path)
+    rep.info(f"config_path={cfg_path}")
+    rep.info(f"api_key_configured={bool(cfg.get('api_key'))}")
+    rep.info(f"api_base={cfg.get('api_base')}")
+    rep.info(f"provider={cfg.get('provider')}")
+
+    # --- API 提供商注册表 ---
+    providers = api_providers.provider_ids()
+    rep.check("providers_ok", len(providers) > 0, f"count={len(providers)}")
+    models = api_providers.models_for("deepseek")
+    rep.check("deepseek_models_ok", bool(models), f"models={models}")
+
+    # 临时目录：不再把自检产物写进 exe/项目目录（原实现会污染发布目录）
+    scratch = tempfile.mkdtemp(prefix="ans_selftest_")
+    try:
+        # --- 能力2：离线生成拓扑（不依赖 LLM）---
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "config": ["hostname SW1", "vlan 10", "exit"]},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"}
+            ],
+        }
+        tmp_pkt = os.path.join(scratch, "topo.pkt")
+        topology_builder.build_pkt(spec, out_path=tmp_pkt)
+        check = topology_builder.verify_pkt(tmp_pkt)
+        gen_names = [d["name"] for d in check["devices"]]
+        rep.check(
+            "topo_gen_ok",
+            gen_names == ["SW1", "PC1"] and len(check["links"]) == 1,
+            f"devices={gen_names} links={len(check['links'])}",
+        )
+
+        # --- 模板银行校验（打包回归防护：Server/3560 模板必须随 exe 打入）---
+        bank = topology_builder._bank_templates()
+        bank_ok = "server-pt" in bank and "3560-24ps" in bank
+        rep.check("templates_ok", bank_ok, f"templates={sorted(bank.keys())}")
+        if bank_ok:
+            srv_spec = {
+                "devices": [
+                    {"name": "SRV1", "type": "server"},
+                    {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+                ],
+                "links": [],
+            }
+            srv_pkt = os.path.join(scratch, "srv.pkt")
+            topology_builder.build_pkt(srv_spec, out_path=srv_pkt)
+            srv_check = topology_builder.verify_pkt(srv_pkt)
+            types = {d["type"] for d in srv_check["devices"]}
+            rep.check(
+                "server_3560_ok",
+                "Server" in types and "MultiLayerSwitch" in types,
+                f"types={sorted(types)}",
+            )
+
+        # --- 能力1：离线快速模式（不依赖 API）---
+        data = nlp_parser.parse("两台PC连到交换机，划分VLAN 10", offline=True)
+        cli = cli_generator.generate_cli(data)
+        rep.check("offline_cli_ok", "end" in cli and "exit" in cli)
+
+        # --- 能力1：拓扑解密（内置真实 CPT 格式夹具）---
+        # 该夹具现在是**包资源**（resources/fixtures/），源码运行与打包运行都能取到，
+        # 因此"缺失"在任何模式下都是失败，不再需要 SKIP 分支。
+        fx = paths.fixtures_dir() / "sample_topology.pkt"
+        if fx.is_file():
+            tdata, _summary = topology_reader.load_topology(str(fx))
+            read_names = [d["name"] for d in tdata["devices"]]
+            rep.check("topo_read_ok", len(read_names) == 4, f"devices={read_names}")
+        else:
+            rep.check("topo_read_ok", False, f"缺少内置兼容性夹具: {fx}")
+
+        # --- 配置读写往返 ---
+        tmp_cfg = os.path.join(scratch, "_selftest_config.json")
+        app_config.save_app_config({"api_key": "sk-test", "provider": "deepseek"}, tmp_cfg)
+        loaded = app_config.load_app_config(tmp_cfg)
+        rep.check("config_roundtrip", loaded.get("api_key") == "sk-test")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    return rep.render(), rep.ok
+
+
+def gui_smoke() -> int:
+    """GUI 冒烟：创建窗口并验证渲染。"""
+    _enable_dpi_awareness()
+    root = tb.Window(themename=THEME, title=APP_TITLE)
+    app = NetConfigGenApp(root)
+    root.update_idletasks()
+    root.update()
+    ok = root.winfo_ismapped() and app.out_text.winfo_width() > 50
+    report = (
+        f"gui_smoke window={root.winfo_width()}x{root.winfo_height()} "
+        f"theme={root.style.theme.name} out_text={app.out_text.winfo_width()}x{app.out_text.winfo_height()} "
+        f"ok={ok}"
+    )
+    with open(os.path.join(app_config.get_app_dir(), "gui_smoke.txt"), "w", encoding="utf-8") as f:
+        f.write(report + "\n")
+    root.destroy()
+    return 0 if ok else 1
+
+
+def _enable_dpi_awareness() -> None:
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def main() -> None:
+    _enable_dpi_awareness()
+    if "--selftest" in sys.argv:
+        report, ok = run_selftest()
+        out = os.path.join(app_config.get_app_dir(), "selftest.txt")
+        try:
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(report + "\n")
+        except OSError as exc:
+            # 报告写不出去不应掩盖真实结论：退出码仍以 ok 为准
+            print(f"[警告] 无法写入自检报告 {out}: {exc}", file=sys.stderr)
+        print(report)
+        # 关键：失败必须以非零退出码结束，否则 build_exe.ps1 无法拦截坏包。
+        sys.exit(0 if ok else 1)
+    if "--gui-smoke" in sys.argv:
+        sys.exit(gui_smoke())
+    root = tb.Window(themename=THEME, title=APP_TITLE)
+    root.geometry("1080x980")
+    root.minsize(1000, 800)
+    NetConfigGenApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,40 @@
+# ============================================================================
+# .editorconfig — 统一编辑器行为（避免因编辑器差异引入噪声改动）
+# 与 .gitattributes 的行尾策略保持一致。
+# ============================================================================
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{py,pyi}]
+indent_size = 4
+max_line_length = 100
+
+[*.{md,markdown}]
+trim_trailing_whitespace = false
+indent_size = 2
+
+[*.{yml,yaml,json,toml,cfg,ini}]
+indent_size = 2
+
+[*.ps1]
+end_of_line = crlf
+indent_size = 4
+
+[*.{xml,html}]
+indent_size = 2
+
+# CPT 派生资源与 vendored 第三方代码不做任何格式归一化
+[src/ai_network_suite/resources/**]
+insert_final_newline = false
+trim_trailing_whitespace = false
+
+[tools/unpacket/**]
+insert_final_newline = false
+trim_trailing_whitespace = false

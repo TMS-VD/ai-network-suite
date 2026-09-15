@@ -15,8 +15,8 @@ from unittest import mock
 
 import requests
 
-import nlp_parser
-from nlp_parser import (
+from ai_network_suite import nlp_parser
+from ai_network_suite.nlp_parser import (
     _extract_json_text,
     load_config,
     normalize_and_validate,
@@ -41,12 +41,12 @@ class FakeResponse:
 
 
 def _fake_post(content: str):
-    return mock.patch("nlp_parser.requests.post", return_value=FakeResponse(content))
+    return mock.patch("ai_network_suite.nlp_parser.requests.post", return_value=FakeResponse(content))
 
 
 class TestLoadConfig(unittest.TestCase):
     def test_defaults_without_env(self):
-        with mock.patch.dict(os.environ, {}, clear=True), mock.patch("nlp_parser.load_dotenv"):
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch("ai_network_suite.nlp_parser.load_dotenv"):
             cfg = load_config()
         self.assertEqual(cfg["api_base"], "https://api.deepseek.com/v1")
         self.assertEqual(cfg["model"], "deepseek-chat")
@@ -54,7 +54,7 @@ class TestLoadConfig(unittest.TestCase):
 
     def test_env_overrides_defaults(self):
         env = {"DEEPSEEK_API_BASE": "http://127.0.0.1:9999/v1", "DEEPSEEK_API_KEY": "sk-test", "DEEPSEEK_MODEL": "deepseek-chat"}
-        with mock.patch.dict(os.environ, env, clear=True), mock.patch("nlp_parser.load_dotenv"):
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("ai_network_suite.nlp_parser.load_dotenv"):
             cfg = load_config()
         self.assertEqual(cfg["api_base"], "http://127.0.0.1:9999/v1")
         self.assertEqual(cfg["api_key"], "sk-test")
@@ -65,7 +65,7 @@ class TestLoadConfig(unittest.TestCase):
             cfg_file = os.path.join(d, "cfg.json")
             with open(cfg_file, "w", encoding="utf-8") as f:
                 json.dump({"api_base": "http://file/v1", "api_key": "sk-file", "model": "m2"}, f)
-            with mock.patch.dict(os.environ, env, clear=True), mock.patch("nlp_parser.load_dotenv"):
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch("ai_network_suite.nlp_parser.load_dotenv"):
                 cfg = load_config(cfg_file)
             self.assertEqual(cfg["api_base"], "http://file/v1")
             self.assertEqual(cfg["api_key"], "sk-file")
@@ -114,7 +114,7 @@ class _MockApiConfigMixin:
     """测试环境下 patch load_config，避免依赖本机 .env 中的真实 key。"""
 
     def setUp(self):
-        self._lc = mock.patch("nlp_parser.load_config", return_value=dict(TEST_API_CFG))
+        self._lc = mock.patch("ai_network_suite.nlp_parser.load_config", return_value=dict(TEST_API_CFG))
         self._lc.start()
 
     def tearDown(self):
@@ -172,7 +172,7 @@ class TestParseWithLlm(_MockApiConfigMixin, unittest.TestCase):
 
     def test_http_error_raises_friendly_error(self):
         resp = FakeResponse("", ok=False)
-        with mock.patch("nlp_parser.requests.post", return_value=resp):
+        with mock.patch("ai_network_suite.nlp_parser.requests.post", return_value=resp):
             with self.assertRaises(RuntimeError) as ctx:
                 parse_with_llm("测试")
             self.assertIn("接口调用失败", str(ctx.exception))
@@ -374,7 +374,7 @@ class TestChatJsonRobustness(unittest.TestCase):
     GOOD = '{"devices": [{"name": "SW1", "type": "switch"}]}'
 
     def _side_effect(self, *responses):
-        return mock.patch("nlp_parser.requests.post", side_effect=[FakeResponse(r) for r in responses])
+        return mock.patch("ai_network_suite.nlp_parser.requests.post", side_effect=[FakeResponse(r) for r in responses])
 
     def test_prose_wrapped_json_extracted(self):
         """模型输出前带前言/解释文字时仍能提取 JSON。"""
@@ -433,7 +433,7 @@ class TestChatJsonRobustness(unittest.TestCase):
     def test_anthropic_base_hint_on_failure(self):
         """用户误填 Anthropic 兼容端点时，错误信息应给出中文诊断。"""
         cfg = {"api_base": "https://api.deepseek.com/anthropic", "api_key": "sk-test", "model": "deepseek-v4-flash"}
-        with mock.patch("nlp_parser.requests.post", return_value=FakeResponse("", ok=False)):
+        with mock.patch("ai_network_suite.nlp_parser.requests.post", return_value=FakeResponse("", ok=False)):
             with self.assertRaises(RuntimeError) as ctx:
                 nlp_parser._chat([{"role": "user", "content": "x"}], cfg, timeout=10)
         msg = str(ctx.exception)
