@@ -10,8 +10,12 @@ from __future__ import annotations
 
 from typing import Any
 
-_FW_RE = ("fw", "firewall")
-_CORE_RE = ("core", "agg", "核心", "汇聚")
+from . import roles
+
+# 关键词与判定统一由 roles 模块提供（原先本文件自持一份 _FW_RE/_CORE_RE 与内联
+# 的边界设备元组，与 nlp_parser / topology_builder 三处重复；REQ-D-09）。
+_FW_RE = roles.FIREWALL_KEYWORDS
+_CORE_RE = roles.CORE_KEYWORDS
 
 
 def check_topology_quality(spec: dict[str, Any]) -> list[str]:
@@ -71,7 +75,7 @@ def check_topology_quality(spec: dict[str, Any]) -> list[str]:
         warnings.append("业务建议：规模较大但缺少 Server——中型公司通常需要 DHCP/DNS/文件服务器，可加入 Server 设备。")
     # 5) 内网主机直连出口路由器（严重：公网暴露）
     def is_edge(n: str) -> bool:
-        return any(k in n.lower() for k in ("isp", "internet", "公网", "edge", "出口", "wan"))
+        return roles.is_edge(n)
 
     for l in links:
         a, b = l.get("src"), l.get("dst")

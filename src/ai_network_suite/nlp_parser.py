@@ -1,4 +1,4 @@
-﻿"""AI 交互层：自然语言 <-> 结构化数据（整合版，双能力）。
+"""AI 交互层：自然语言 <-> 结构化数据（整合版，双能力）。
 
 能力 1（读拓扑 -> 配置）：.pkt 拓扑摘要 + 自然语言 -> 每台设备配置命令。
 能力 2（自然语言 -> 拓扑）：自然语言 -> 拓扑规格 JSON（供 topology_builder
@@ -22,7 +22,7 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
-from . import api_providers
+from . import api_providers, roles
 from .models import validate_topology
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
@@ -421,17 +421,17 @@ def _server_cpt_hint(name: str, helper: str | None, svlan_net: dict[int, str]) -
     return lines
 
 
-_ISP_NAME_RE = re.compile(r"(isp|internet|公网|edge|出口|wan)", re.IGNORECASE)
-
-
 def _deterministic_fixes(name: str, dtype: str, cfg_lines: list[str]) -> list[str]:
     """配置生成后的确定性兜底（不依赖 LLM 自觉，防偶发遗漏）。
 
     1) ISP/出口路由器缺少默认路由时自动补（用配置中第一个 interface 作出口）；
     2) Server 无配置时自动补 CPT Services 配置提示注释。
+
+    边界设备判定统一走 :func:`ai_network_suite.roles.is_edge`（原先本模块自持一份
+    正则，与 topology_builder / topology_quality 三处重复；REQ-D-09）。
     """
     joined = "\n".join(cfg_lines)
-    if dtype == "router" and _ISP_NAME_RE.search(name) and "ip route 0.0.0.0 0.0.0.0" not in joined:
+    if dtype == "router" and roles.is_edge(name) and "ip route 0.0.0.0 0.0.0.0" not in joined:
         m = re.search(r"^interface (\S+)$", joined, re.M)
         wan = m.group(1) if m else "FastEthernet0/0"
         cfg_lines.append(f"ip route 0.0.0.0 0.0.0.0 {wan}")

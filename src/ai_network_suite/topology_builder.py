@@ -1,4 +1,4 @@
-﻿"""拓扑构建器：结构化 JSON -> Cisco Packet Tracer 可打开的 .pkt（逆向方向）。
+"""拓扑构建器：结构化 JSON -> Cisco Packet Tracer 可打开的 .pkt（逆向方向）。
 
 设计（关键：不让 LLM 直接写 XML）：
   用户自然语言 -> LLM 输出结构化 JSON（设备/连接/配置）
@@ -35,7 +35,7 @@ import uuid as _uuid_mod
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from . import paths
+from . import layout, paths, roles
 from .pkt_crypto import decrypt_pkt_bytes, encrypt_xml_bytes
 
 # 路径统一由 paths 模块解析：源码运行与打包运行行为一致。
@@ -146,9 +146,26 @@ def _find_template(root: ET.Element, device_type: str, model_hint: str | None = 
     return copy.deepcopy(candidates[0][1])
 
 
-def _set_all(el: ET.Element, tag: str, value: str):
-    for sub in el.iter(tag):
-        sub.text = value
+def _set_logical_position(dev: ET.Element, x: float, y: float) -> None:
+    """显式写入**逻辑工作区**坐标（``WORKSPACE/LOGICAL/X|Y``）。
+
+    为什么不再用 ``_set_all``（REQ-C-10）：``dev.iter("X")`` 会命中设备子树内
+    **所有** X 标签——实测每台设备恰有 2 组（``LOGICAL/X`` 与 ``PHYSICAL_CPUR/X``）。
+    原实现因此把逻辑坐标一并写进了物理槽位置，仅靠"随后
+    :func:`_setup_device_physical` 再覆盖一次"的调用顺序才侥幸正确；
+    任何调用顺序调整都会静默串改物理槽位置。此处改为精确定位，消除该隐患。
+    """
+    ws = dev.find("WORKSPACE")
+    if ws is None:
+        ws = ET.SubElement(dev, "WORKSPACE")
+    logical = ws.find("LOGICAL")
+    if logical is None:
+        logical = ET.SubElement(ws, "LOGICAL")
+    for tag, val in (("X", x), ("Y", y)):
+        el = logical.find(tag)
+        if el is None:
+            el = ET.SubElement(logical, tag)
+        el.text = f"{val:.1f}"
 
 
 def _setup_device_physical(dev: ET.Element, device_uuid: str, slot_index: int) -> None:
@@ -247,9 +264,8 @@ def _clone_device(
     # 设备内存地址：每台克隆设备重新生成唯一值（避免多台同型号设备地址冲突）
     for addr_el in dev.iter("DEV_ADDR"):
         addr_el.text = str(_next_addr())
-    # 坐标
-    _set_all(dev, "X", f"{x:.1f}")
-    _set_all(dev, "Y", f"{y:.1f}")
+    # 坐标：显式写逻辑工作区（物理槽坐标由 _setup_device_physical 单独负责）
+    _set_logical_position(dev, x, y)
     # 配置注入
     rc = dev.find(".//RUNNINGCONFIG")
     if rc is not None:
@@ -260,8 +276,26 @@ def _clone_device(
     return dev
 
 
-def _make_link(template: ET.Element, src_ref: str, src_port: str, dst_ref: str, dst_port: str) -> ET.Element:
-    """克隆真实 LINK 模板（保留完整 CABLE 结构），改写端点，重新生成地址字段。"""
+def _make_link(
+    template: ET.Element,
+    src_ref: str,
+    src_port: str,
+    dst_ref: str,
+    dst_port: str,
+    color: str | None = None,
+    length: float | None = None,
+) -> ET.Element:
+    """克隆真实 LINK 模板（保留完整 CABLE 结构），改写端点，重新生成地址字段。
+
+    Args:
+        color: ``GEO_VIEW_COLOR`` 色值（按链路语义着色，纯显示属性）。
+        length: ``LENGTH`` 值。未传时保留模板值。
+
+    关于**电缆类型**：本函数刻意不改写 ``CABLE/TYPE``。真实 CPT 8.2 骨架文件中
+    只出现过 ``eStraightThrough`` 一个取值，``eCrossOver`` 未经实证；凭空写入一个
+    未验证的枚举值可能导致 CPT 打开失败（CON-01/CON-05/CON-06）。因此"路由器↔
+    路由器应为交叉线"这一改进被**显式记录为待 CPT 实测后再启用**，而不是靠猜测。
+    """
     link = copy.deepcopy(template)
     cable = link.find("CABLE")
     if cable is None:
@@ -276,11 +310,49 @@ def _make_link(template: ET.Element, src_ref: str, src_port: str, dst_ref: str, 
         el = cable.find(tag)
         if el is not None:
             el.text = str(_next_addr())
+    if color:
+        el = cable.find("GEO_VIEW_COLOR")
+        if el is None:
+            el = ET.SubElement(cable, "GEO_VIEW_COLOR")
+        el.text = color
+    if length is not None:
+        el = cable.find("LENGTH")
+        if el is None:
+            el = ET.SubElement(cable, "LENGTH")
+        el.text = f"{length:.4f}".rstrip("0").rstrip(".")
     return link
 
 
-def build_topology_xml(spec: dict[str, Any], skeleton_root: ET.Element) -> ET.Element:
-    """按 spec 生成拓扑 XML（在骨架基础上克隆/重建）。"""
+def _estimate_cable_length(
+    a: tuple[float, float] | None,
+    b: tuple[float, float] | None,
+) -> float | None:
+    """按两端设备在画布上的距离估算 ``CABLE/LENGTH``。
+
+    原实现始终克隆骨架首个 LINK 模板的 ``LENGTH=1``，导致所有链路长度都是常量
+    （评估缺陷 F-34）。这里按绘制距离估算一个量级合理的值并夹在 [1, 100]：
+    铜缆以太网的常见上限就是 100 m，超过它 CPT 可能把链路判为不可用。
+
+    **假设说明**：CPT 的 ``LENGTH`` 单位未见于公开文档，本实现按"像素距离 / 10"
+    近似为米。这只是显示/仿真参数，不影响链路结构与拓扑正确性；
+    若在 CPT 实测中发现量级不当，调整本函数即可（单一位置）。
+    """
+    if a is None or b is None:
+        return None
+    distance = ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5
+    return min(100.0, max(1.0, distance / 10.0))
+
+
+def build_topology_xml(
+    spec: dict[str, Any],
+    skeleton_root: ET.Element,
+    layout_options: layout.LayoutOptions | None = None,
+) -> ET.Element:
+    """按 spec 生成拓扑 XML（在骨架基础上克隆/重建）。
+
+    Args:
+        layout_options: 布局参数（策略/间距）；缺省使用分层布局默认值。
+    """
     devices = spec.get("devices") or []
     links = spec.get("links") or []
     if not devices:
@@ -315,19 +387,36 @@ def build_topology_xml(spec: dict[str, Any], skeleton_root: ET.Element) -> ET.El
                 break
     clones: list[tuple[str, ET.Element]] = []
     base_id = 10**18 + 7919
+
+    # 分层布局：用独立引擎计算坐标（不再按数组下标摆 3 列网格）。
+    # 策略/间距可通过 layout_options 调整，亦可降级为 grid（REQ-C-01~C-07）。
+    positions = layout.compute_layout(spec, layout_options)
+
+    # 物理槽序号按"布局中的视觉位置"排序，使物理工作区顺序与逻辑层次一致
+    # （原实现按数组下标排，与逻辑层级无关；REQ-C-09）。
+    slot_order = sorted(
+        range(len(devices)),
+        key=lambda i: (
+            positions.get(devices[i].get("name", "").strip(), (0.0, 0.0))[1],
+            positions.get(devices[i].get("name", "").strip(), (0.0, 0.0))[0],
+            i,
+        ),
+    )
+    slot_of = {devices[i].get("name", "").strip(): rank for rank, i in enumerate(slot_order)}
+
     for i, d in enumerate(devices):
         name = d["name"].strip()
         ref_id = str(base_id + i * 65537)
-        x = 300 + (i % 3) * 280
-        y = 200 + (i // 3) * 220
+        x, y = positions.get(name, (300.0 + (i % 3) * 280, 200.0 + (i // 3) * 220))
+        slot = slot_of.get(name, i)
         template = _find_template(skeleton_root, d["type"], d.get("model"))
         clone = _clone_device(template, name, ref_id, x, y, d.get("config") or [])
         # 每台设备独立物理槽（唯一 UUID + PHYSICALWORKSPACE NODE），
         # 防止共享槽导致 CPT 保存时写出损坏的物理工作区数据
         device_uuid = f"{{{str(_uuid_mod.uuid4())}}}"
-        _setup_device_physical(clone, device_uuid, i)
+        _setup_device_physical(clone, device_uuid, slot)
         if pw is not None and node_tpl is not None:
-            _append_device_node(pw, node_tpl, name, device_uuid, i)
+            _append_device_node(pw, node_tpl, name, device_uuid, slot)
         clones.append((name, ref_id, clone))
     for dev in devices_el.findall("DEVICE"):
         devices_el.remove(dev)
@@ -343,13 +432,25 @@ def build_topology_xml(spec: dict[str, Any], skeleton_root: ET.Element) -> ET.El
         raise ValueError("骨架中没有 LINK 模板")
     link_template = copy.deepcopy(link_template)
     name_to_id = dict(zip(names, ref_ids))
+    role_of = {
+        d["name"].strip(): roles.classify(d["name"], d.get("type", ""), d.get("model"))
+        for d in devices
+    }
     new_links: list[ET.Element] = []
     for l in links:
         src, dst = l["src"], l["dst"]
         if src not in name_to_id or dst not in name_to_id:
             raise ValueError(f"连接引用了不存在的设备: {src} -> {dst}")
         new_links.append(
-            _make_link(link_template, name_to_id[src], l["src_port"], name_to_id[dst], l["dst_port"])
+            _make_link(
+                link_template,
+                name_to_id[src],
+                l["src_port"],
+                name_to_id[dst],
+                l["dst_port"],
+                color=layout.link_style(role_of.get(src, roles.Role.OTHER), role_of.get(dst, roles.Role.OTHER)),
+                length=_estimate_cable_length(positions.get(src), positions.get(dst)),
+            )
         )
     for link in links_el.findall("LINK"):
         links_el.remove(link)
@@ -362,13 +463,14 @@ def build_topology_xml(spec: dict[str, Any], skeleton_root: ET.Element) -> ET.El
 
 # 默认路由注入：识别 ISP/出口路由器，确保其 RUNNINGCONFIG 有默认路由
 # （让生成的 .pkt 打开即具备初步互通条件）
-_ISP_NAME_RE = re.compile(r"(isp|internet|公网|出口|edge|wan)", re.IGNORECASE)
+# 判定统一走 roles.is_edge —— 该正则原先在本模块、nlp_parser、topology_quality
+# 三处各写了一份（REQ-D-09）。
 
 
 def _inject_isp_default_route(root: ET.Element, name_to_id: dict, ref_ids: list[str], links: list[dict]) -> None:
     isp_name = None
     for name in name_to_id:
-        if _ISP_NAME_RE.search(name):
+        if roles.is_edge(name):
             isp_name = name
             break
     if not isp_name or not name_to_id:
@@ -428,13 +530,18 @@ def build_pkt(
     spec: dict[str, Any],
     skeleton_path: str = _DEFAULT_SKELETON,
     out_path: str | None = None,
+    layout_options: layout.LayoutOptions | None = None,
 ) -> bytes:
-    """spec -> .pkt 字节（可写盘）。"""
+    """spec -> .pkt 字节（可写盘）。
+
+    Args:
+        layout_options: 布局参数（策略/间距）；缺省为分层布局默认值。
+    """
     with open(skeleton_path, "rb") as f:
         skeleton_data = f.read()
     xml_text = decrypt_pkt_bytes(skeleton_data)
     root = ET.fromstring(xml_text)
-    build_topology_xml(spec, root)
+    build_topology_xml(spec, root, layout_options=layout_options)
     # short_empty_elements=False：空元素写成显式开闭对 <A></A>（CPT 解析器不接受自闭合 <A/>）
     xml_bytes = ET.tostring(root, encoding="utf-8", short_empty_elements=False)
     pkt = encrypt_xml_bytes(xml_bytes)

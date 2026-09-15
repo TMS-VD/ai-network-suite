@@ -1,4 +1,4 @@
-﻿"""整合版 CLI 入口：两个独立功能。
+"""整合版 CLI 入口：两个独立功能。
 
 ① 生成拓扑：  python main.py --gen-topology "3台PC通过交换机接入路由器，划分VLAN 10" -o out/topo.pkt
 ② 生成配置：  python main.py --topology lab.pkt --input "为所有交换机划分VLAN 10"
@@ -17,6 +17,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8")
 
 from . import cli_generator
+from . import layout
 from . import nlp_parser
 from . import topology_builder
 from . import topology_quality
@@ -27,7 +28,11 @@ def _handle_error(exc: Exception) -> None:
     print(f"[错误] {exc}")
 
 
-def run_gen_topology(user_text: str, out_path: str) -> None:
+def run_gen_topology(
+    user_text: str,
+    out_path: str,
+    layout_options: layout.LayoutOptions | None = None,
+) -> None:
     """① 自然语言 -> 带配置的 .pkt。"""
     cfg = nlp_parser.load_config()
     if not cfg["api_key"]:
@@ -48,7 +53,7 @@ def run_gen_topology(user_text: str, out_path: str) -> None:
     for w in spec.get("warnings", []):
         print(f"[提示] {w}")
     print("==> 构建并加密 .pkt…")
-    topology_builder.build_pkt(spec, out_path=out_path)
+    topology_builder.build_pkt(spec, out_path=out_path, layout_options=layout_options)
     print(f"==> 已生成: {os.path.abspath(out_path)}（可在 Cisco Packet Tracer 中打开）")
     quality = topology_quality.check_topology_quality(spec)
     if quality:
@@ -82,12 +87,26 @@ def main() -> None:
     parser.add_argument("--topology", metavar="FILE", help="② 读取 .pkt/.xml 拓扑（需配合 --input）")
     parser.add_argument("--input", help="② 配置需求描述")
     parser.add_argument("--offline", action="store_true", help="快速模式：本地离线解析（不调用 AI）")
+    parser.add_argument(
+        "--layout",
+        choices=["hierarchical", "grid"],
+        default="hierarchical",
+        help="① 拓扑布局策略：hierarchical=分层（默认，符合网络层次）；grid=旧版 3 列网格",
+    )
+    parser.add_argument("--h-spacing", type=float, default=None, help="① 同层最小水平间距（px）")
+    parser.add_argument("--v-spacing", type=float, default=None, help="① 层间垂直间距（px）")
     args = parser.parse_args()
 
     if args.gen_topology:
         out = args.output or os.path.join("out", "topology.pkt")
+        overrides = {}
+        if args.h_spacing is not None:
+            overrides["h_spacing"] = args.h_spacing
+        if args.v_spacing is not None:
+            overrides["v_spacing"] = args.v_spacing
+        layout_options = layout.LayoutOptions(strategy=args.layout, **overrides)
         try:
-            run_gen_topology(args.gen_topology, out)
+            run_gen_topology(args.gen_topology, out, layout_options=layout_options)
         except Exception as exc:  # noqa: BLE001
             _handle_error(exc)
         return
