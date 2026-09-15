@@ -45,7 +45,7 @@ python -m venv .venv
 .\.venv\Scripts\python -m pytest --cov
 ```
 
-CI（`.github/workflows/ci.yml`）会在 3 个操作系统 × 3 个 Python 版本上执行同样的
+CI（`.github/workflows/ci.yml`）会在 2 个操作系统（ubuntu-latest / windows-latest）× 3 个 Python 版本上执行同样的
 四项检查。**四项全绿**是合并的前提。
 
 > GUI 相关测试在无图形显示的环境下会自动跳过（`tests/test_gui_app.py`），
@@ -67,19 +67,24 @@ CI（`.github/workflows/ci.yml`）会在 3 个操作系统 × 3 个 Python 版�
 ### 硬性约束（修改前务必阅读）
 
 以下约束来自 `.pkt` 格式的实测结论，**破坏它们会导致生成的拓扑无法在
-Cisco Packet Tracer 中打开**，因此不接受"顺手改一下"：
+Cisco Packet Tracer 中打开**，因此不接受"顺手改一下"。
+编号与 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) 的第 5 节、
+[`docs/02-企业级升级需求分析.md`](docs/02-企业级升级需求分析.md) 的 CON 表一致：
 
-1. **不得修改 `.pkt` 加解密实现**，仅在 8.2.0.0162 内部格式下重加密。
-2. **设备模板必须与骨架同代（8.2.0）**，跨代模板会导致 CPT 打开失败。
-3. **空元素必须写成显式开闭对**（`ET.tostring(..., short_empty_elements=False)`），
-   自闭合 `<A/>` 会被 CPT 判为 Incompatible。
-4. **每台设备必须拥有独立物理槽 UUID + `PHYSICALWORKSPACE` NODE**，
-   共享槽会导致 CPT 保存时写出损坏的物理工作区数据。
-5. **链路必须克隆真实 LINK 模板**并保留完整 `CABLE` 字段。
-6. **不得写入未经实证的枚举值**。例如 `CABLE/TYPE` 目前只使用骨架中出现过的
-   `eStraightThrough`；`eCrossOver` 虽在语义上更正确，但在 CPT 实测确认前不得启用。
+| 编号 | 约束 |
+| --- | --- |
+| **CON-01** | 不得修改 `.pkt` 加解密实现，仅在 **8.2.0.0162** 内部格式下重加密 |
+| **CON-02** | 设备模板必须与骨架**同代（8.2.0）**，跨代模板会导致 CPT 打开失败 |
+| **CON-03** | 空元素必须写成**显式开闭对**（`ET.tostring(..., short_empty_elements=False)`），自闭合 `<A/>` 会被 CPT 判为 Incompatible |
+| **CON-04** | 每台设备必须拥有**独立物理槽 UUID + `PHYSICALWORKSPACE` NODE**，共享槽会导致 CPT 保存时写出损坏的物理工作区数据 |
+| **CON-05** | 链路必须**克隆真实 LINK 模板**并保留完整 `CABLE` 字段 |
+| **CON-06** | 布局改动**只改坐标值**，不得改动设备/链路结构 |
+| **CON-07** | **不得写入未经实证的枚举值**。例如 `CABLE/TYPE` 目前只使用骨架中出现过的 `eStraightThrough`；`eCrossOver` 虽在语义上更正确，但在 CPT 实测确认前不得启用 |
+| **CON-08** | 不得降低既有质量：测试全通过、exe 可构建、`.pkt` 可打开 |
+| **CON-09** | 保持"用户自供 API Key + 可离线"的定位，不引入强制云依赖 |
 
 ### 布局改动
+
 
 布局引擎（`layout.py`）的改动必须保持以下不变量，并补充相应测试：
 

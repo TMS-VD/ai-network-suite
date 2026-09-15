@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import ClassVar
+from unittest import mock
 
 from ai_network_suite import paths
 from ai_network_suite import topology_builder as tb
@@ -404,10 +405,35 @@ class TestTemplateBank(unittest.TestCase):
         self.assertIn("2811", keys)
         self.assertIn("pc-pt", keys)
 
-    def test_server_missing_template_gives_guidance(self):
-        """未知型号且类型无骨架回退时给出 collect_templates 引导。"""
+    def test_unknown_model_falls_back_to_type_default_with_warning(self):
+        """未知型号不应致命：回退到该类型的默认型号，并在 warnings 中说明。
+
+        对抗式验证发现的缺陷修复前行为：`model` 与"类型默认型号"被合成一个 hint，
+        导致未知型号会连带跳过模板银行查找、掉到骨架回退并抛 ValueError——
+        而 `type=server` 在骨架里没有对应设备，于是**整个生成崩溃**，
+        本该走的"优雅降级"完全失效。
+        """
+        spec = {
+            "devices": [{"name": "SRV1", "type": "server", "model": "NoSuchModel"}],
+            "links": [],
+        }
+        with tempfile.TemporaryDirectory(prefix="ans_test_srvfb_") as d:
+            out = Path(d) / "srv.pkt"
+            tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))
+            r = tb.verify_pkt(str(out))
+            self.assertEqual(next(x for x in r["devices"])["type"], "Server")
+        self.assertTrue(
+            any("NoSuchModel" in w and "回退" in w for w in spec.get("warnings", [])),
+            f"必须显式提示型号已回退: {spec.get('warnings')}",
+        )
+
+    def test_truly_missing_template_gives_guidance(self):
+        """该类型在任何来源都没有模板时，报错必须给出 collect_templates 引导。"""
         spec = {"devices": [{"name": "X", "type": "server", "model": "NoSuchModel"}], "links": []}
-        with self.assertRaises(ValueError) as ctx:
+        with (
+            mock.patch.object(tb, "_bank_templates", return_value={}),
+            self.assertRaises(ValueError) as ctx,
+        ):
             tb.build_pkt(spec, skeleton_path=str(SKELETON))
         self.assertIn("collect_templates", str(ctx.exception))
 

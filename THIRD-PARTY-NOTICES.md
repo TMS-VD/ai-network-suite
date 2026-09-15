@@ -83,9 +83,10 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 
 | 项 | 位置 | 说明 |
 | --- | --- | --- |
-| 拓扑骨架 | `data/skeleton_82.pkt` | 由 Cisco Packet Tracer 8.2.0.0162 保存的真实 `.pkt` 文件，作为生成骨架与容器模板 |
-| 设备模板银行 | `data/templates/*.xml`（2811 / 2960-24TT / 3560-24PS / PC-PT / Server-PT / Power_Distribution_Device） | 由真实 CPT 8.2 文件提取的设备元素（见 `collect_templates.py`），用于克隆生成同代设备 |
-| 测试夹具 | `tests/fixtures/sample_topology*.{pkt,xml}` | 用于解析与往返测试的拓扑样例 |
+| 拓扑骨架 | `src/ai_network_suite/resources/skeleton_82.pkt` | 由 Cisco Packet Tracer 8.2.0.0162 保存的真实 `.pkt` 文件，作为生成骨架与容器模板 |
+| 设备模板银行 | `src/ai_network_suite/resources/templates/*.xml`（2811 / 2960-24TT / 3560-24PS / PC-PT / Server-PT / Power_Distribution_Device） | 由真实 CPT 8.2 文件提取的设备元素（见 `collect_templates.py`），用于克隆生成同代设备 |
+| 兼容性夹具 | `src/ai_network_suite/resources/fixtures/sample_topology.pkt` | 真实 CPT 格式的加密样例；同时被 `--selftest` 与测试使用（随包分发，不再从 `tests/` 打入产物） |
+| 测试夹具（仅测试用） | `tests/fixtures/sample_topology.xml`、`sample_topology_v82.xml` | 手写的明文拓扑样例，仅参与测试，**不随产物分发** |
 
 **商标与关联声明**：
 
@@ -114,6 +115,7 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 | `typing_extensions` | 4.16.0 | 未在元数据声明（PSF-2.0） | https://github.com/python/typing_extensions |
 | `typing-inspection` | 0.4.4 | 未在元数据声明（MIT） | https://github.com/pydantic/typing-inspection |
 | `python-dotenv` | 1.2.3 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
+| `defusedxml` | 0.7.1 | PSF-2.0 | https://github.com/tiran/defusedxml |
 | `ttkbootstrap` | 2.2.2 | 未在元数据声明（MIT） | https://github.com/israel-dryer/ttkbootstrap |
 | `pillow` | 12.3.0 | 未在元数据声明（MIT-CMU / HPND） | https://github.com/python-pillow/Pillow |
 | `PyInstaller`（bootloader） | 6.22.2 | **GPL-2.0-or-later，附特别例外** | https://pyinstaller.org |
@@ -136,7 +138,7 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 | `pefile` | 2024.8.26 | MIT | 打包（PE 处理） |
 | `pywin32-ctypes` | 0.2.3 | BSD-3-Clause | 打包（Windows） |
 | `packaging` | 26.3 | 未在元数据声明（Apache-2.0 或 BSD-2-Clause 双许可） | 打包依赖 |
-| `setuptools` / `pip` | 63.2.0 / 22.2.1 | MIT | 环境与安装 |
+| `setuptools` / `pip` | 84.0.0 / 22.2.1 | MIT | 环境与安装（setuptools 已升级以支持 PEP 660 可编辑安装） |
 
 ---
 
@@ -145,17 +147,25 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 上述依赖版本与声明可按下述命令复核（工作目录 = 仓库根）：
 
 ```powershell
-# 一览当前环境全部包的版本与声明许可
-.\.venv\Scripts\python.exe -c "import importlib.metadata as md;[print(f'{d.metadata[\"Name\"]:26s} {d.version:10s} {d.metadata.get(\"License\") or \"\"}') for d in sorted(md.distributions(), key=lambda x:(x.metadata[\"Name\"] or \"\").lower())]"
+# 1) 一览当前环境全部包的版本与声明许可
+#    注意：PowerShell 里用双引号包裹整条 -c 参数时，Python 单引号需写成 ''。
+#    （下面这条命令是实测可用的；早先文档里的 \" 转义写法会报语法错误。）
+.\.venv\Scripts\python.exe -c "import importlib.metadata as md; [print(d.metadata[''Name''], d.version, (d.metadata.get(''License'') or '''')[:40]) for d in sorted(md.distributions(), key=lambda x: (x.metadata[''Name''] or '''').lower())]"
 
-# 确认 vendored 许可文件仍在
+# 1b) 只要版本清单时（更简单）
+.\.venv\Scripts\python.exe -m pip list
+
+# 2) 确认 vendored 许可文件仍在
 Test-Path .\tools\unpacket\LICENSE
 
-# 确认 twofish 版权声明未被移除
+# 3) 确认 twofish 版权声明未被移除（必须输出该行）
 Select-String -Path .\tools\unpacket\Decipher\twofish.py -Pattern "must not be removed"
 
-# 确认仓库历史中从未出现过密钥（应为空）
+# 4) 确认仓库历史中从未出现过密钥（应为空）
 git log -p --all | Select-String -Pattern "sk-[A-Za-z0-9_-]{16,}"
+
+# 5) 确认生产产物未打入测试资产（应无输出）
+Select-String -Path .\NetConfigSuite.spec -Pattern "tests/fixtures"
 ```
 
 ---

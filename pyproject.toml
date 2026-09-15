@@ -71,10 +71,12 @@ ai_network_suite = ["resources/**/*"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-# 第三方 vendored 代码不参与本项目风格约束（其版权声明要求原文保留）；
-# docs/ 下的 Markdown 内嵌代码块不参与格式化（曾触发 ruff 渲染器 panic，
-# 且文档中的示例代码本就不应被自动改写）。
-extend-exclude = ["tools/unpacket", "legacy", "build", "dist", "docs"]
+# 第三方 vendored 代码不参与本项目风格约束（其版权声明要求原文保留）。
+# 另排除两类目录：
+#   * out/ —— 本地临时产物与外部审查者的冻结副本目录（不是源码，可能含任意内容）；
+#   * Markdown —— 文档里的代码块是说明性示例，不应被格式化器改写；
+#     且 ruff 0.16 在格式化中文长行注释的 Markdown 代码块时会触发渲染器 panic。
+extend-exclude = ["tools/unpacket", "legacy", "build", "dist", "out", "docs", "**/*.md"]
 
 [tool.ruff.lint]
 # 说明：E501（行宽）当前仍有历史超长行（含提示词长句），列在 TODO 中逐步收紧。

@@ -6,7 +6,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-148-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-288-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -19,6 +19,7 @@
 
 - [这是什么](#这是什么)
 - [核心特性](#核心特性)
+- [界面](#界面)
 - [架构](#架构)
 - [环境要求与兼容性](#环境要求与兼容性)
 - [快速开始](#快速开始)
@@ -40,7 +41,6 @@
 
 网络实验与教学里最耗时的一步，往往不是"想清楚拓扑"，而是"把拓扑在
 Cisco Packet Tracer 里摆出来、再把每台设备的配置敲进去"。
-
 本项目把这两步自动化：
 
 1. 用中文描述你想要的网络（例如"搭建一个高可用的中型公司网络：2 台接入交换机
@@ -68,21 +68,58 @@ Cisco Packet Tracer 里摆出来、再把每台设备的配置敲进去"。
 ### 布局改进的实测结果
 
 0.2.0 之前，布局逻辑只有两行、按数组下标摆 3 列网格，与网络逻辑结构无关。
-现在改为分层布局（`layout.py`）。标准三层场景（10 设备 / 11 链路）实测：
+现在改为分层布局（`layout.py`）。下图为**同一份拓扑规格**在两种策略下的坐标示意
+（由 `layout` 引擎产出的真实坐标渲染，非 CPT 截图，因此可复现）：
+
+![旧网格与分层布局对比](docs/images/layout-comparison.png)
+
+标准三层场景（10 设备 / 11 链路，双上行）实测：
 
 | 指标 | 旧网格 | 分层布局 |
 | --- | --- | --- |
 | 直线连线交叉数 | **5** | **0** |
-| 设备层级 | 角色压平（ISP/防火墙/核心同一行） | 5 层清晰 |
-| PC 相对其接入交换机的水平偏移 | 最大 **+560 px** | **0 px**（严格居中） |
-| 边界链路（ISP→防火墙→核心） | 斜向漂移 | 垂直对齐 |
-| 需人工拖动的设备 | 约 10/10 | **0/10** |
+| 父设备居中对齐偏差<sup>①</sup> | 466.7 px | **≤0.05 px** |
+| 同层 y 极差<sup>②</sup> | 440 px | **0 px** |
+| 设备重叠 | 0 | 0 |
 
-三个基准场景（中型公司 / 校园网 / 数据中心）均达到其理论可达的最小交叉数，
-相关断言见 [`tests/test_layout.py`](tests/test_layout.py)。
+> ① **父设备居中对齐偏差** = 各「有下挂设备」的设备，其 x 与全部子设备 x 重心之差的
+> 最大值。这是分层布局**新增**的性质，旧网格不具备；表中的 466.7 px 是把旧坐标
+> 代入同一指标算出的结果。分层布局下该偏差为**取整误差级别**——布局按精确值计算，
+> 最后统一保留一位小数，故实测约 0.03 px（远小于设备图标尺寸，视觉上即"严格居中"）。
+>
+> ② **同层 y 极差** = 同一层级内 y 坐标的极差。0 表示同层严格共线；
+> 旧网格下"同一层级"的设备被分散在 440 px 的纵向范围内（即 ISP/防火墙/核心被压平
+> 到一起、主机被拆散）。
+>
+> **不做的承诺**：分层布局不保证"每台子设备都紧贴父设备正下方"。当父设备下挂较多
+> 子设备时会向两侧展开，最外侧子设备与父设备的水平距离可达数百像素——这是正常的
+> 树形排布。同样，"需要人工拖动多少台设备"是主观感受，本项目**不把它作为指标**；
+> 可验证的是上表这些机械性成因（交叉、层级压平、兄弟散落）已被消除。
+
+三个基准场景的交叉数（断言见 [`tests/test_layout.py`](tests/test_layout.py)）：
+
+| 场景 | 旧网格 | 分层布局 | 可达下界 |
+| --- | --- | --- | --- |
+| 中型公司（树状） | 5 | **0** | 0 |
+| 校园网（树状） | 2 | **0** | 0 |
+| 数据中心（核心-汇聚 2×2 全互联） | 2 | **1** | **1**（该拓扑在分层直线画法下的固有下界） |
 
 链路还会**按语义着色**，让"哪条是公网、哪条是上联、哪条是接入"一眼可辨：
 公网段（红）、防火墙段（橙）、服务器接入（紫）、核心-接入上联（蓝）、接入-主机（绿）。
+
+---
+
+## 界面
+
+![可视化面板](docs/images/gui-main.png)
+
+*由当前代码实际渲染后截图（`docs/images/gui-main.png`，2026-09）。*
+
+界面分两个相互独立的区域（各自有独立的忙碌状态与进度，一个在跑时另一个仍可操作）：
+
+- **① 生成拓扑**：场景模板 → 需求描述 → 输出路径 → **布局策略** → 生成
+- **② 生成配置指令**：拓扑文件 → 配置需求 → 生成 → 可按设备导出 `.txt`
+- 顶部为两个功能共用的 **AI 接口设置**（提供商预设 / 模型 / 服务地址 / API Key）
 
 ---
 
@@ -310,7 +347,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 真实 CPT 格式兼容性夹具（自检用）
-├── tests/                         # 148 项测试
+├── tests/                         # 288 项测试
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
 ├── samples/                       # 示例规格
@@ -348,10 +385,13 @@ cd ai-network-suite
 1. 缺少 `.venv` 时**自动创建**虚拟环境
 2. `pip install -e . pyinstaller` 安装依赖与打包工具
 3. 按 `NetConfigSuite.spec` 打包（**该文件是打包参数的唯一来源**）
-4. **两级自检**：
-   - `--selftest`：无界面验证核心链路（模板完整性 / 拓扑生成 / 布局 / 配置往返 / 配置读写）
-   - `--gui-smoke`：验证窗口与主题资源
-   - 任一 `FAIL`、或报告未能生成，exe 都会以**非零退出码**结束，脚本随即红字报错并中止
+4. **两级自检**（`--selftest` 共 9 项检查）：
+   - `--selftest`：无界面验证核心链路——配置读写、API 提供商、模型列表、拓扑生成、
+     模板银行完整性、Server 与三层交换机、**分层布局（交叉数=0 且无重叠）**、
+     离线 CLI 生成、拓扑解密、配置往返
+   - `--gui-smoke`：验证窗口与主题资源（窗口可映射、输出区已渲染）
+   - 自检报告中出现任一 `FAIL` 时，exe 以**非零退出码**结束；
+     报告缺失或未包含 `RESULT=PASS` 时，脚本同样红字报错并**中止构建**
 
 **等价手动命令**（不包含两级自检；`NetConfigSuite.spec` 才是参数的单一来源）：
 
@@ -390,11 +430,11 @@ cd ai-network-suite
 .\.venv\Scripts\python -m unittest discover tests   # 等价的 unittest 入口
 
 .\.venv\Scripts\ruff check .                    # 静态检查
-.\.venv\Scripts\ruff format --check src tests   # 格式检查
+.\.venv\Scripts\ruff format --check src tests  # 格式检查
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：148 项测试通过 · ruff 全绿 · ruff format 全绿 · mypy 22 个源文件零错误。
+**当前状态**：288 项测试通过 · ruff 全绿 · ruff format 全绿 · mypy 22 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
 8.2 格式连接解析、模板银行、物理槽唯一性、**布局引擎（3 个基准场景 + 边界场景）**、
@@ -484,7 +524,7 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
 - [x] 迁移为 `src/` 布局可安装包 + `pyproject.toml`
 - [x] 分层拓扑布局引擎（连线交叉 5 → 0，父子严格对齐）
 - [x] 打包参数单一来源（`.spec` 入库）+ 自检门禁真实生效
-- [x] CI（3 OS × 3 Python）+ ruff + mypy + 覆盖率
+- [x] CI（2 OS × 3 Python）+ ruff + mypy + 覆盖率
 - [x] XML 加固 / 日志脱敏 / 路径消毒 / LLM 重试
 - [x] 开源治理文件（Apache-2.0、NOTICE、第三方声明、贡献指南等）
 
@@ -494,7 +534,7 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
       当前刻意未启用——真实 8.2 骨架中只出现过 `eStraightThrough`，
       凭空写入未经实证的枚举值可能导致文件无法打开。
       需在 CPT 中实测确认后再启用（这是本项目的既定原则：不写入未验证的格式取值）。
-- [ ] 覆盖率门槛提升至整体 ≥80%（当前 72%），`cli_generator` 与布局引擎 ≥90%
+- [ ] 把覆盖率阈值写入 CI 强制（当前实测：整体 83%、`cli_generator` 100%、布局引擎 98%）
 - [ ] 界面截图与英文文档（`README.en.md`）
 - [ ] 更多设备型号模板（ASA、无线控制器等）
 - [ ] 布局策略扩展（正交连线、层次压缩）

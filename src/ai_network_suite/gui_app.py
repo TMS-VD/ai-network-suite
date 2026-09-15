@@ -871,6 +871,35 @@ def run_selftest() -> tuple[str, bool]:
                 f"types={sorted(types)}",
             )
 
+        # --- 分层布局引擎（打包回归防护：布局代码与资源必须可用）---
+        # 用一个最小三层场景验证布局质量下限：交叉数为 0 且无设备重叠。
+        layout_spec = {
+            "devices": [
+                {"name": "ISP1", "type": "router"},
+                {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+                {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+                {"name": "SW2", "type": "switch", "model": "2960-24TT"},
+                {"name": "PC1", "type": "pc"},
+                {"name": "PC2", "type": "pc"},
+            ],
+            "links": [
+                {"src": "ISP1", "dst": "CoreSW"},
+                {"src": "CoreSW", "dst": "SW1"},
+                {"src": "CoreSW", "dst": "SW2"},
+                {"src": "SW1", "dst": "PC1"},
+                {"src": "SW2", "dst": "PC2"},
+            ],
+        }
+        layout_positions = layout.compute_layout(layout_spec)
+        crossings = layout.count_link_crossings(layout_spec, layout_positions)
+        overlaps = len(layout.overlapping_pairs(layout_positions))
+        rep.check(
+            "layout_ok",
+            crossings == 0 and overlaps == 0,
+            f"crossings={crossings} overlaps={overlaps} "
+            f"tiers={len({y for _x, y in layout_positions.values()})}",
+        )
+
         # --- 能力1：离线快速模式（不依赖 API）---
         data = nlp_parser.parse("两台PC连到交换机，划分VLAN 10", offline=True)
         cli = cli_generator.generate_cli(data)

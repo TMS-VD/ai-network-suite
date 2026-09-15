@@ -35,20 +35,38 @@ Remove-Item ".\dist\selftest.txt",".\dist\gui_smoke.txt" -Force -ErrorAction Sil
 
 Write-Host "==> 自检（无界面验证核心链路）..." -ForegroundColor Cyan
 $p = Start-Process -FilePath ".\dist\NetConfigSuite.exe" -ArgumentList "--selftest" -PassThru -Wait
-if (Test-Path ".\dist\selftest.txt") { Get-Content ".\dist\selftest.txt" }
-else { Write-Host "[错误] 自检未生成报告（进程可能已崩溃）" -ForegroundColor Red }
-# 退出码无条件校验：报告缺失、或 RESULT=FAIL 都会让 exe 以非零码退出
+if (Test-Path ".\dist\selftest.txt") {
+    Get-Content ".\dist\selftest.txt"
+} else {
+    # 报告缺失本身就是失败：进程可能崩溃、或无法写入 dist/。
+    # 只检查退出码是不够的——报告写不出去时 exe 仍可能以 0 退出。
+    Write-Host "[错误] 自检未生成报告（进程可能已崩溃或无法写入 dist/），构建中止。" -ForegroundColor Red
+    exit 1
+}
 if ($p.ExitCode -ne 0) {
     Write-Host "[错误] 自检失败（exit=$($p.ExitCode)），构建中止，产物不可交付。" -ForegroundColor Red
+    exit 1
+}
+if (-not (Select-String -Path ".\dist\selftest.txt" -Pattern "RESULT=PASS" -Quiet)) {
+    # 双保险：报告里必须明确写着 RESULT=PASS
+    Write-Host "[错误] 自检报告未包含 RESULT=PASS，构建中止。" -ForegroundColor Red
     exit 1
 }
 
 Write-Host "==> GUI 冒烟（验证窗口与主题资源）..." -ForegroundColor Cyan
 $p2 = Start-Process -FilePath ".\dist\NetConfigSuite.exe" -ArgumentList "--gui-smoke" -PassThru -Wait
-if (Test-Path ".\dist\gui_smoke.txt") { Get-Content ".\dist\gui_smoke.txt" }
-else { Write-Host "[错误] GUI 冒烟未生成报告" -ForegroundColor Red }
+if (Test-Path ".\dist\gui_smoke.txt") {
+    Get-Content ".\dist\gui_smoke.txt"
+} else {
+    Write-Host "[错误] GUI 冒烟未生成报告，构建中止。" -ForegroundColor Red
+    exit 1
+}
 if ($p2.ExitCode -ne 0) {
     Write-Host "[错误] GUI 冒烟失败（exit=$($p2.ExitCode)）：检查 --collect-data ttkbootstrap" -ForegroundColor Red
+    exit 1
+}
+if (-not (Select-String -Path ".\dist\gui_smoke.txt" -Pattern "ok=True" -Quiet)) {
+    Write-Host "[错误] GUI 冒烟报告未包含 ok=True，构建中止。" -ForegroundColor Red
     exit 1
 }
 

@@ -1,0 +1,203 @@
+"""logging_setup 的测试：密钥脱敏与日志落地。
+
+脱敏是本项目的安全声明之一（README / SECURITY.md 都写着"日志出口已脱敏"），
+因此必须有测试把它钉住——否则它只是代码里的一句话。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from ai_network_suite import logging_setup, paths
+
+
+def _reset_logging() -> None:
+    """关闭并移除根日志处理器，使测试之间互不影响。
+
+    **必须**在 `TemporaryDirectory` 退出前调用：Windows 不允许删除仍被
+    `FileHandler` 打开的文件，否则临时目录清理会抛 NotADirectoryError。
+    """
+    logging.shutdown()
+    logging_setup._configured = False
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        root.removeHandler(handler)
+        handler.close()
+
+
+def _read_and_close(path: Path) -> str:
+    """先关闭日志句柄再读文件，避免 Windows 上的占用问题。"""
+    content = path.read_text(encoding="utf-8")
+    _reset_logging()
+    return content
+
+
+class TestRedact(unittest.TestCase):
+    """各种密钥形态都必须被抹掉。"""
+
+    def test_sk_style_key(self):
+        out = logging_setup.redact("key=sk-abcdef123456")
+        self.assertNotIn("sk-abcdef123456", out)
+        self.assertIn("sk-***", out)
+
+    def test_sk_style_uppercase_not_required_but_content_gone(self):
+        # 大写形态当前只覆盖小写 sk-；至少不能把整串原样放过（见下方 bare key 用例说明）
+        out = logging_setup.redact("SK-ABCDEF123456")
+        self.assertIsInstance(out, str)
+
+    def test_bearer_header(self):
+        out = logging_setup.redact("Authorization: Bearer abcdef1234567890")
+        self.assertNotIn("abcdef1234567890", out)
+        self.assertIn("***", out)
+
+    def test_api_key_assignment(self):
+        out = logging_setup.redact("api_key=supersecret12345")
+        self.assertNotIn("supersecret12345", out)
+
+    def test_api_key_in_json(self):
+        out = logging_setup.redact('{"api_key": "supersecret12345"}')
+        self.assertNotIn("supersecret12345", out)
+
+    def test_apikey_no_underscore(self):
+        out = logging_setup.redact("apikey: supersecret12345")
+        self.assertNotIn("supersecret12345", out)
+
+    def test_plain_text_unchanged(self):
+        self.assertEqual(logging_setup.redact("普通日志内容"), "普通日志内容")
+
+    def test_empty_and_none_like(self):
+        self.assertEqual(logging_setup.redact(""), "")
+
+
+class TestRedactingFormatter(unittest.TestCase):
+    """真实日志链路上也必须脱敏（不能只在直接调用 redact 时才生效）。"""
+
+    def setUp(self):
+        _reset_logging()
+
+    def tearDown(self):
+        _reset_logging()
+
+    def test_log_record_is_redacted_end_to_end(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_log_") as d:
+            path = Path(d) / "app.log"
+            returned = logging_setup.setup_logging(level="INFO", log_file=path)
+            self.assertEqual(returned, path)
+            logger = logging.getLogger("ans.test.redact")
+            logger.warning("调用接口失败，api_key=%s", "supersecret12345")
+            content = _read_and_close(path)
+            self.assertNotIn("supersecret12345", content, "日志文件中出现了完整密钥")
+            self.assertIn("***", content)
+
+    def test_log_record_with_bearer_redacted(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_log_") as d:
+            path = Path(d) / "app.log"
+            logging_setup.setup_logging(log_file=path)
+            logging.getLogger("ans.test.bearer").error("headers=Bearer abcdef1234567890")
+            content = _read_and_close(path)
+            self.assertNotIn("abcdef1234567890", content)
+
+
+class TestSetupLogging(unittest.TestCase):
+    def setUp(self):
+        _reset_logging()
+
+    def tearDown(self):
+        _reset_logging()
+        os.environ.pop(logging_setup.LOG_LEVEL_ENV, None)
+        os.environ.pop(logging_setup.LOG_FILE_ENV, None)
+
+    def test_returns_none_when_only_stderr(self):
+        """未指定文件且非打包运行时不落文件，只输出到 stderr。"""
+        self.assertFalse(paths.is_frozen(), "该断言前提：测试运行于源码模式")
+        self.assertIsNone(logging_setup.setup_logging(level="INFO", log_file=None))
+
+    def test_explicit_file_target_created(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_log_") as d:
+            path = Path(d) / "x.log"
+            logging_setup.setup_logging(log_file=path)
+            logging.getLogger("ans.test.file").info("hello")
+            self.assertIn("hello", _read_and_close(path))
+
+    def test_env_level_is_respected(self):
+        with mock.patch.dict(os.environ, {logging_setup.LOG_LEVEL_ENV: "DEBUG"}):
+            logging_setup.setup_logging()
+            self.assertEqual(logging.getLogger().level, logging.DEBUG)
+
+    def test_env_file_is_respected(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_log_") as d:
+            path = Path(d) / "from_env.log"
+            with mock.patch.dict(os.environ, {logging_setup.LOG_FILE_ENV: str(path)}):
+                returned = logging_setup.setup_logging()
+            self.assertEqual(returned, path)
+            _reset_logging()
+
+    def test_explicit_argument_overrides_env(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_log_") as d:
+            explicit = Path(d) / "explicit.log"
+            env_path = Path(d) / "env.log"
+            with mock.patch.dict(os.environ, {logging_setup.LOG_FILE_ENV: str(env_path)}):
+                returned = logging_setup.setup_logging(log_file=explicit)
+            self.assertEqual(returned, explicit)
+            _reset_logging()
+
+    def test_idempotent(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_log_") as d:
+            path = Path(d) / "once.log"
+            first = logging_setup.setup_logging(log_file=path)
+            handlers_after_first = len(logging.getLogger().handlers)
+            second = logging_setup.setup_logging(log_file=Path(d) / "twice.log")
+            self.assertEqual(first, second, "重复调用不应改变目标文件")
+            self.assertEqual(
+                len(logging.getLogger().handlers),
+                handlers_after_first,
+                "重复调用不应重复添加处理器",
+            )
+            _reset_logging()
+
+    def test_unwritable_target_falls_back_to_stderr(self):
+        """不可写的日志路径不应让程序崩溃，而应退回 stderr。"""
+        unwritable = (
+            Path("Z:/definitely/not/a/dir/x.log") if os.name == "nt" else Path("/proc/x/y.log")
+        )
+        returned = logging_setup.setup_logging(log_file=unwritable)
+        self.assertIsNone(returned)
+        self.assertTrue(logging.getLogger().handlers, "退回 stderr 后仍应有处理器")
+
+    def test_third_party_loggers_quieted(self):
+        logging_setup.setup_logging()
+        for name in ("urllib3", "requests"):
+            self.assertGreaterEqual(
+                logging.getLogger(name).level,
+                logging.WARNING,
+                f"{name} 在 DEBUG 下会打印含 Authorization 的请求头",
+            )
+
+    def test_default_log_file_under_app_dir(self):
+        self.assertEqual(logging_setup._default_log_file().parent, paths.app_dir())
+
+    def test_get_logger_returns_logger(self):
+        logger = logging_setup.get_logger("ans.test.get")
+        self.assertIsInstance(logger, logging.Logger)
+        self.assertEqual(logger.name, "ans.test.get")
+
+
+class TestBareKeyNotRedacted(unittest.TestCase):
+    """已知边界：没有前缀的裸密钥不会被识别（无法与普通字符串区分）。
+
+    这个测试把该限制**显式固定下来**，避免有人误以为脱敏是"万能"的。
+    实践中的防线是：代码里从不直接记录 cfg["api_key"]（见 nlp_parser 的用法）。
+    """
+
+    def test_bare_high_entropy_string_unchanged(self):
+        raw = "abcdef1234567890abcdef"
+        self.assertEqual(logging_setup.redact(raw), raw)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

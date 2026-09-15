@@ -124,8 +124,14 @@ def generate_topology(
     # sanitize_topology 会原地修改入参，拷贝一份避免副作用外溢
     spec = topology_quality.sanitize_topology(copy.deepcopy(spec))
 
-    # 无模板设备类型优雅降级：跳过并向用户说明如何补齐模板
-    missing = [d["name"] for d in spec["devices"] if not topology_builder.has_template(d["type"])]
+    # 无模板设备类型优雅降级：跳过并向用户说明如何补齐模板。
+    # 必须把 model 一起传进去——只按 type 判断会漏判"型号不在银行里"的情况，
+    # 使本该跳过的设备在后续取模板时直接抛错（对抗式验证发现的缺陷）。
+    missing = [
+        d["name"]
+        for d in spec["devices"]
+        if not topology_builder.has_template(d["type"], d.get("model"))
+    ]
     if missing:
         types = {d["name"]: d["type"] for d in spec["devices"]}
         spec = topology_builder.drop_devices(spec, missing)

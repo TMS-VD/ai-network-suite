@@ -1,0 +1,331 @@
+"""文档声明与代码事实的一致性测试。
+
+为什么需要这个测试
+------------------
+本项目的升级过程中，最容易反复出问题的一类缺陷**不是代码 bug，而是文档说谎**：
+测试数量、覆盖率、CI 矩阵、"自检包含布局检查"、"报告缺失会中止构建" 等声明
+都曾与实际不符。人工核对只能保证"当时"正确，之后必然漂移。
+
+因此把最能漂移的几类声明**变成机器可验证的断言**：
+
+* 测试数量声明 == 实际 `test_` 方法数
+* README 里的布局指标数字 == 现场用布局引擎实测出来的数字
+* 文档中的相对链接与关键路径真实存在
+* CI 操作系统矩阵的描述 == `ci.yml` 的实际配置
+* 版本号三处一致（`__init__` / `pyproject` 动态源 / CHANGELOG 最新版本段）
+
+这样"改代码忘了改文档"会在测试里直接暴露，而不是等到评审时被发现。
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+import unittest
+from pathlib import Path
+from typing import ClassVar
+
+import ai_network_suite
+from ai_network_suite import layout
+
+REPO = Path(__file__).resolve().parent.parent
+TESTS = REPO / "tests"
+
+
+def _count_test_methods() -> int:
+    """统计 tests/ 下的 test_ 方法数（与 pytest 的收集数一致）。"""
+    total = 0
+    for path in sorted(TESTS.glob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(
+                "test_"
+            ):
+                total += 1
+    return total
+
+
+#: 标准三层场景（与 test_layout.MEDIUM_COMPANY 同构；此处自带一份避免跨模块耦合）
+MEDIUM_COMPANY: dict = {
+    "devices": [
+        {"name": "ISP1", "type": "router"},
+        {"name": "FW1", "type": "router"},
+        {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+        {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+        {"name": "SW2", "type": "switch", "model": "2960-24TT"},
+        {"name": "PC1", "type": "pc"},
+        {"name": "PC2", "type": "pc"},
+        {"name": "PC3", "type": "pc"},
+        {"name": "PC4", "type": "pc"},
+        {"name": "Server1", "type": "server"},
+    ],
+    "links": [
+        {"src": "ISP1", "dst": "FW1"},
+        {"src": "FW1", "dst": "CoreSW"},
+        {"src": "CoreSW", "dst": "SW1"},
+        {"src": "CoreSW", "dst": "SW1"},
+        {"src": "CoreSW", "dst": "SW2"},
+        {"src": "CoreSW", "dst": "SW2"},
+        {"src": "CoreSW", "dst": "Server1"},
+        {"src": "SW1", "dst": "PC1"},
+        {"src": "SW1", "dst": "PC2"},
+        {"src": "SW2", "dst": "PC3"},
+        {"src": "SW2", "dst": "PC4"},
+    ],
+}
+
+
+def _parent_centring_deviation(spec: dict, pos: dict) -> float:
+    """各"有下挂设备"的父设备，其 x 与全部子设备 x 重心之差的最大值。"""
+    names = [d["name"] for d in spec["devices"]]
+    type_of = {d["name"]: d.get("type", "") for d in spec["devices"]}
+    model_of = {d["name"]: d.get("model") for d in spec["devices"]}
+    adj: dict[str, list[str]] = {n: [] for n in names}
+    for link in spec["links"]:
+        a, b = link["src"], link["dst"]
+        if a in adj and b in adj and b not in adj[a]:
+            adj[a].append(b)
+            adj[b].append(a)
+    tier = layout._assign_tiers(names, type_of, model_of, adj)
+    worst = 0.0
+    for name in names:
+        kids = [m for m in adj[name] if tier.get(m, 0) > tier.get(name, 0)]
+        if not kids:
+            continue
+        centroid = sum(pos[k][0] for k in kids) / len(kids)
+        worst = max(worst, abs(pos[name][0] - centroid))
+    return worst
+
+
+class TestTestCountClaim(unittest.TestCase):
+    """测试数量声明必须与实际一致（最容易漂移的一类声明）。"""
+
+    def setUp(self):
+        self.actual = _count_test_methods()
+        self.assertTrue(self.actual > 0)
+
+    def _assert_declares(self, path: Path, pattern: str) -> None:
+        text = path.read_text(encoding="utf-8")
+        found = re.findall(pattern, text)
+        self.assertTrue(found, f"{path.name} 中没有找到测试数量声明（模式 {pattern!r}）")
+        for value in found:
+            self.assertEqual(
+                int(value),
+                self.actual,
+                f"{path.name} 声明 {value} 项测试，实际 {self.actual} 项——请同步更新文档",
+            )
+
+    def test_readme_badge_matches(self):
+        self._assert_declares(REPO / "README.md", r"tests-(\d+)-brightgreen")
+
+    def test_readme_text_matches(self):
+        self._assert_declares(REPO / "README.md", r"(\d+) 项测试通过")
+
+    def test_readme_structure_matches(self):
+        self._assert_declares(REPO / "README.md", r"# (\d+) 项测试")
+
+    def test_files_doc_matches(self):
+        self._assert_declares(REPO / "docs" / "FILES.md", r"(\d+) 项单元测试")
+
+    def test_english_readme_matches(self):
+        self._assert_declares(REPO / "README.en.md", r"tests-(\d+)-brightgreen")
+
+
+class TestLayoutNumbersInReadme(unittest.TestCase):
+    """README 里的布局指标必须等于现场实测值。
+
+    这一条把项目最核心的卖点（"交叉 5 → 0"）变成可验证声明：
+    若有人调整布局算法或间距导致数字变化，测试会立刻失败并要求同步文档。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.grid = layout.compute_layout(MEDIUM_COMPANY, layout.LayoutOptions(strategy="grid"))
+        cls.hier = layout.compute_layout(MEDIUM_COMPANY)
+        cls.grid_m = layout.layout_metrics(MEDIUM_COMPANY, cls.grid)
+        cls.hier_m = layout.layout_metrics(MEDIUM_COMPANY, cls.hier)
+        cls.readme = (REPO / "README.md").read_text(encoding="utf-8")
+
+    def test_crossings_claim(self):
+        self.assertEqual(self.grid_m["crossings"], 5, "旧网格基线应为 5 处交叉")
+        self.assertEqual(self.hier_m["crossings"], 0, "分层布局应为 0 处交叉")
+        self.assertIn("| 直线连线交叉数 | **5** | **0** |", self.readme)
+
+    def test_parent_centring_claim(self):
+        grid_dev = _parent_centring_deviation(MEDIUM_COMPANY, self.grid)
+        hier_dev = _parent_centring_deviation(MEDIUM_COMPANY, self.hier)
+        # 分层布局的偏差只来自坐标取整（统一保留 1 位小数），量级 ≤0.05 px；
+        # 视觉上即"严格居中"。旧网格同指标为 466.7 px。
+        self.assertLess(hier_dev, 0.06, f"分层布局偏差应仅为取整误差，实测 {hier_dev}")
+        self.assertAlmostEqual(grid_dev, 466.7, places=1)
+        self.assertIn("| 父设备居中对齐偏差<sup>①</sup> | 466.7 px | **≤0.05 px** |", self.readme)
+
+    def test_same_tier_spread_claim(self):
+        self.assertAlmostEqual(self.grid_m["max_y_spread_in_tier"], 440.0, places=1)
+        self.assertAlmostEqual(self.hier_m["max_y_spread_in_tier"], 0.0, places=6)
+        self.assertIn("| 同层 y 极差<sup>②</sup> | 440 px | **0 px** |", self.readme)
+
+    def test_default_spacing_claim(self):
+        """README 文档的间距默认值必须等于 LayoutOptions 的默认值。"""
+        opts = layout.LayoutOptions()
+        self.assertIn(f"--h-spacing {int(opts.h_spacing)}", self.readme)
+        self.assertIn(f"--v-spacing {int(opts.v_spacing)}", self.readme)
+
+
+class TestDocumentedPathsExist(unittest.TestCase):
+    """文档里以 ``code`` 形式引用的关键路径必须真实存在。"""
+
+    CRITICAL_PATHS: ClassVar[list[str]] = [
+        "README.md",
+        "README.en.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "CODE_OF_CONDUCT.md",
+        "LICENSE",
+        "NOTICE",
+        "THIRD-PARTY-NOTICES.md",
+        "pyproject.toml",
+        "requirements.txt",
+        "NetConfigSuite.spec",
+        "build_exe.ps1",
+        ".env.example",
+        ".gitattributes",
+        ".editorconfig",
+        ".gitignore",
+        ".github/workflows/ci.yml",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+        ".github/ISSUE_TEMPLATE/bug_report.md",
+        ".github/ISSUE_TEMPLATE/feature_request.md",
+        "docs/ARCHITECTURE.md",
+        "docs/FILES.md",
+        "docs/01-完成度评估报告.md",
+        "docs/02-企业级升级需求分析.md",
+        "docs/images/gui-main.png",
+        "docs/images/layout-comparison.png",
+        "src/ai_network_suite/__init__.py",
+        "src/ai_network_suite/paths.py",
+        "src/ai_network_suite/layout.py",
+        "src/ai_network_suite/roles.py",
+        "src/ai_network_suite/pipeline.py",
+        "src/ai_network_suite/logging_setup.py",
+        "src/ai_network_suite/xml_safe.py",
+        "src/ai_network_suite/pkt_crypto.py",
+        "src/ai_network_suite/_vendor.py",
+        "src/ai_network_suite/resources/skeleton_82.pkt",
+        "src/ai_network_suite/resources/templates/3560-24PS.xml",
+        "src/ai_network_suite/resources/fixtures/sample_topology.pkt",
+        "tools/unpacket/LICENSE",
+        "tools/unpacket/Decipher/twofish.py",
+    ]
+
+    def test_critical_paths_exist(self):
+        missing = [p for p in self.CRITICAL_PATHS if not (REPO / p).exists()]
+        self.assertEqual(missing, [], f"文档引用了不存在的路径: {missing}")
+
+    def test_no_stale_data_dir_references_in_license_docs(self):
+        """`data/` 目录已迁走：授权与第三方声明里不得再引用它。"""
+        for name in ("NOTICE", "THIRD-PARTY-NOTICES.md"):
+            text = (REPO / name).read_text(encoding="utf-8")
+            self.assertNotIn("data/skeleton_82.pkt", text, f"{name} 仍引用旧路径")
+            self.assertNotIn("data/templates", text, f"{name} 仍引用旧路径")
+
+
+class TestMarkdownLinksResolve(unittest.TestCase):
+    """所有相对 Markdown 链接都必须指向存在的文件。"""
+
+    DOCS: ClassVar[list[str]] = [
+        "README.md",
+        "README.en.md",
+        "CHANGELOG.md",
+        "CONTRIBUTING.md",
+        "SECURITY.md",
+        "CODE_OF_CONDUCT.md",
+        "THIRD-PARTY-NOTICES.md",
+        "docs/ARCHITECTURE.md",
+        "docs/FILES.md",
+        "docs/01-完成度评估报告.md",
+        "docs/02-企业级升级需求分析.md",
+    ]
+    LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+
+    def test_relative_links_resolve(self):
+        broken: list[str] = []
+        for rel in self.DOCS:
+            path = REPO / rel
+            text = path.read_text(encoding="utf-8")
+            for target in self.LINK_RE.findall(text):
+                target = target.strip()
+                if target.startswith(("http://", "https://", "mailto:", "#")):
+                    continue
+                pure = target.split("#", 1)[0]
+                if not pure:
+                    continue
+                resolved = (path.parent / pure).resolve()
+                if not resolved.exists():
+                    broken.append(f"{rel} -> {target}")
+        self.assertEqual(broken, [], f"存在失效链接: {broken}")
+
+
+class TestCiMatrixClaim(unittest.TestCase):
+    """文档对 CI 矩阵的描述必须与 ci.yml 一致。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        m = re.search(r"os:\s*\[([^\]]+)\]", cls.ci)
+        cls.os_list = [x.strip() for x in m.group(1).split(",")] if m else []
+        m2 = re.search(r"python-version:\s*\[([^\]]+)\]", cls.ci)
+        cls.py_list = [x.strip() for x in m2.group(1).split(",")] if m2 else []
+
+    def test_ci_os_count_is_two(self):
+        self.assertEqual(len(self.os_list), 2, f"ci.yml 的实际 OS 列表: {self.os_list}")
+
+    def test_docs_say_two_os(self):
+        for rel in (
+            "README.md",
+            "CHANGELOG.md",
+            "CONTRIBUTING.md",
+            "docs/02-企业级升级需求分析.md",
+        ):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            for pattern in (re.compile(r"CI（3 OS"), re.compile(r"3 个操作系统")):
+                hit = pattern.search(text)
+                if hit is not None:
+                    self.fail(f"{rel} 仍把 CI 矩阵描述为 {hit.group(0)!r}（实际应为 2 个操作系统）")
+
+    def test_docs_name_the_actual_runners(self):
+        self.assertIn("ubuntu-latest", self.os_list)
+        self.assertIn("windows-latest", self.os_list)
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        self.assertIn("ubuntu-latest", readme)
+        self.assertIn("windows-latest", readme)
+
+    def test_python_versions_documented(self):
+        self.assertEqual(len(self.py_list), 3, f"ci.yml 的 Python 列表: {self.py_list}")
+        readme = (REPO / "README.md").read_text(encoding="utf-8")
+        for v in self.py_list:
+            self.assertIn(v.strip('"'), readme, f"README 未提及 CI 覆盖的 Python {v}")
+
+
+class TestVersionConsistency(unittest.TestCase):
+    """版本号三处必须一致。"""
+
+    def test_changelog_latest_matches_package_version(self):
+        text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+        versions = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", text, re.MULTILINE)
+        self.assertTrue(versions, "CHANGELOG 中没有形如 '## [x.y.z]' 的版本段")
+        self.assertEqual(
+            versions[0],
+            ai_network_suite.__version__,
+            "CHANGELOG 最新版本与 ai_network_suite.__version__ 不一致",
+        )
+
+    def test_pyproject_uses_dynamic_version_from_package(self):
+        text = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+        self.assertIn('dynamic = ["version"]', text)
+        self.assertIn('version = { attr = "ai_network_suite.__version__" }', text)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

@@ -1,0 +1,257 @@
+"""main（命令行入口）的测试：参数解析、输出呈现与错误路径。
+
+入口层此前完全没有测试（0% 覆盖）。这里覆盖到"参数是否正确构造并透传"、
+"错误是否被友好呈现"这一层，而不重复测试 pipeline 的内部逻辑。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import unittest
+from unittest import mock
+
+from ai_network_suite import layout, main, pipeline
+
+
+def _run_main(argv: list[str]) -> tuple[int, str]:
+    """以给定 argv 调用 main()，返回 (退出码, stdout+stderr)。
+
+    退出码 0 表示 main() 正常返回；非 0 表示它抛了 SystemExit。
+    """
+    buf = io.StringIO()
+    code = 0
+    with (
+        mock.patch("sys.argv", ["main.py", *argv]),
+        contextlib.redirect_stdout(buf),
+        contextlib.redirect_stderr(buf),
+    ):
+        try:
+            main.main()
+        except SystemExit as exc:
+            code = exc.code if isinstance(exc.code, int) else 1
+    return code, buf.getvalue()
+
+
+class TestConsoleEncoding(unittest.TestCase):
+    def test_setup_console_encoding_is_safe(self):
+        main._setup_console_encoding()  # 不应抛异常
+
+    def test_handles_stream_without_reconfigure(self):
+        class _NoReconfigure:
+            pass
+
+        with mock.patch("sys.stdout", _NoReconfigure()), mock.patch("sys.stderr", _NoReconfigure()):
+            main._setup_console_encoding()  # 不应抛异常
+
+
+class TestHandleError(unittest.TestCase):
+    def test_prints_chinese_prefix(self):
+        with self.assertLogs("ai_network_suite.main", level="ERROR"):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                main._handle_error(ValueError("出错了"))
+        self.assertIn("[错误] 出错了", buf.getvalue())
+
+
+class TestRunGenTopology(unittest.TestCase):
+    def _fake_result(self):
+        return pipeline.TopologyResult(
+            out_path="out/t.pkt",
+            spec={"devices": [{"name": "SW1"}], "links": []},
+            warnings=["提示A"],
+            quality=["建议B"],
+        )
+
+    def test_prints_summary(self):
+        buf = io.StringIO()
+        with (
+            mock.patch(
+                "ai_network_suite.main.pipeline.generate_topology", return_value=self._fake_result()
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            main.run_gen_topology("需求", "out/t.pkt")
+        out = buf.getvalue()
+        self.assertIn("拓扑生成成功", out)
+        self.assertIn("提示A", out)
+        self.assertIn("建议B", out)
+
+    def test_progress_is_printed_with_arrow(self):
+        buf = io.StringIO()
+        captured = {}
+
+        def fake(user_text, out_path, **kwargs):
+            captured["progress"] = kwargs.get("progress")
+            kwargs["progress"]("阶段一")
+            return self._fake_result()
+
+        with (
+            mock.patch("ai_network_suite.main.pipeline.generate_topology", side_effect=fake),
+            contextlib.redirect_stdout(buf),
+        ):
+            main.run_gen_topology("需求", "out/t.pkt")
+        self.assertIn("==> 阶段一", buf.getvalue())
+        self.assertIsNotNone(captured["progress"])
+
+    def test_layout_options_forwarded(self):
+        opts = layout.LayoutOptions(strategy="grid", h_spacing=250.0)
+        with (
+            mock.patch(
+                "ai_network_suite.main.pipeline.generate_topology", return_value=self._fake_result()
+            ) as gen,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            main.run_gen_topology("需求", "out/t.pkt", layout_options=opts)
+        self.assertIs(gen.call_args.kwargs["layout_options"], opts)
+
+
+class TestRunGenConfigs(unittest.TestCase):
+    def _fake_result(self):
+        return pipeline.ConfigsResult(
+            data={"devices": [{"name": "SW1", "configurable": True}]},
+            summary="【摘要】SW1(switch)",
+            devices=[
+                {"name": "SW1", "type": "switch", "config": ["hostname SW1"]},
+                {"name": "PC1", "type": "pc", "config": []},
+            ],
+            warnings=["端口已修正"],
+        )
+
+    def test_prints_summary_configs_and_pc_placeholder(self):
+        buf = io.StringIO()
+        with (
+            mock.patch(
+                "ai_network_suite.main.pipeline.generate_configs", return_value=self._fake_result()
+            ),
+            contextlib.redirect_stdout(buf),
+        ):
+            main.run_gen_configs("topo.pkt", "需求")
+        out = buf.getvalue()
+        self.assertIn("拓扑解析成功", out)
+        self.assertIn("SW1(switch)", out)
+        self.assertIn("hostname SW1", out)
+        self.assertIn("主机设备，无需配置", out)
+        self.assertIn("端口已修正", out)
+
+
+class TestArgparseRouting(unittest.TestCase):
+    def test_no_args_prints_help(self):
+        code, out = _run_main([])
+        self.assertEqual(code, 0)
+        self.assertIn("usage:", out)
+        self.assertIn("--gen-topology", out)
+
+    def test_topology_without_input_errors(self):
+        code, out = _run_main(["--topology", "x.pkt"])
+        self.assertNotEqual(code, 0)
+        self.assertIn("--input", out)
+
+    def test_offline_input_prints_json_and_cli(self):
+        code, out = _run_main(["--offline", "--input", "两台PC连到交换机，划分VLAN 10"])
+        self.assertEqual(code, 0)
+        self.assertIn("解析得到的 JSON", out)
+        self.assertIn("生成的 CLI 配置", out)
+        self.assertIn("enable", out)
+        self.assertIn("write memory", out)
+
+    def test_gen_topology_calls_pipeline(self):
+        fake = pipeline.TopologyResult(out_path="out/x.pkt", spec={"devices": [], "links": []})
+        with mock.patch(
+            "ai_network_suite.main.pipeline.generate_topology", return_value=fake
+        ) as gen:
+            code, _out = _run_main(["--gen-topology", "需求", "-o", "out/x.pkt"])
+        self.assertEqual(code, 0)
+        self.assertEqual(gen.call_args.args[0], "需求")
+        self.assertEqual(gen.call_args.args[1], "out/x.pkt")
+
+    def test_gen_topology_default_output_path(self):
+        fake = pipeline.TopologyResult(
+            out_path="out/topology.pkt", spec={"devices": [], "links": []}
+        )
+        with mock.patch(
+            "ai_network_suite.main.pipeline.generate_topology", return_value=fake
+        ) as gen:
+            _run_main(["--gen-topology", "需求"])
+        # 用 os.path.join 比较，避免 Windows 分隔符差异
+        self.assertEqual(gen.call_args.args[1], os.path.join("out", "topology.pkt"))
+
+    def test_layout_flags_build_layout_options(self):
+        fake = pipeline.TopologyResult(out_path="o.pkt", spec={"devices": [], "links": []})
+        with mock.patch(
+            "ai_network_suite.main.pipeline.generate_topology", return_value=fake
+        ) as gen:
+            _run_main(
+                [
+                    "--gen-topology",
+                    "需求",
+                    "-o",
+                    "o.pkt",
+                    "--layout",
+                    "grid",
+                    "--h-spacing",
+                    "250",
+                    "--v-spacing",
+                    "180",
+                ]
+            )
+        opts = gen.call_args.kwargs["layout_options"]
+        self.assertEqual(opts.strategy, "grid")
+        self.assertEqual(opts.h_spacing, 250.0)
+        self.assertEqual(opts.v_spacing, 180.0)
+
+    def test_layout_defaults(self):
+        fake = pipeline.TopologyResult(out_path="o.pkt", spec={"devices": [], "links": []})
+        with mock.patch(
+            "ai_network_suite.main.pipeline.generate_topology", return_value=fake
+        ) as gen:
+            _run_main(["--gen-topology", "需求", "-o", "o.pkt"])
+        opts = gen.call_args.kwargs["layout_options"]
+        self.assertEqual(opts.strategy, "hierarchical")
+        # 未指定时不应覆盖默认间距
+        self.assertEqual(opts.h_spacing, layout.LayoutOptions().h_spacing)
+
+    def test_topology_routes_to_run_gen_configs(self):
+        with (
+            mock.patch("ai_network_suite.main.run_gen_configs") as fn,
+            mock.patch("ai_network_suite.main._setup_console_encoding"),
+        ):
+            code, _out = _run_main(["--topology", "t.pkt", "--input", "需求"])
+        self.assertEqual(code, 0)
+        fn.assert_called_once_with("t.pkt", "需求")
+
+
+class TestErrorPresentation(unittest.TestCase):
+    def test_gen_topology_failure_is_reported_not_raised(self):
+        with (
+            mock.patch(
+                "ai_network_suite.main.pipeline.generate_topology",
+                side_effect=RuntimeError("未配置 DEEPSEEK_API_KEY"),
+            ),
+            self.assertLogs("ai_network_suite.main", level="ERROR"),
+        ):
+            code, out = _run_main(["--gen-topology", "需求", "-o", "o.pkt"])
+        self.assertEqual(code, 0, "错误应被友好呈现而不是让进程失败")
+        self.assertIn("[错误] 未配置 DEEPSEEK_API_KEY", out)
+
+    def test_gen_configs_failure_is_reported(self):
+        with (
+            mock.patch(
+                "ai_network_suite.main.pipeline.generate_configs", side_effect=ValueError("坏文件")
+            ),
+            self.assertLogs("ai_network_suite.main", level="ERROR"),
+        ):
+            code, out = _run_main(["--topology", "t.pkt", "--input", "需求"])
+        self.assertEqual(code, 0)
+        self.assertIn("[错误] 坏文件", out)
+
+    def test_offline_bad_input_is_reported(self):
+        with self.assertLogs("ai_network_suite.main", level="ERROR"):
+            code, out = _run_main(["--input", "x"])  # 非 offline 会尝试调用 LLM → 无 key 失败
+        self.assertEqual(code, 0)
+        self.assertIn("[错误]", out)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

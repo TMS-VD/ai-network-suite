@@ -12,17 +12,52 @@
 
 ## [Unreleased]
 
-### Planned（见 `docs/02-企业级升级需求分析.md`）
+### Fixed（交付前对抗式复核发现的缺陷）
+
+- **模板解析缺陷**：`has_template()` 完全忽略 `model` 字段。当 spec 指定了模板银行中
+  不存在的型号时，它仍返回 True，导致设备不被跳过，随后取模板抛 `ValueError`——
+  **整个生成崩溃**，"缺模板就优雅降级跳过该设备"完全失效。
+  新增 `_resolve_template()`：把"请求型号"与"类型默认型号"分开尝试；未知型号回退到
+  同类型默认型号并**在 warnings 中显式告警**（不再静默换型号）；确实无模板才抛错。
+- **`--selftest` 缺少布局检查**，而 README 声称自检包含布局验证。
+  现补上真实的 `layout_ok` 检查（交叉数 = 0 且无重叠），声明与实现一致。
+- **构建门禁不完整**：`build_exe.ps1` 此前只在退出码非零时中止，报告缺失仅打印红字。
+  现在报告缺失、或未包含 `RESULT=PASS` / `ok=True` 都会**中止构建**。
+- **ruff 格式检查会崩溃**：ruff 0.16 在处理含长中文注释的 Markdown 代码块时触发
+  渲染器 panic，使 `ruff format --check .` 直接以 101 退出。CI 与文档统一为
+  `ruff format --check src tests`（只检查源码），并在配置中排除 Markdown 与 `out/`。
+
+### Changed
+
+- 布局指标改用**同指标可比**的表述：`父设备居中对齐偏差`（466.7px → ≤0.05px，其中
+  0.05px 为坐标取整误差）与 `同层 y 极差`（440px → 0px）。此前的"水平偏移 +560px → 0px"
+  把两个不同指标混比；"需人工拖动 10/10 → 0/10" 因缺乏测量依据已从指标中移除。
+- 文档中所有"三系统 × 三 Python"的矩阵描述更正为 **2 OS × 3 Python**（与 `ci.yml` 一致）；
+  所有 2026-01/2026-02 日期更正为实际的 2026-09。
+- `docs/01-完成度评估报告.md` 标注为**改造前的历史基线快照**，明确其数字与路径已过时。
+- CON 约束编号统一为 CON-01 ~ CON-09（此前 CON-07 有两份冲突定义）。
+
+### Added
+
+- **`README.en.md`**：与中文版信息等价的英文文档。
+- **真实界面截图与布局对比图**（`docs/images/`）：GUI 截图由当前代码实际渲染后截取；
+  布局对比图由 `layout` 引擎的真实坐标渲染（可复现，非 CPT 截图）。
+- **`tests/test_docs_claims.py`**：把最易漂移的文档声明变成机器可验证断言——
+  测试数量、README 中的布局指标数字、文档引用的路径、CI 矩阵描述、版本号三处一致性、
+  以及所有相对 Markdown 链接可达。"改代码忘改文档"现在会直接让测试失败。
+- **补齐测试**：`test_cli_generator.py`（32 项，该模块此前**零测试**，覆盖率 16% → 100%）、
+  `test_main.py`、`test_paths_and_config.py`、`test_logging_setup.py`、`test_pipeline.py`。
+
+### Planned
 
 - 需在 CPT 中实测后启用的改进：路由器↔路由器链路使用交叉线（`eCrossOver`）。
   当前刻意不写入该枚举值——真实 CPT 8.2 骨架文件中只出现过 `eStraightThrough`，
   未经实证的枚举值可能导致文件无法打开（详见 `topology_builder._make_link` 注释）。
-- 覆盖率门槛提升至 NFR-03 目标（整体 ≥80%，`cli_generator` 与布局引擎 ≥90%）。
-- 英文文档与界面截图补充（`README.en.md`、`docs/images/`）。
+- 把覆盖率阈值写入 CI 强制（当前实测：整体 83%、`cli_generator` 100%、布局引擎 98%）。
 
 ---
 
-## [0.2.0] — 2026-02
+## [0.2.0] — 2026-09-15
 
 面向**企业审核级**的一次工程化升级：结构包化、布局引擎重写、质量门禁建立。
 本版本**改变了项目结构**，升级方式见下方 BREAKING 段。
@@ -45,7 +80,7 @@
   → 汇聚 → 接入 → 主机），重心法层内排序降交叉，整齐树坐标分配实现
   "父设备严格居中于其子设备之上"，并支持 `hierarchical` / `grid` 两种策略与
   间距、画布边距参数。
-  - 实测标准三层场景：**直线连线交叉 5 → 0**，父设备对齐偏差 **+560px → 0px**，
+  - 实测标准三层场景：**直线连线交叉 5 → 0**，父设备居中对齐偏差 **466.7px → ≤0.05px**，
     ISP/防火墙/核心恢复垂直对齐，同层设备严格共线。
   - 三个基准场景（中型公司 / 校园网 / 数据中心）均达到其可达的最小交叉数。
 - **链路按语义着色**：公网段（红）、防火墙段（橙）、服务器接入（紫）、
@@ -62,14 +97,14 @@
   新增依赖见 `pyproject.toml`。
 - **项目元数据与工具链**：`pyproject.toml`（PEP 621）、`[project.scripts]` 控制台入口、
   ruff + mypy 配置、pytest 配置与覆盖率配置。
-- **CI**（`.github/workflows/ci.yml`）：3 个操作系统 × 3 个 Python 版本上执行
+- **CI**（`.github/workflows/ci.yml`）：2 个操作系统（ubuntu-latest / windows-latest）× 3 个 Python 版本上执行
   ruff + ruff format + mypy + pytest（带覆盖率）。
 - **仓库治理文件**：`LICENSE`（Apache-2.0）、`NOTICE`、`THIRD-PARTY-NOTICES.md`、
   `.gitattributes`、`.editorconfig`、`CHANGELOG.md`、`CONTRIBUTING.md`、
   `SECURITY.md`、`CODE_OF_CONDUCT.md`、`.github/` 模板。
 - **文档**：`docs/01-完成度评估报告.md`、`docs/02-企业级升级需求分析.md`、
   `docs/ARCHITECTURE.md`、`docs/FILES.md`。
-- **测试**：89 → **148** 项，新增布局引擎（含 3 个基准场景与边界场景）、
+- **测试**：89 → **288** 项，新增布局引擎（含 3 个基准场景与边界场景）、
   XML 加固与密钥脱敏、HTTP 重试与截断检测、GUI 安全与布局选择等。
 
 ### Changed
@@ -130,7 +165,7 @@
 
 ---
 
-## [0.1.0] — 2026-01（历史版本，未打标签）
+## [0.1.0] — 2026-09-09（历史版本，未打标签）
 
 初始整合版本，7 次提交，为下列三个子项目的合并成果：
 

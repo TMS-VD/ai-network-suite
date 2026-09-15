@@ -1,0 +1,369 @@
+"""pipeline 的测试：两条业务序列的唯一实现。
+
+pipeline 是 CLI 与 GUI 的公共底座，因此它的行为（阶段回调、降级策略、
+入参不被污染、参数透传）必须有直接断言，而不是只靠入口层的间接覆盖。
+"""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from ai_network_suite import layout, pipeline
+
+CFG_WITH_KEY = {"api_base": "http://x/v1", "api_key": "sk-test", "model": "deepseek-chat"}
+
+GOOD_SPEC = {
+    "devices": [
+        {"name": "ISP1", "type": "router"},
+        {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+        {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+        {"name": "PC1", "type": "pc"},
+    ],
+    "links": [
+        {
+            "src": "ISP1",
+            "src_port": "FastEthernet0/0",
+            "dst": "CoreSW",
+            "dst_port": "FastEthernet0/1",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/2",
+            "dst": "SW1",
+            "dst_port": "FastEthernet0/1",
+        },
+        {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
+    ],
+}
+
+#: 含违规布线（接入交换机互连）的规格，用于验证确定性修复确实生效
+SPEC_NEEDING_REPAIR = {
+    "devices": [
+        {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+        {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+        {"name": "SW2", "type": "switch", "model": "2960-24TT"},
+        {"name": "PC1", "type": "pc"},
+    ],
+    "links": [
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/1",
+            "dst": "SW1",
+            "dst_port": "FastEthernet0/1",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/2",
+            "dst": "SW2",
+            "dst_port": "FastEthernet0/1",
+        },
+        # 违规：接入交换机之间互连，会被 sanitize_topology 移除
+        {
+            "src": "SW1",
+            "src_port": "FastEthernet0/23",
+            "dst": "SW2",
+            "dst_port": "FastEthernet0/23",
+        },
+        {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
+    ],
+}
+
+
+class TestGenerateTopology(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="ans_test_pipe_")
+        self.addCleanup(self._tmp.cleanup)
+        self.out = Path(self._tmp.name) / "topo.pkt"
+
+    def _run(self, spec, **kwargs):
+        with mock.patch(
+            "ai_network_suite.nlp_parser.generate_topology_spec", return_value=spec
+        ) as gen:
+            result = pipeline.generate_topology(
+                "需求", str(self.out), config=CFG_WITH_KEY, **kwargs
+            )
+        return result, gen
+
+    def test_success_returns_expected_fields(self):
+        result, _ = self._run(GOOD_SPEC)
+        self.assertEqual(result.out_path, str(self.out))
+        self.assertTrue(self.out.is_file(), "应真的产出 .pkt 文件")
+        self.assertEqual(len(result.spec["devices"]), 4)
+        self.assertEqual(result.missing_devices, [])
+        self.assertIsInstance(result.warnings, list)
+        self.assertIsInstance(result.quality, list)
+
+    def test_progress_callback_reports_phases(self):
+        seen: list[str] = []
+        self._run(GOOD_SPEC, progress=seen.append)
+        joined = " | ".join(seen)
+        self.assertTrue(any("LLM" in s or "规格" in s for s in seen), f"缺少生成阶段回调: {seen}")
+        self.assertTrue(any(".pkt" in s for s in seen), f"缺少构建阶段回调: {seen}")
+        self.assertGreaterEqual(len(seen), 2, joined)
+
+    def test_progress_default_is_noop(self):
+        """不传 progress 时不应报错（默认回调）。"""
+        result, _ = self._run(GOOD_SPEC)
+        self.assertTrue(result.out_path)
+
+    def test_missing_api_key_raises_before_calling_llm(self):
+        with (
+            mock.patch("ai_network_suite.nlp_parser.generate_topology_spec") as gen,
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            pipeline.generate_topology(
+                "需求", str(self.out), config={"api_base": "http://x", "api_key": ""}
+            )
+        self.assertIn("DEEPSEEK_API_KEY", str(ctx.exception))
+        gen.assert_not_called()
+
+    def test_确定性修复_even_when_llm_wires_badly(self):
+        """模型给出接入交换机互连时，管线应产出已修复的规格。"""
+        result, _ = self._run(SPEC_NEEDING_REPAIR)
+        pairs = {(link["src"], link["dst"]) for link in result.spec["links"]}
+        self.assertNotIn(("SW1", "SW2"), pairs)
+        self.assertNotIn(("SW2", "SW1"), pairs)
+        self.assertTrue(
+            any("已移除接入交换机" in w for w in result.warnings),
+            f"应给出修复告警: {result.warnings}",
+        )
+
+    def test_调用方传入的规格对象不被就地修改(self):
+        """sanitize_topology 会原地改 spec，pipeline 必须先深拷贝。"""
+        original = {
+            "devices": list(SPEC_NEEDING_REPAIR["devices"]),
+            "links": [dict(link) for link in SPEC_NEEDING_REPAIR["links"]],
+        }
+        snapshot = {
+            "devices": [dict(d) for d in original["devices"]],
+            "links": [dict(link) for link in original["links"]],
+        }
+        self._run(original)
+        self.assertEqual(original, snapshot, "调用方传入的规格被就地修改了")
+
+    def test_未知型号回退为同类型默认型号并给出提示(self):
+        """请求的型号无模板、但该类型有默认模板时：**保留该设备**并提示已回退。
+
+        对抗式验证发现的缺陷：原实现把"请求型号"与"类型默认型号"合成一个 hint，
+        于是未知型号会连带跳过模板银行查找，直接掉到骨架回退并崩溃。
+        """
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+                {"name": "SRV1", "type": "server", "model": "NoSuchModel"},
+            ],
+            "links": [],
+        }
+        result, _ = self._run(spec)
+        self.assertEqual(result.missing_devices, [], "同类型有模板时不应跳过设备")
+        self.assertIn("SRV1", [d["name"] for d in result.spec["devices"]])
+        self.assertTrue(
+            any("NoSuchModel" in w and "回退" in w for w in result.warnings),
+            f"必须显式告知型号已回退，而不是静默换型号: {result.warnings}",
+        )
+        self.assertTrue(self.out.is_file())
+
+    def test_类型完全无模板时优雅降级跳过(self):
+        """该类型在任何来源都没有模板时，应跳过该设备并说明如何补齐，而不是崩溃。"""
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+                {"name": "X1", "type": "server", "model": "NoSuchModel"},
+            ],
+            "links": [],
+        }
+        # 清空模板银行：此时 server 在骨架里也没有，属"确实无模板"
+        with mock.patch("ai_network_suite.topology_builder._bank_templates", return_value={}):
+            result, _ = self._run(spec)
+        self.assertEqual(result.missing_devices, ["X1"])
+        self.assertNotIn("X1", [d["name"] for d in result.spec["devices"]])
+        self.assertTrue(any("缺少模板" in w for w in result.warnings))
+        self.assertTrue(any("缺少模板的设备" in line for line in result.summary_lines()))
+        # 其余设备仍应正常产出
+        self.assertIn("SW1", [d["name"] for d in result.spec["devices"]])
+
+    def test_layout_options_are_forwarded(self):
+        """布局参数应真的透传到 builder（用 grid 策略验证坐标回退）。"""
+        _result, _ = self._run(GOOD_SPEC, layout_options=layout.LayoutOptions(strategy="grid"))
+        import xml.etree.ElementTree as ET
+
+        from ai_network_suite import pkt_crypto
+
+        root = ET.fromstring(pkt_crypto.decrypt_pkt_bytes(self.out.read_bytes()))
+        coords = {}
+        for dev in root.findall(".//DEVICES/DEVICE"):
+            name = (dev.findtext("./ENGINE/NAME") or "").strip()
+            logical = dev.find("WORKSPACE/LOGICAL")
+            coords[name] = (float(logical.findtext("X")), float(logical.findtext("Y")))
+        # grid 策略的第 0 台设备固定在 (300, 200)
+        self.assertEqual(coords["ISP1"], (300.0, 200.0))
+        self.assertIn("ISP1", coords)
+
+    def test_layout_options_default_is_hierarchical(self):
+        self._run(GOOD_SPEC)
+        # 默认分层布局：ISP 应位于最上方（y 最小）
+        import xml.etree.ElementTree as ET
+
+        from ai_network_suite import pkt_crypto
+
+        root = ET.fromstring(pkt_crypto.decrypt_pkt_bytes(self.out.read_bytes()))
+        ys = {}
+        for dev in root.findall(".//DEVICES/DEVICE"):
+            name = (dev.findtext("./ENGINE/NAME") or "").strip()
+            ys[name] = float(dev.find("WORKSPACE/LOGICAL").findtext("Y"))
+        self.assertEqual(ys["ISP1"], min(ys.values()))
+
+    def test_quality_suggestions_are_reported(self):
+        """缺核心层的规格应产出质量建议（不阻断生成）。"""
+        spec = {
+            "devices": [
+                {"name": "R1", "type": "router"},
+                {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {
+                    "src": "R1",
+                    "src_port": "FastEthernet0/0",
+                    "dst": "SW1",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+            ],
+        }
+        result, _ = self._run(spec)
+        self.assertIsInstance(result.quality, list)
+        self.assertTrue(self.out.is_file(), "即使有质量建议也应正常产出文件")
+
+    def test_summary_lines_contains_path_and_json(self):
+        result, _ = self._run(GOOD_SPEC)
+        text = "\n".join(result.summary_lines())
+        self.assertIn("拓扑生成成功", text)
+        self.assertIn("拓扑规格 JSON", text)
+        self.assertIn("CoreSW", text)
+
+    def test_config_defaults_to_load_config(self):
+        with (
+            mock.patch("ai_network_suite.nlp_parser.load_config", return_value=CFG_WITH_KEY) as lc,
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_topology_spec", return_value=GOOD_SPEC
+            ),
+        ):
+            pipeline.generate_topology("需求", str(self.out))
+        lc.assert_called_once()
+
+
+class TestGenerateConfigs(unittest.TestCase):
+    SUMMARY = "设备: SW1(switch), PC1(pc)"
+
+    def _fake_reader(self):
+        data = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "configurable": True},
+                {"name": "PC1", "type": "pc", "configurable": True},
+            ]
+        }
+        return mock.patch(
+            "ai_network_suite.topology_reader.load_topology",
+            return_value=(data, self.SUMMARY),
+        )
+
+    def test_success(self):
+        llm_result = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "config": ["hostname SW1"]},
+                {"name": "PC1", "type": "pc", "config": []},
+            ],
+            "warnings": ["端口已修正"],
+        }
+        with (
+            self._fake_reader(),
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_configs_from_topology",
+                return_value=llm_result,
+            ) as gen,
+        ):
+            result = pipeline.generate_configs("topo.pkt", "生成配置", config=CFG_WITH_KEY)
+        self.assertEqual(result.summary, self.SUMMARY)
+        self.assertEqual(len(result.devices), 2)
+        self.assertEqual(result.warnings, ["端口已修正"])
+        # known_names 应只包含 configurable 的设备
+        self.assertEqual(gen.call_args.kwargs["known_names"], ["SW1", "PC1"])
+
+    def test_progress_callback_reports_phases(self):
+        seen: list[str] = []
+        with (
+            self._fake_reader(),
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_configs_from_topology",
+                return_value={"devices": [], "warnings": []},
+            ),
+        ):
+            pipeline.generate_configs("topo.pkt", "需求", config=CFG_WITH_KEY, progress=seen.append)
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertTrue(any("解析" in s for s in seen), seen)
+        self.assertTrue(any("配置" in s for s in seen), seen)
+
+    def test_non_configurable_devices_excluded_from_known_names(self):
+        data = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "configurable": True},
+                {"name": "PDU0", "type": "other", "configurable": False},
+            ]
+        }
+        with (
+            mock.patch("ai_network_suite.topology_reader.load_topology", return_value=(data, "s")),
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_configs_from_topology",
+                return_value={"devices": [], "warnings": []},
+            ) as gen,
+        ):
+            pipeline.generate_configs("topo.pkt", "需求", config=CFG_WITH_KEY)
+        self.assertEqual(gen.call_args.kwargs["known_names"], ["SW1"])
+
+    def test_defaults_to_load_config(self):
+        with (
+            self._fake_reader(),
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_configs_from_topology",
+                return_value={"devices": [], "warnings": []},
+            ),
+            mock.patch("ai_network_suite.nlp_parser.load_config", return_value=CFG_WITH_KEY) as lc,
+        ):
+            pipeline.generate_configs("topo.pkt", "需求")
+        lc.assert_called_once()
+
+    def test_progress_default_is_noop(self):
+        with (
+            self._fake_reader(),
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_configs_from_topology",
+                return_value={"devices": [], "warnings": []},
+            ),
+        ):
+            result = pipeline.generate_configs("topo.pkt", "需求", config=CFG_WITH_KEY)
+        self.assertEqual(result.devices, [])
+
+
+class TestResultDataclasses(unittest.TestCase):
+    def test_topology_result_summary_mentions_next_step(self):
+        r = pipeline.TopologyResult(out_path="x.pkt", spec={"devices": [], "links": []})
+        text = "\n".join(r.summary_lines())
+        self.assertIn("Packet Tracer", text)
+
+    def test_configs_result_defaults(self):
+        r = pipeline.ConfigsResult(data={}, summary="s", devices=[])
+        self.assertEqual(r.warnings, [])
+        self.assertEqual(r.devices, [])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

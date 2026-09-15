@@ -120,34 +120,81 @@ def _bank_templates() -> dict[str, ET.Element]:
     return bank
 
 
-def _find_template(root: ET.Element, device_type: str, model_hint: str | None = None) -> ET.Element:
-    """优先从模板银行取模板（按型号 hint，支持 spec 中每台设备的 model 字段），
-    否则回退骨架中同类型设备。"""
-    hint = model_hint or _TEMPLATE_HINT.get(device_type, "")
+def _resolve_template(
+    root: ET.Element, device_type: str, model_hint: str | None = None
+) -> tuple[ET.Element, str | None]:
+    """解析设备模板，返回 ``(模板元素, 回退提示或 None)``。
+
+    解析优先级：
+
+    1. **按 spec 中请求的型号**（`model` 字段）从模板银行取；
+    2. **按该类型的默认型号**（`_TEMPLATE_HINT`）从模板银行取；
+    3. **骨架中同类型设备**回退；
+    4. 都取不到 → 抛 :class:`ValueError`（调用方据此跳过该设备）。
+
+    修复的缺陷（对抗式验证发现）：原实现把 `model_hint or 类型默认型号` 合成**一个**
+    hint，于是"型号不在银行里"会**连带跳过第 2 步**，直接掉到骨架回退；
+    而骨架里没有 server 设备，导致 `type=server, model=未知` 直接崩溃——
+    本该走"优雅降级跳过该设备"。现在把"请求型号"与"类型默认型号"分开尝试。
+
+    返回第二个元素用于把"型号被替换"这件事**显式告知用户**（而不是静默换型号）。
+    """
     bank = _bank_templates()
-    if hint:
+    default_hint = _TEMPLATE_HINT.get(device_type, "")
+
+    # 1) 请求的型号
+    if model_hint:
         for key, el in bank.items():
-            if hint.lower() in key:
-                return copy.deepcopy(el)
-    # 骨架回退
-    candidates = []
+            if model_hint.lower() in key:
+                return copy.deepcopy(el), None
+
+    # 2) 该类型的默认型号（可能是对请求型号的回退，需要提示）
+    if default_hint:
+        for key, el in bank.items():
+            if default_hint.lower() in key:
+                note = None
+                if model_hint and model_hint.lower() not in key:
+                    note = (
+                        f"设备型号 {model_hint} 没有可用模板，已回退为该类型的默认型号 "
+                        f"（{key}）；如需精确型号，请用 collect_templates.py 导入其模板。"
+                    )
+                return copy.deepcopy(el), note
+
+    # 3) 骨架中同类型设备
+    candidates: list[tuple[str, ET.Element]] = []
     for dev in root.findall(".//DEVICES/DEVICE"):
-        t = dev.findtext("./ENGINE/TYPE")
-        model = dev.find("./ENGINE/TYPE")
-        model_name = model.get("model", "") if model is not None else ""
-        t = (t or "").strip().lower()
-        if t == device_type:
+        type_el = dev.find("./ENGINE/TYPE")
+        model_name = type_el.get("model", "") if type_el is not None else ""
+        dtype = (dev.findtext("./ENGINE/TYPE") or "").strip().lower()
+        if dtype == device_type:
             candidates.append((model_name, dev))
     if not candidates:
         raise ValueError(
             f"没有 {device_type} 类型设备的模板。可用 collect_templates.py 从真实 CPT 8.2 "
             f"文件导入该型号模板到 resources/templates/ 后再试"
         )
-    if hint:
+    for hint in (model_hint, default_hint):
+        if not hint:
+            continue
         for model_name, dev in candidates:
             if hint.lower() in model_name.lower():
-                return copy.deepcopy(dev)
-    return copy.deepcopy(candidates[0][1])
+                note = None
+                if model_hint and model_hint.lower() not in model_name.lower():
+                    note = (
+                        f"设备型号 {model_hint} 没有可用模板，已回退为骨架中的 "
+                        f"{model_name or device_type}。"
+                    )
+                return copy.deepcopy(dev), note
+    return copy.deepcopy(candidates[0][1]), None
+
+
+def _find_template(root: ET.Element, device_type: str, model_hint: str | None = None) -> ET.Element:
+    """取设备模板（优先模板银行按型号，其次类型默认型号，最后骨架同类型）。
+
+    需要知道"是否发生了型号回退"时请用 :func:`_resolve_template`。
+    """
+    element, _note = _resolve_template(root, device_type, model_hint)
+    return element
 
 
 def _set_logical_position(dev: ET.Element, x: float, y: float) -> None:
@@ -436,7 +483,10 @@ def build_topology_xml(
         ref_id = str(base_id + i * 65537)
         x, y = positions.get(name, (300.0 + (i % 3) * 280, 200.0 + (i // 3) * 220))
         slot = slot_of.get(name, i)
-        template = _find_template(skeleton_root, d["type"], d.get("model"))
+        template, model_note = _resolve_template(skeleton_root, d["type"], d.get("model"))
+        if model_note:
+            # 把"型号已被回退"显式告知用户，而不是静默换一个型号
+            spec.setdefault("warnings", []).append(model_note)
         clone = _clone_device(template, name, ref_id, x, y, d.get("config") or [])
         # 每台设备独立物理槽（唯一 UUID + PHYSICALWORKSPACE NODE），
         # 防止共享槽导致 CPT 保存时写出损坏的物理工作区数据
@@ -615,22 +665,37 @@ def verify_pkt(pkt_path: str) -> dict[str, Any]:
     return {"devices": devices, "links": links}
 
 
-def has_template(device_type: str, skeleton_path: str = _DEFAULT_SKELETON) -> bool:
-    """检查某设备类型是否已有可用模板（模板银行或骨架）。"""
-    hint = _TEMPLATE_HINT.get(device_type, "")
-    if hint and any(hint.lower() in k for k in _bank_templates()):
+def has_template(
+    device_type: str,
+    model: str | None = None,
+    skeleton_path: str = _DEFAULT_SKELETON,
+) -> bool:
+    """检查该 (类型, 型号) 组合是否有可用模板。
+
+    修复的缺陷：原实现**完全忽略** `model` 字段，只按类型判断，因此
+    `has_template("server")` 会返回 True（银行里有 Server-PT），
+    但当 spec 指定了银行里没有的 `model` 时，后续取模板会抛 ValueError，
+    使"缺模板就跳过该设备"的优雅降级失效、变成整体崩溃。
+
+    Args:
+        model: spec 中的 ``model`` 字段；为 None 表示按类型默认型号判断。
+    """
+    # 先做不需要解密的快速判断（模板银行命中）
+    bank = _bank_templates()
+    default_hint = _TEMPLATE_HINT.get(device_type, "")
+    if model and any(model.lower() in key for key in bank):
+        return True
+    if default_hint and any(default_hint.lower() in key for key in bank):
         return True
     try:
         with open(skeleton_path, "rb") as f:
-            xml_text = decrypt_pkt_bytes(f.read())
-        root = xml_safe.fromstring(xml_text)
+            root = xml_safe.fromstring(decrypt_pkt_bytes(f.read()))
     except Exception:
         return False
-    for dev in root.findall(".//DEVICES/DEVICE"):
-        t = (dev.findtext("./ENGINE/TYPE") or "").strip().lower()
-        if t == device_type:
-            return True
-    return False
+    return any(
+        (dev.findtext("./ENGINE/TYPE") or "").strip().lower() == device_type
+        for dev in root.findall(".//DEVICES/DEVICE")
+    )
 
 
 def drop_devices(spec: dict[str, Any], names: list[str]) -> dict[str, Any]:
