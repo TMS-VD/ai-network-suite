@@ -19,7 +19,9 @@ from __future__ import annotations
 import atexit
 import contextlib
 import tempfile
+import tkinter as tk
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -184,19 +186,20 @@ class TestGuiSafety(_AppTestCase):
         self.assertEqual(self.app._current_layout_options().strategy, "hierarchical")
 
     def test_configured_theme_really_exists(self):
-        """选用/兜底的主题名必须是当前 ttkbootstrap 真的提供的。
+        """实际应用的主题必须是 ttkbootstrap 真的提供的。
 
         对抗式复核 A-5：产品曾硬编码 ``darkly``——它在 2.x 只是"迁移别名"，
-        每次选用都会发 DeprecationWarning，并计划在 3.0 移除。这里把"主题名可用"
-        变成可验证断言，避免界面在某次依赖升级后直接起不来。
+        每次选用都会发 DeprecationWarning，并计划在 3.0 移除。
+        打包实测又暴露一层：**不能按 `ttkbootstrap.__version__` 判断**（frozen 下
+        该属性可能缺失，会错误地退回旧别名），因此改为在真实窗口上探测可用主题名。
         """
         names = set(self.root.style.theme_names())
-        self.assertIn(gui_app.THEME, names, f"主题 {gui_app.THEME} 不在可用主题列表里")
-        # 备用主题**不**要求出现在 theme_names() 里：ttkbootstrap 2.x 把 darkly 这类
-        # 1.x 名字保留为隐藏别名（theme_use 能用，但列举时不出现），
-        # 这正是它被判为"待移除"的原因，因此它只做兜底、不做首选。
-        self.assertTrue(gui_app.FALLBACK_THEME)
-        self.assertNotEqual(gui_app.FALLBACK_THEME, gui_app.THEME)
+        used = gui_app._resolve_theme(self.root)
+        self.assertEqual(used, self.root.style.theme.name, "解析结果应已实际应用")
+        self.assertIn(used, names, f"应用的主题 {used} 不在可用主题列表里")
+        if gui_app._MODERN_DARK_THEME in names:
+            self.assertEqual(used, gui_app._MODERN_DARK_THEME, "有正式暗色主题时不应使用旧别名")
+        self.assertNotEqual(gui_app._MODERN_DARK_THEME, gui_app._LEGACY_THEME)
 
     def test_main_action_buttons_do_not_overlap_other_widgets(self):
         """主操作按钮不得压住别的控件（Tk 的 grid 不会阻止跨格重叠）。
@@ -228,27 +231,49 @@ class TestGuiSafety(_AppTestCase):
         return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
 
 
-class TestThemeResolution(unittest.TestCase):
-    """主题名按 ttkbootstrap 主版本解析（不建窗口，纯函数）。"""
+class TestThemeResolution(_AppTestCase):
+    """主题解析必须在**真实窗口**上探测，而不是按 `__version__` 猜。
 
-    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
-    def test_major_version_selects_theme(self):
-        cases = {
-            "1.10.1": "darkly",
-            "2.0.0": "bootstrap-dark",
-            "2.2.2": "bootstrap-dark",
-            "3.0.0": "bootstrap-dark",
-            "": "darkly",
-            "not-a-version": "darkly",
-        }
-        for version, expected in cases.items():
-            with (
-                self.subTest(version=version),
-                mock.patch.object(tb, "__version__", version),
-            ):
-                self.assertEqual(gui_app._resolve_theme(), expected)
+    复用模块级共享根窗口（不新建 Tk 解释器，避免反复 init 造成的抖动），
+    每个用例结束把主题恢复原状，避免影响同模块其它用例。
+    """
 
-    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def _restore_theme(self, original: str) -> None:
+        with contextlib.suppress(tk.TclError):
+            self.root.style.theme_use(original)
+
+    def test_modern_theme_wins_even_after_legacy_alias_is_registered(self):
+        """候选顺序必须是"正式名优先"。
+
+        ttkbootstrap 对旧别名是**惰性注册**的：``theme_use("darkly")`` 之后它才会
+        出现在 ``theme_names()`` 里。因此本用例先把别名注册进注册表，再让
+        `_resolve_theme` 选一次——如果候选顺序写反了（旧的在前），这里就会选中旧别名。
+        """
+        original = self.root.style.theme.name
+        try:
+            with warnings.catch_warnings():
+                # 这里**故意**使用旧别名来复现惰性注册；上游的弃用警告在本用例中没有信息量
+                warnings.simplefilter("ignore", DeprecationWarning)
+                with contextlib.suppress(tk.TclError):
+                    self.root.style.theme_use(gui_app._LEGACY_THEME)
+            names = set(self.root.style.theme_names())
+            if gui_app._MODERN_DARK_THEME not in names:
+                self.skipTest(f"当前 ttkbootstrap 不提供 {gui_app._MODERN_DARK_THEME}")
+            used = gui_app._resolve_theme(self.root)
+            self.assertEqual(used, gui_app._MODERN_DARK_THEME, "有正式暗色主题时不应选旧别名")
+            self.assertEqual(self.root.style.theme.name, gui_app._MODERN_DARK_THEME)
+        finally:
+            self._restore_theme(original)
+
+    def test_resolve_theme_applies_what_it_returns(self):
+        original = self.root.style.theme.name
+        try:
+            used = gui_app._resolve_theme(self.root)
+            self.assertEqual(used, self.root.style.theme.name)
+            self.assertTrue(used)
+        finally:
+            self._restore_theme(original)
+
     def test_fallback_is_different_from_primary(self):
         self.assertNotEqual(gui_app.THEME, gui_app.FALLBACK_THEME)
 

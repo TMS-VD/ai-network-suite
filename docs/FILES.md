@@ -65,12 +65,13 @@
 | 路径 | 职责 | 说明 |
 | --- | --- | --- |
 | `gui_app.py` / `main.py`（仓库根） | **薄启动脚本** | 仅把 `src/` 加入导入路径后转发到包内实现，不含业务逻辑。存在的目的是让既有的 `python gui_app.py` 用法继续可用 |
-| `tests/` | 338 项单元测试 | 自包含、确定性、不写仓库目录 |
+| `tests/` | 339 项单元测试 | 自包含、确定性、不写仓库目录 |
 | `tests/test_layout.py` | 布局质量断言 + 3 个基准场景 | 断言的是**可量化指标**（交叉数/重叠/对齐/确定性），不是坐标字面量 |
 | `tests/test_security.py` | XML 实体膨胀/XXE 拒绝（`fromstring` 与**文件入口** `parse` 两条路）、密钥脱敏、中文角色识别 | — |
 | `tests/test_spec_contract.py` | 畸形规格 → 带定位信息的 `ValueError`；重复端口检测 | — |
 | `tests/test_repo_hygiene.py` | 仓库工程卫生：无 BOM/LF、覆盖率阈值真实存在、CI 命令与文档一致、打包脚本带超时 | — |
 | `scripts/screenshot_gui.py` | 生成 `docs/images/gui-main.png`（用产品入口建窗 + `PrintWindow` 抓本窗口，不抓桌面） | 依赖 dev 组的 Pillow；不进运行时依赖 |
+| `scripts/verify_readonly_exe.ps1` | 只读目录端到端验证：产物不得挂死、只读时 `--gui-smoke` 必须非零退出 | 仅用于发布前本地验证（需要改 ACL），不进 CI |
 | `tools/unpacket/` | vendored Unpacket（MIT，**未修改**） | 不要改其中的源码，以保持与上游字节一致 |
 | `docs/` | 详细文档 | 不参与 ruff 格式化（`extend-exclude`） |
 | `samples/` | 示例规格 JSON | — |

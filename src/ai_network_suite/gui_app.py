@@ -65,31 +65,20 @@ APP_TITLE = "AI 网络拓扑一体化工具"
 APP_SUBTITLE = "NetConfigSuite · ① 生成拓扑(.pkt)  ② 读取拓扑生成配置指令"
 
 
-def _resolve_theme() -> str:
-    """按已安装的 ttkbootstrap 主版本选择主题名。
-
-    上游 2.0 把主题重命名为 ``<名>-dark`` / ``<名>-light``：``darkly`` 仍作为
-    **迁移别名**保留，但每次选用都会发 ``DeprecationWarning``，并计划在 3.0 移除
-    （对抗式复核 A-5 就是这条警告）。这里按主版本取正式名字，1.x 与 2.x 均可用，
-    既不产生弃用警告，也不依赖随时可能消失的别名。
-    """
-    raw = str(getattr(tb, "__version__", "") or "").split(".")[0]
-    try:
-        major = int(raw)
-    except ValueError:
-        return _LEGACY_THEME
-    return _MODERN_DARK_THEME if major >= 2 else _LEGACY_THEME
-
-
-#: ttkbootstrap 2.0+ 的暗色主题名
-_MODERN_DARK_THEME = "bootstrap-dark"
-#: ttkbootstrap 1.x 的暗色主题名。
-#: 注意：2.x 仍把它保留为**隐藏别名**（`theme_use` 能用，但不出现在
-#: `theme_names()` 里）并计划在 3.0 删除，因此它只作为兜底，不作首选。
-_LEGACY_THEME = "darkly"
-THEME = _resolve_theme()
-#: 备用主题名：主主题名在将来被上游删除时仍能把界面开起来，而不是直接起不来
-FALLBACK_THEME = _LEGACY_THEME if THEME != _LEGACY_THEME else _MODERN_DARK_THEME
+#: 主题候选顺序：先 ttkbootstrap 2.0+ 的正式名，再 1.x 的旧名。
+#: **不按 `__version__` 猜**——打包（PyInstaller）后 ttkbootstrap 取不到发行版元数据，
+#: `__version__` 可能缺失，按版本猜会错误地退回待移除的旧别名。
+#: （实测：首次按版本判断时，frozen 的 `--gui-smoke` 报告里主题是 `darkly`。）
+_THEME_CANDIDATES: tuple[str, ...] = ("bootstrap-dark", "darkly")
+#: 首选主题名（2.0+ 的暗色主题）
+_MODERN_DARK_THEME = _THEME_CANDIDATES[0]
+#: 备用主题名：ttkbootstrap 1.x 的暗色主题。
+#: 注意：2.x 仍把它保留为**隐藏别名**（`theme_use` 能用，但不出现在 `theme_names()` 里）
+#: 并计划在 3.0 删除，因此它只作为兜底，不作首选。
+_LEGACY_THEME = _THEME_CANDIDATES[1]
+#: 兼容常量：文档/测试引用的"首选主题名"
+THEME = _MODERN_DARK_THEME
+FALLBACK_THEME = _LEGACY_THEME
 
 OUT_FONT = ("Consolas", 10)
 UI_FONT = "Microsoft YaHei UI"
@@ -993,17 +982,39 @@ def run_selftest() -> tuple[str, bool]:
     return rep.render(), rep.ok
 
 
-def _create_root() -> tb.Window:
-    """创建主窗口；主主题名不可用时退回备用主题。
+def _resolve_theme(root: tb.Window) -> str:
+    """在**真实窗口**上确定并应用暗色主题，返回最终使用的主题名。
 
-    ttkbootstrap 对未知主题名会抛 ``TclError``。宁可换一个暗色主题也要把界面
-    开起来，但必须留下日志——否则"界面风格悄悄变了却没人知道"。
+    顺序：先取 ``theme_names()`` 里正式列出的候选（2.x 为 ``bootstrap-dark``）；
+    若都不在列表里，再逐个 ``theme_use`` 试一次并吞掉 ``TclError``——
+    因为 2.x 把 ``darkly`` 这类旧名保留为**隐藏别名**（可 theme_use，但不列举）。
+    宁可退到旧别名也要把界面开起来，同时由调用方留下 warning。
     """
-    try:
-        return tb.Window(themename=THEME, title=APP_TITLE)
-    except tk.TclError:
-        _log.warning("主题 %s 不可用，已退回 %s", THEME, FALLBACK_THEME)
-        return tb.Window(themename=FALLBACK_THEME, title=APP_TITLE)
+    names = set(root.style.theme_names())
+    for candidate in _THEME_CANDIDATES:
+        if candidate in names:
+            root.style.theme_use(candidate)
+            return candidate
+    for candidate in _THEME_CANDIDATES:
+        try:
+            root.style.theme_use(candidate)
+            return candidate
+        except tk.TclError:
+            continue
+    return str(root.style.theme.name)
+
+
+def _create_root() -> tb.Window:
+    """创建主窗口并应用可用的暗色主题。
+
+    不依赖 ``ttkbootstrap.__version__``（打包后可能取不到），而是**在窗口上实测**
+    可用主题名；这样源码运行、打包运行、1.x 与 2.x 都走同一条判定路径。
+    """
+    root = tb.Window(title=APP_TITLE)
+    used = _resolve_theme(root)
+    if used != _THEME_CANDIDATES[0]:
+        _log.warning("首选主题 %s 不可用，已使用 %s", _THEME_CANDIDATES[0], used)
+    return root
 
 
 def _write_smoke_report(report: str) -> bool:

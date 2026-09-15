@@ -59,9 +59,12 @@
 
 ### Changed
 
-- **ttkbootstrap 主题名按依赖主版本自适应**：`darkly` 在 2.x 只是迁移别名，每次建窗
-  都会发 `DeprecationWarning` 并计划在 3.0 移除。现按主版本选择（1.x → `darkly`，
-  2.x+ → `bootstrap-dark`），并保留"备用主题兜底 + 告警"；依赖加上界 `,<3.0`。
+- **ttkbootstrap 主题名不再硬编码、也不按版本猜**：`darkly` 在 2.x 只是迁移别名，
+  每次建窗都会发 `DeprecationWarning` 并计划在 3.0 移除。现改为**在真实窗口上探测
+  可用主题名**（`bootstrap-dark` 优先、旧别名兜底并记 warning），依赖加上界 `,<3.0`。
+  首版按 `ttkbootstrap.__version__` 主版本判断，被打包实测证伪——frozen 产物里该属性
+  缺失，于是又退回旧别名（`--gui-smoke` 报告 `theme=darkly`）；改为运行时探测后，
+  源码与打包走同一条判定路径。
 - 界面截图改为**可复现生成**：新增 `scripts/screenshot_gui.py`（用产品入口建窗 +
   Win32 `PrintWindow` 只抓本窗口），`docs/images/gui-main.png` 随新主题重新生成。
 - dev 依赖新增 `pillow>=10`（仅截图脚本使用，不进运行时依赖）。
@@ -74,6 +77,9 @@
   变异测试暴露的"零防线"处（XML **文件入口** `xml_safe.parse` 的恶意文件用例、
   日志出口端到端脱敏、扫掠阶段的鉴别性断言）、端口耗尽/端口去重/入参不被修改/
   畸形规格/主题解析/无界面子模式退出码等回归用例。
+- **`scripts/verify_readonly_exe.ps1`**：只读目录端到端验证脚本（用真实 ACL 复现
+  "exe 所在目录不可写"），实测 `--gui-smoke` 3.9s 内非零退出、`--selftest` 不产报告。
+  使"产物不会挂死"这条结论可被他人复核，而不是只凭一次实测的口头结论。
 
 ### Fixed（交付前第一轮对抗式复核发现的缺陷）
 
@@ -170,7 +176,7 @@
   `SECURITY.md`、`CODE_OF_CONDUCT.md`、`.github/` 模板。
 - **文档**：`docs/01-完成度评估报告.md`、`docs/02-企业级升级需求分析.md`、
   `docs/ARCHITECTURE.md`、`docs/FILES.md`。
-- **测试**：89 → **338** 项，新增布局引擎（含 3 个基准场景与边界场景）、
+- **测试**：89 → **339** 项，新增布局引擎（含 3 个基准场景与边界场景）、
   XML 加固与密钥脱敏、HTTP 重试与截断检测、GUI 安全与布局选择等。
 
 ### Changed
