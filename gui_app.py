@@ -18,7 +18,9 @@ from __future__ import annotations
 import json
 import os
 import queue
+import shutil
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -575,48 +577,109 @@ class NetConfigGenApp:
 
 
 # ---------- 自检模式（验证打包产物 / 无界面回归） ----------
+class SelfTestReport:
+    """自检结果收集器：每项检查记录**真实布尔值**，任一失败即整体失败。
+
+    设计要点（对应评估缺陷 F-01/F-02）：
+
+    - 检查结果是 ``bool``，而不是被格式化进字符串、永远为真的字面量；
+    - ``SKIP`` 只在"源码运行"时被容忍（夹具不在 bundle 目录）；
+      **打包产物（frozen）缺少必需资源一律计为 FAIL**，因为 `--add-data` 必须打入；
+    - 失败项汇总后由 ``main()`` 转为非零退出码，构建脚本才能真正拦截坏包。
+    """
+
+    def __init__(self) -> None:
+        self._lines: list[str] = []
+        self.failures: list[str] = []
+
+    def info(self, text: str) -> None:
+        """记录一条不计入成败的观察值。"""
+        self._lines.append(text)
+
+    def check(self, name: str, ok: bool, detail: str = "") -> bool:
+        """记录一项检查；``ok`` 为 False 时计入失败列表。"""
+        suffix = f"  {detail}" if detail else ""
+        self._lines.append(f"{name}={'PASS' if ok else 'FAIL'}{suffix}")
+        if not ok:
+            self.failures.append(name)
+        return ok
+
+    def skip(self, name: str, reason: str) -> None:
+        """记录一项被跳过的检查（不计入失败）。"""
+        self._lines.append(f"{name}=SKIP  {reason}")
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+    def render(self) -> str:
+        tail = (
+            "RESULT=PASS (全部检查通过)"
+            if self.ok
+            else f"RESULT=FAIL ({len(self.failures)} 项失败: {', '.join(self.failures)})"
+        )
+        head = [f"selftest_frozen={bool(getattr(sys, 'frozen', False))}", ""]
+        return "\n".join(head + self._lines + ["", tail])
+
+
 def _bundle_dir() -> str:
     if getattr(sys, "frozen", False):
         return getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable)))
     return os.path.dirname(os.path.abspath(__file__))
 
 
-def run_selftest() -> str:
-    """无界面跑核心链路，返回报告文本。"""
-    lines: list[str] = []
+def run_selftest() -> tuple[str, bool]:
+    """无界面跑核心链路。
+
+    Returns:
+        ``(report_text, ok)``。``ok`` 为 False 时调用方**必须**以非零退出码结束，
+        否则构建脚本无法拦截坏包（这正是评估缺陷 F-01 的根因）。
+    """
+    rep = SelfTestReport()
+    frozen = bool(getattr(sys, "frozen", False))
+
+    # --- 配置层 ---
     cfg_path = app_config.config_path()
     cfg = app_config.load_app_config(cfg_path)
-    lines.append(f"config_path={cfg_path}")
-    lines.append(f"api_key_configured={bool(cfg.get('api_key'))}")
-    lines.append(f"api_base={cfg.get('api_base')}")
-    lines.append(f"provider={cfg.get('provider')}")
+    rep.info(f"config_path={cfg_path}")
+    rep.info(f"api_key_configured={bool(cfg.get('api_key'))}")
+    rep.info(f"api_base={cfg.get('api_base')}")
+    rep.info(f"provider={cfg.get('provider')}")
 
-    lines.append(f"providers={len(api_providers.provider_ids())}")
-    lines.append(f"deepseek_models={api_providers.models_for('deepseek')}")
+    # --- API 提供商注册表 ---
+    providers = api_providers.provider_ids()
+    rep.check("providers_ok", len(providers) > 0, f"count={len(providers)}")
+    models = api_providers.models_for("deepseek")
+    rep.check("deepseek_models_ok", bool(models), f"models={models}")
 
-    # 能力2：离线生成拓扑（不依赖 LLM）
-    spec = {
-        "devices": [
-            {"name": "SW1", "type": "switch", "config": ["hostname SW1", "vlan 10", "exit"]},
-            {"name": "PC1", "type": "pc"},
-        ],
-        "links": [{"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"}],
-    }
-    tmp_pkt = os.path.join(app_config.get_app_dir(), "_selftest_topo.pkt")
-    topology_builder.build_pkt(spec, out_path=tmp_pkt)
-    check = topology_builder.verify_pkt(tmp_pkt)
-    os.remove(tmp_pkt)
-    lines.append(f"topo_gen_devices={[d['name'] for d in check['devices']]}")
-    lines.append(f"topo_gen_links={len(check['links'])}")
-    lines.append(f"topo_gen_ok={[d['name'] for d in check['devices']] == ['SW1', 'PC1'] and len(check['links']) == 1}")
+    # 临时目录：不再把自检产物写进 exe/项目目录（原实现会污染发布目录）
+    scratch = tempfile.mkdtemp(prefix="ans_selftest_")
+    try:
+        # --- 能力2：离线生成拓扑（不依赖 LLM）---
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "config": ["hostname SW1", "vlan 10", "exit"]},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"}
+            ],
+        }
+        tmp_pkt = os.path.join(scratch, "topo.pkt")
+        topology_builder.build_pkt(spec, out_path=tmp_pkt)
+        check = topology_builder.verify_pkt(tmp_pkt)
+        gen_names = [d["name"] for d in check["devices"]]
+        rep.check(
+            "topo_gen_ok",
+            gen_names == ["SW1", "PC1"] and len(check["links"]) == 1,
+            f"devices={gen_names} links={len(check['links'])}",
+        )
 
-    # 模板银行校验（打包回归防护：Server/3560 模板必须随 exe 打入）
-    bank = topology_builder._bank_templates()
-    lines.append(f"templates={sorted(bank.keys())}")
-    bank_ok = "server-pt" in bank and "3560-24ps" in bank
-    lines.append(f"templates_ok={bank_ok}")
-    if bank_ok:
-        try:
+        # --- 模板银行校验（打包回归防护：Server/3560 模板必须随 exe 打入）---
+        bank = topology_builder._bank_templates()
+        bank_ok = "server-pt" in bank and "3560-24ps" in bank
+        rep.check("templates_ok", bank_ok, f"templates={sorted(bank.keys())}")
+        if bank_ok:
             srv_spec = {
                 "devices": [
                     {"name": "SRV1", "type": "server"},
@@ -624,36 +687,45 @@ def run_selftest() -> str:
                 ],
                 "links": [],
             }
-            srv_pkt = os.path.join(app_config.get_app_dir(), "_selftest_srv.pkt")
+            srv_pkt = os.path.join(scratch, "srv.pkt")
             topology_builder.build_pkt(srv_spec, out_path=srv_pkt)
             srv_check = topology_builder.verify_pkt(srv_pkt)
-            os.remove(srv_pkt)
             types = {d["type"] for d in srv_check["devices"]}
-            lines.append(f"server_3560_ok={'Server' in types and 'MultiLayerSwitch' in types}")
-        except Exception as exc:  # noqa: BLE001
-            lines.append(f"server_3560_ok=False ({exc})")
+            rep.check(
+                "server_3560_ok",
+                "Server" in types and "MultiLayerSwitch" in types,
+                f"types={sorted(types)}",
+            )
 
-    # 能力1：离线快速模式（不依赖 API）
-    data = nlp_parser.parse("两台PC连到交换机，划分VLAN 10", offline=True)
-    cli = cli_generator.generate_cli(data)
-    lines.append(f"offline_cli_ok={'end' in cli and 'exit' in cli}")
+        # --- 能力1：离线快速模式（不依赖 API）---
+        data = nlp_parser.parse("两台PC连到交换机，划分VLAN 10", offline=True)
+        cli = cli_generator.generate_cli(data)
+        rep.check("offline_cli_ok", "end" in cli and "exit" in cli)
 
-    # 能力1：拓扑解密（内置夹具）
-    fx = os.path.join(_bundle_dir(), "fixtures", "sample_topology.pkt")
-    if os.path.isfile(fx):
-        tdata, summary = topology_reader.load_topology(fx)
-        lines.append(f"topo_read_devices={[d['name'] for d in tdata['devices']]}")
-        lines.append(f"topo_read_ok=len({len(tdata['devices'])}) == 4")
-    else:
-        lines.append("topo_read_ok=SKIP(fixture 未打包)")
+        # --- 能力1：拓扑解密（内置夹具）---
+        fx = os.path.join(_bundle_dir(), "fixtures", "sample_topology.pkt")
+        if os.path.isfile(fx):
+            tdata, _summary = topology_reader.load_topology(fx)
+            read_names = [d["name"] for d in tdata["devices"]]
+            rep.check("topo_read_ok", len(read_names) == 4, f"devices={read_names}")
+        elif frozen:
+            rep.check(
+                "topo_read_ok",
+                False,
+                "打包产物缺少 fixtures/sample_topology.pkt —— 检查 PyInstaller --add-data",
+            )
+        else:
+            rep.skip("topo_read_ok", "源码运行，夹具不在 bundle 目录（打包后必检）")
 
-    # 配置读写往返
-    tmp = os.path.join(app_config.get_app_dir(), "_selftest_config.json")
-    app_config.save_app_config({"api_key": "sk-test", "provider": "deepseek"}, tmp)
-    loaded = app_config.load_app_config(tmp)
-    os.remove(tmp)
-    lines.append(f"config_roundtrip={loaded.get('api_key') == 'sk-test'}")
-    return "\n".join(lines)
+        # --- 配置读写往返 ---
+        tmp_cfg = os.path.join(scratch, "_selftest_config.json")
+        app_config.save_app_config({"api_key": "sk-test", "provider": "deepseek"}, tmp_cfg)
+        loaded = app_config.load_app_config(tmp_cfg)
+        rep.check("config_roundtrip", loaded.get("api_key") == "sk-test")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+    return rep.render(), rep.ok
 
 
 def gui_smoke() -> int:
@@ -688,11 +760,17 @@ def _enable_dpi_awareness() -> None:
 def main() -> None:
     _enable_dpi_awareness()
     if "--selftest" in sys.argv:
-        report = run_selftest()
+        report, ok = run_selftest()
         out = os.path.join(app_config.get_app_dir(), "selftest.txt")
-        with open(out, "w", encoding="utf-8") as f:
-            f.write(report + "\n")
-        sys.exit(0)
+        try:
+            with open(out, "w", encoding="utf-8") as f:
+                f.write(report + "\n")
+        except OSError as exc:
+            # 报告写不出去不应掩盖真实结论：退出码仍以 ok 为准
+            print(f"[警告] 无法写入自检报告 {out}: {exc}", file=sys.stderr)
+        print(report)
+        # 关键：失败必须以非零退出码结束，否则 build_exe.ps1 无法拦截坏包。
+        sys.exit(0 if ok else 1)
     if "--gui-smoke" in sys.argv:
         sys.exit(gui_smoke())
     root = tb.Window(themename=THEME, title=APP_TITLE)

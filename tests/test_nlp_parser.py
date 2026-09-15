@@ -9,6 +9,7 @@
 
 import json
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -58,19 +59,17 @@ class TestLoadConfig(unittest.TestCase):
         self.assertEqual(cfg["api_base"], "http://127.0.0.1:9999/v1")
         self.assertEqual(cfg["api_key"], "sk-test")
 
-    def test_config_file_highest_priority(self, tmp_path=None):
+    def test_config_file_highest_priority(self):
         env = {"DEEPSEEK_API_BASE": "http://env/v1", "DEEPSEEK_API_KEY": "sk-env"}
-        cfg_file = os.path.join(os.path.dirname(__file__), "..", "tests", "_tmp_config.json")
-        with open(cfg_file, "w", encoding="utf-8") as f:
-            json.dump({"api_base": "http://file/v1", "api_key": "sk-file", "model": "m2"}, f)
-        try:
+        with tempfile.TemporaryDirectory(prefix="ans_test_cfg_") as d:
+            cfg_file = os.path.join(d, "cfg.json")
+            with open(cfg_file, "w", encoding="utf-8") as f:
+                json.dump({"api_base": "http://file/v1", "api_key": "sk-file", "model": "m2"}, f)
             with mock.patch.dict(os.environ, env, clear=True), mock.patch("nlp_parser.load_dotenv"):
                 cfg = load_config(cfg_file)
             self.assertEqual(cfg["api_base"], "http://file/v1")
             self.assertEqual(cfg["api_key"], "sk-file")
             self.assertEqual(cfg["model"], "m2")
-        finally:
-            os.remove(cfg_file)
 
 
 class TestExtractJsonText(unittest.TestCase):

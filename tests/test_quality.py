@@ -1,6 +1,9 @@
-"""质量提升机制测试：场景模板、防呆检查、ISP 默认路由注入、模板银行。"""
+"""质量提升机制测试：场景模板、防呆检查、ISP 默认路由注入、模板银行。
 
-import os
+测试隔离：所有中间产物写入临时目录，不再污染仓库 `out/`（REQ-D-12）。
+"""
+
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,7 +13,6 @@ import topology_scenarios as ts
 
 PROJECT = Path(__file__).resolve().parent.parent
 SKELETON = PROJECT / "data" / "skeleton_82.pkt"
-OUT = PROJECT / "out"
 
 
 class TestScenarios(unittest.TestCase):
@@ -220,14 +222,10 @@ class TestIspDefaultRoute(unittest.TestCase):
                 {"src": "FW1", "src_port": "FastEthernet0/1", "dst": "ISP1", "dst_port": "FastEthernet0/0"},
             ],
         }
-        OUT.mkdir(exist_ok=True)
-        cls.pkt = OUT / "_isp_test.pkt"
+        cls._tmp = tempfile.TemporaryDirectory(prefix="ans_test_quality_")
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.pkt = Path(cls._tmp.name) / "isp.pkt"
         tb.build_pkt(cls.spec, skeleton_path=str(SKELETON), out_path=str(cls.pkt))
-
-    @classmethod
-    def tearDownClass(cls):
-        if cls.pkt.exists():
-            cls.pkt.unlink()
 
     def test_isp_gets_default_route(self):
         result = tb.verify_pkt(str(self.pkt))
@@ -261,11 +259,11 @@ class TestTemplateBank(unittest.TestCase):
         spec = {"devices": [{"name": "SRV1", "type": "server"}], "links": []}
         bank = tb._bank_templates()
         if any("server-pt" in k for k in bank):
-            out = OUT / "_srv_test.pkt"
-            tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))
-            r = tb.verify_pkt(str(out))
-            self.assertEqual(next(d for d in r["devices"])["type"], "Server")
-            out.unlink()
+            with tempfile.TemporaryDirectory(prefix="ans_test_srv_") as d:
+                out = Path(d) / "srv.pkt"
+                tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))
+                r = tb.verify_pkt(str(out))
+                self.assertEqual(next(d for d in r["devices"])["type"], "Server")
         else:
             with self.assertRaises(ValueError) as ctx:
                 tb.build_pkt(spec, skeleton_path=str(SKELETON))
@@ -274,12 +272,12 @@ class TestTemplateBank(unittest.TestCase):
     def test_model_hint_picks_3560_or_falls_back(self):
         """3560-24PS 模板已导入时生成三层交换机；未导入时回退 2960 不报错。"""
         spec = {"devices": [{"name": "CoreSW", "type": "switch", "model": "3560-24PS"}], "links": []}
-        out = OUT / "_core_test.pkt"
-        tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))
-        r = tb.verify_pkt(str(out))
-        t = next(d for d in r["devices"])["type"]
-        self.assertIn(t, ("MultiLayerSwitch", "Switch"))
-        out.unlink()
+        with tempfile.TemporaryDirectory(prefix="ans_test_core_") as d:
+            out = Path(d) / "core.pkt"
+            tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))
+            r = tb.verify_pkt(str(out))
+            t = next(d for d in r["devices"])["type"]
+            self.assertIn(t, ("MultiLayerSwitch", "Switch"))
 
 
 if __name__ == "__main__":

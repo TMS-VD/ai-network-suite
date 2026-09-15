@@ -12,7 +12,12 @@ THEME = "darkly"
 
 class _AppTestCase(unittest.TestCase):
     def setUp(self):
-        self.root = tb.Window(themename=THEME)
+        # 无图形显示环境（headless CI / 无 X 的 Linux）下跳过，而不是让整个测试套件报错。
+        # 对应 REQ-D-12：GUI 测试必须可在 CI 上以 skip 形式通过。
+        try:
+            self.root = tb.Window(themename=THEME)
+        except Exception as exc:  # noqa: BLE001 - tkinter 在无显示环境抛 TclError
+            self.skipTest(f"无图形显示环境，跳过 GUI 测试: {exc}")
         self.app = gui_app.NetConfigGenApp(self.root)
         self.root.update_idletasks()
         self.root.update()
@@ -24,6 +29,15 @@ class _AppTestCase(unittest.TestCase):
                 self.root.after_cancel(poll_after)
             except Exception:
                 pass
+        # 停掉进度条的 after 循环，否则窗口销毁后 Tk 仍会触发
+        # "ttk::progressbar::Autoincrement" 报错污染 stderr（在 CI 中会被误读为失败）。
+        for name in ("topo_progress", "cfg_progress"):
+            bar = getattr(self.app, name, None)
+            if bar is not None:
+                try:
+                    bar.stop()
+                except Exception:
+                    pass
         self.root.destroy()
 
     def _fill_reqs(self):

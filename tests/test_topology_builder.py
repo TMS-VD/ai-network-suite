@@ -1,7 +1,11 @@
-"""topology_builder 的单元测试：spec -> .pkt 构建 + 解密往返校验。"""
+"""topology_builder 的单元测试：spec -> .pkt 构建 + 解密往返校验。
+
+测试隔离：所有中间产物写入 `tempfile.TemporaryDirectory()`，不再污染仓库 `out/`，
+以便在 CI 与并行运行下安全执行（REQ-D-12）。
+"""
 
 import json
-import os
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -9,7 +13,6 @@ import topology_builder as tb
 
 PROJECT = Path(__file__).resolve().parent.parent
 SAMPLE = PROJECT / "samples" / "example_spec.json"
-OUT = PROJECT / "out"
 SKELETON = PROJECT / "data" / "skeleton_82.pkt"
 
 
@@ -32,14 +35,11 @@ class TestBuildRoundtrip(unittest.TestCase):
     def setUpClass(cls):
         with open(SAMPLE, "r", encoding="utf-8") as f:
             cls.spec = json.load(f)
-        OUT.mkdir(exist_ok=True)
-        cls.pkt_path = OUT / "_test_demo.pkt"
+        # 隔离：临时目录，测试结束自动清理（不再写仓库 out/）
+        cls._tmp = tempfile.TemporaryDirectory(prefix="ans_test_builder_")
+        cls.addClassCleanup(cls._tmp.cleanup)
+        cls.pkt_path = Path(cls._tmp.name) / "demo.pkt"
         tb.build_pkt(cls.spec, skeleton_path=str(SKELETON), out_path=str(cls.pkt_path))
-
-    @classmethod
-    def tearDownClass(cls):
-        if cls.pkt_path.exists():
-            cls.pkt_path.unlink()
 
     def test_roundtrip_devices(self):
         result = tb.verify_pkt(str(self.pkt_path))

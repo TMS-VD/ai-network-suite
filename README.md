@@ -37,7 +37,7 @@ ai-network-suite/
 │   ├── skeleton_82.pkt   # 骨架（真实 CPT 8.2 文件，容器模板）
 │   └── templates/        # 设备模板银行（2960/3560/2811/PC/Server）
 ├── tools/unpacket/       # vendored Unpacket（.pkt 逆向解密/加密，MIT）
-├── tests/                # unittest（90+ 用例）
+├── tests/                # unittest（89 项用例）
 ├── samples/              # 示例规格
 └── legacy/               # 历史版本（01/02，仅本地参考，不入库）
 ```
@@ -82,18 +82,30 @@ cd ai-network-suite
 dist\NetConfigSuite.exe    ← 单文件，目标机无需安装 Python，双击即用
 ```
 
-**脚本自动做了三件事**（不用手动操作）：
-1. `pip install -r requirements.txt pyinstaller` —— 安装依赖
-2. PyInstaller 单文件打包（内置设备模板银行与 .pkt 加解密库）
-3. **两级自检**：`--selftest` 无界面验证核心链路（模板完整性/拓扑生成/配置往返），`--gui-smoke` 验证界面资源——任一失败会红字报错并中止，防止"打出来的包是坏的"
+**脚本自动做了四件事**（不用手动操作）：
+1. 缺少 `.venv` 时自动执行 `python -m venv .venv` 创建虚拟环境（需系统已装 Python 并在 PATH 中）
+2. `pip install -r requirements.txt pyinstaller` —— 安装依赖
+3. PyInstaller 单文件打包（内置设备模板银行与 .pkt 加解密库）
+4. **两级自检**：`--selftest` 无界面验证核心链路（模板完整性 / 拓扑生成 / 配置往返），`--gui-smoke` 验证界面资源。
+   自检报告中出现任一 `FAIL`，或报告未能生成，exe 都会以**非零退出码**结束，脚本随即红字报错并中止——防止"打出来的包是坏的"
 
-**等价手动命令**（想自己定制参数时用）：
+**等价手动命令**（`build_exe.ps1` 是这些参数的单一来源，改这里请同步改脚本；下列命令**不包含**上述两级自检）：
 
 ```powershell
 .\.venv\Scripts\pyinstaller --noconfirm --onefile --windowed --name NetConfigSuite `
-  --paths tools/unpacket --hidden-import Decipher.pt_crypto --collect-data ttkbootstrap `
-  --add-data "data/skeleton_82.pkt;data" --add-data "data/templates;data/templates" `
+  --paths tools/unpacket `
+  --hidden-import Decipher.pt_crypto --hidden-import Decipher.eax `
+  --hidden-import Decipher.twofish --hidden-import Decipher.cmac `
+  --hidden-import Decipher.ctr `
+  --collect-data ttkbootstrap `
+  --add-data "tests/fixtures/sample_topology.pkt;fixtures" `
+  --add-data "data/skeleton_82.pkt;data" `
+  --add-data "data/templates;data/templates" `
   gui_app.py
+
+# 打完包务必手动跑一次自检（脚本里是自动的）：
+.\dist\NetConfigSuite.exe --selftest    # 退出码 0 才算通过
+.\dist\NetConfigSuite.exe --gui-smoke   # 退出码 0 才算通过
 ```
 
 > 说明：`--windowed` 表示无控制台窗口的图形程序；`--onefile` 产出单文件。
