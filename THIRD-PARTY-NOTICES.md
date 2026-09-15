@@ -1,0 +1,163 @@
+# 第三方组件与许可声明（THIRD-PARTY NOTICES）
+
+> **用途**：本项目再分发若干第三方源码与派生资源。本文档按 Apache License 2.0 §4(b)/§4(c)/§4(d) 与 MIT 许可的署名要求，集中声明所有第三方组件的来源、版本、许可与版权人。
+>
+> **维护要求**：新增或升级任何第三方组件（vendored 源码、随产物分发的依赖、派生素材）时，必须同步更新本文档。
+
+---
+
+## 0. 本项目自身许可
+
+| 项 | 内容 |
+| --- | --- |
+| 项目许可 | **Apache License 2.0**（见根目录 `LICENSE`） |
+| 版权 | Copyright 2026 **TMS-VD** |
+| NOTICE | 见根目录 `NOTICE`（依 Apache-2.0 §4(d) 提供） |
+| 修改声明 | 依 Apache-2.0 §4(b)，对第三方源码的所有修改均在本文档 §1 中逐项列明 |
+
+---
+
+## 1. Vendored 第三方源码（源码副本随仓库分发）
+
+### 1.1 Unpacket — Cisco Packet Tracer `.pkt` 解密/重打包工具
+
+| 项 | 内容 |
+| --- | --- |
+| 组件 | Unpacket |
+| 位置 | `tools/unpacket/`（`unpacket.py`、`repacket.py`、`Decipher/{pt_crypto,eax,cmac,ctr,twofish}.py`） |
+| 上游 | https://github.com/Punkcake21/Unpacket |
+| 版权人 | Copyright (c) 2026 Punkcake21 |
+| 许可 | **MIT License** |
+| 许可全文 | `tools/unpacket/LICENSE`（**必须随分发保留**） |
+| 组件说明 | `tools/unpacket/README.md` |
+| 本项目修改 | **无**——vendored 源码按上游原样保留，未作任何修改（故不触发 Apache-2.0 §4(b) 的"修改文件名"义务） |
+| 引入提交 | `acdddaf` |
+
+**MIT 许可要求的署名声明**：
+
+```
+MIT License
+
+Copyright (c) 2026 Punkcake21
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### 1.2 Twofish（纯 Python 实现）— **二级 vendoring，需特别注意**
+
+Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendoring**。该文件的版权声明**明确要求不得移除**：
+
+| 项 | 内容 |
+| --- | --- |
+| 文件 | `tools/unpacket/Decipher/twofish.py` |
+| 作者 | Bjorn Edstrom `<be@bjrn.se>`，2007-12-13 |
+| 来源 | 派生自 Dr Brian Gladman 的 C 实现（1999-01-14） |
+| 版权归属 | **Copyright in this implementation is held by Dr B R Gladman** |
+| 授权方式 | "hereby give permission for its free direct or derivative use subject to acknowledgment of its origin and compliance with any conditions that the originators of the algorithm place on its exploitation." |
+| 强制要求 | 源文件头部第 28 行明示：**"The above copyright notice must not be removed."** |
+| 本项目修改 | **无**——原始版权声明完整保留于文件头部 `twofish.py:1-28` |
+
+**已满足的合规动作**：① 原版权声明完整保留在源文件中；② 在本文件中显式列出并致谢其来源（履行 "acknowledgment of its origin" 义务）。
+
+**算法出处**：Twofish 由 Bruce Schneier 及其同事设计，曾为美国 NIST 高级加密标准（AES）计划候选算法。
+
+---
+
+## 2. 从 Cisco Packet Tracer 派生的资源
+
+| 项 | 位置 | 说明 |
+| --- | --- | --- |
+| 拓扑骨架 | `data/skeleton_82.pkt` | 由 Cisco Packet Tracer 8.2.0.0162 保存的真实 `.pkt` 文件，作为生成骨架与容器模板 |
+| 设备模板银行 | `data/templates/*.xml`（2811 / 2960-24TT / 3560-24PS / PC-PT / Server-PT / Power_Distribution_Device） | 由真实 CPT 8.2 文件提取的设备元素（见 `collect_templates.py`），用于克隆生成同代设备 |
+| 测试夹具 | `tests/fixtures/sample_topology*.{pkt,xml}` | 用于解析与往返测试的拓扑样例 |
+
+**商标与关联声明**：
+
+> Cisco Packet Tracer and all related trademarks are the property of Cisco Systems, Inc.
+> This project is not affiliated with, authorized, sponsored, or endorsed by Cisco Systems, Inc.
+>
+> 本项目为独立开发的辅助工具，与 Cisco Systems, Inc. 无任何隶属、授权、赞助或背书关系。相关资源仅用于**教育、研究与互操作性**目的。
+
+---
+
+## 3. 随发布产物（单文件 exe）分发的第三方运行时依赖
+
+以下依赖会被 PyInstaller 打入 `NetConfigSuite.exe`，属于**二进制再分发**，其许可与署名要求同样适用。
+版本取自项目 `.venv` 实测（Python 3.10.6），许可字段取自各包**自身元数据**：
+
+| 包 | 版本 | 许可（依包元数据） | 上游 |
+| --- | --- | --- | --- |
+| `requests` | 2.34.2 | Apache-2.0 | https://github.com/psf/requests |
+| `urllib3` | 2.7.0 | 未在元数据声明（MIT） | https://github.com/urllib3/urllib3 |
+| `certifi` | 2026.7.22 | MPL-2.0 | https://github.com/certifi/python-certifi |
+| `charset-normalizer` | 3.5.1 | MIT | https://github.com/Ousret/charset_normalizer |
+| `idna` | 3.19 | 未在元数据声明（BSD-3-Clause） | https://github.com/kjd/idna |
+| `pydantic` | 2.13.4 | 未在元数据声明（MIT） | https://github.com/pydantic/pydantic |
+| `pydantic_core` | 2.46.4 | 未在元数据声明（MIT） | https://github.com/pydantic/pydantic |
+| `annotated-types` | 0.8.0 | MIT | https://github.com/annotated-types/annotated-types |
+| `typing_extensions` | 4.16.0 | 未在元数据声明（PSF-2.0） | https://github.com/python/typing_extensions |
+| `typing-inspection` | 0.4.4 | 未在元数据声明（MIT） | https://github.com/pydantic/typing-inspection |
+| `python-dotenv` | 1.2.3 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
+| `ttkbootstrap` | 2.2.2 | 未在元数据声明（MIT） | https://github.com/israel-dryer/ttkbootstrap |
+| `pillow` | 12.3.0 | 未在元数据声明（MIT-CMU / HPND） | https://github.com/python-pillow/Pillow |
+| `PyInstaller`（bootloader） | 6.22.2 | **GPL-2.0-or-later，附特别例外** | https://pyinstaller.org |
+
+> **关于 PyInstaller 的 GPL 例外**：其元数据原文为 *"GPLv2-or-later with a special exception which allows to use PyInstaller to build and distribute non-free programs (including commercial ones)"*。该例外允许本项目（Apache-2.0）使用 PyInstaller 打包并分发产物，**不要求**本项目转为 GPL。仅 bootloader 二进制随产物分发。
+>
+> **待核实项**：上表中标注"未在元数据声明"的条目，其许可系依各项目官方仓库声明填写，**尚未由机器校验**。落地 NFR-03 的 CI 时，应引入自动化许可扫描（如 `pip-licenses`）将其变为可验证数据。
+
+---
+
+## 4. 仅开发期使用（不随发布产物分发）
+
+以下组件仅用于构建、测试、静态检查，**不进入** `NetConfigSuite.exe`：
+
+| 包 | 版本 | 许可 | 用途 |
+| --- | --- | --- | --- |
+| `PyInstaller` | 6.22.2 | GPL-2.0-or-later（含例外） | 打包 |
+| `pyinstaller-hooks-contrib` | 2026.6 | Apache-2.0 / GPLv2（元数据双列） | 打包钩子 |
+| `altgraph` | 0.17.5 | MIT | 打包（依赖图） |
+| `pefile` | 2024.8.26 | MIT | 打包（PE 处理） |
+| `pywin32-ctypes` | 0.2.3 | BSD-3-Clause | 打包（Windows） |
+| `packaging` | 26.3 | 未在元数据声明（Apache-2.0 或 BSD-2-Clause 双许可） | 打包依赖 |
+| `setuptools` / `pip` | 63.2.0 / 22.2.1 | MIT | 环境与安装 |
+
+---
+
+## 5. 复核方法
+
+上述依赖版本与声明可按下述命令复核（工作目录 = 仓库根）：
+
+```powershell
+# 一览当前环境全部包的版本与声明许可
+.\.venv\Scripts\python.exe -c "import importlib.metadata as md;[print(f'{d.metadata[\"Name\"]:26s} {d.version:10s} {d.metadata.get(\"License\") or \"\"}') for d in sorted(md.distributions(), key=lambda x:(x.metadata[\"Name\"] or \"\").lower())]"
+
+# 确认 vendored 许可文件仍在
+Test-Path .\tools\unpacket\LICENSE
+
+# 确认 twofish 版权声明未被移除
+Select-String -Path .\tools\unpacket\Decipher\twofish.py -Pattern "must not be removed"
+
+# 确认仓库历史中从未出现过密钥（应为空）
+git log -p --all | Select-String -Pattern "sk-[A-Za-z0-9_-]{16,}"
+```
+
+---
+
+*本文档由 P-1 阶段（紧急合规修补）建立，对应需求 `REQ-B-01`、`REQ-B-09`。*

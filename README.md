@@ -133,3 +133,34 @@ cd ai-network-suite
 - 运行：`python gui_app.py`（或 `python main.py --help` 看 CLI 用法）
 - 要免 Python 的 exe：`.\build_exe.ps1`（详见"构建 Windows 单文件 exe"）
 - 反馈问题 / 建议：GitHub Issues
+
+## 许可
+
+本项目采用 **Apache License 2.0** —— 见 [`LICENSE`](LICENSE)。
+
+```
+Copyright 2026 TMS-VD
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+```
+
+本项目的 NOTICE 见 [`NOTICE`](NOTICE)。项目再分发若干第三方组件（vendored 源码、随 exe 打包的依赖、CPT 派生素材），
+其来源、版本、许可与版权人集中声明于 **[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)**，其中包括：
+
+| 组件 | 许可 | 版权 |
+| --- | --- | --- |
+| [Unpacket](https://github.com/Punkcake21/Unpacket)（`tools/unpacket/`） | MIT | © 2026 Punkcake21 |
+| Twofish 纯 Python 实现（`tools/unpacket/Decipher/twofish.py`） | 依源文件头部授权声明 | Bjorn Edstrom (2007)，派生自 Dr Brian Gladman (1999) |
+| Cisco Packet Tracer 设备/拓扑派生素材（`data/`） | — | Cisco Systems, Inc.（商标） |
+
+### 商标与非关联声明
+
+> Cisco Packet Tracer and all related trademarks are the property of Cisco Systems, Inc.
+> This project is not affiliated with, authorized, sponsored, or endorsed by Cisco Systems, Inc.
+>
+> 本项目为独立开发的辅助工具，与 Cisco Systems, Inc. 无任何隶属、授权、赞助或背书关系；
+> 相关资源仅用于教育、研究与互操作性目的。

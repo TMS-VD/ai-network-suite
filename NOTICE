@@ -1,0 +1,33 @@
+ai-network-suite
+Copyright 2026 TMS-VD
+
+This product includes software developed by third parties.
+
+The full list of third-party components, their licenses, and their copyright
+holders is provided in THIRD-PARTY-NOTICES.md at the root of this distribution.
+
+In particular, this product includes the following components:
+
+  * Unpacket — pure-Python Cisco Packet Tracer (.pkt) decryptor/repackager.
+    Copyright (c) 2026 Punkcake21. Licensed under the MIT License.
+    https://github.com/Punkcake21/Unpacket
+    (vendored under tools/unpacket/)
+
+  * Twofish cipher implementation, pure Python, by Bjorn Edstrom (2007),
+    derived from an implementation by Dr Brian Gladman (1999).
+    Distributed under the permission granted in its source header, which
+    must not be removed.
+    (tools/unpacket/Decipher/twofish.py)
+
+  * Cisco Packet Tracer device/topology assets used as templates
+    (data/skeleton_82.pkt, data/templates/*.xml).
+
+Cisco Packet Tracer and all related trademarks are the property of
+Cisco Systems, Inc. This project is not affiliated with, authorized,
+sponsored, or endorsed by Cisco Systems, Inc.
+
+--------------------------------------------------------------------------------
+
+This NOTICE file is provided in accordance with Section 4(d) of the
+Apache License, Version 2.0. The contents of this file are for
+informational purposes only and do not modify the License.
