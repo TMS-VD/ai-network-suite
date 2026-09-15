@@ -1,150 +1,518 @@
-# AI 网络拓扑一体化工具（ai-network-suite）
+# AI 网络拓扑一体化工具
 
-> 自然语言 → 高可用企业级网络拓扑（.pkt） + 每台设备的完整配置。
-> 一句话工作流：**在 Cisco Packet Tracer 里直接打开生成好的拓扑，粘贴配套配置，即可演示真实网络。**
+> **自然语言 → 高可用企业级网络拓扑（`.pkt`）+ 每台设备的完整 Cisco IOS 配置。**
+> 在 Cisco Packet Tracer 中直接打开生成好的拓扑，粘贴配套配置，即可演示真实网络。
 
-由三个子项目合并而成的最终项目：
-- **01 ai-network-config-generator**：读拓扑 → 生成配置（历史版）
-- **02 ai-topology-generator**：JSON → 带配置的 .pkt（历史版，逆向原型）
-- **ai-network-topology-suite**：两功能整合的成品（本目录根）
+[![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
+[![Tests](https://img.shields.io/badge/tests-148-brightgreen.svg)](tests/)
+[![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
+[![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
-## 功能
+**版本**：0.2.0 · 详见 [CHANGELOG](CHANGELOG.md) — 本版本为面向企业审核级的工程化升级，
+包含**项目结构变更**，升级前请阅读其中的 `BREAKING` 段。
 
-| 功能 | 说明 |
+---
+
+## 目录
+
+- [这是什么](#这是什么)
+- [核心特性](#核心特性)
+- [架构](#架构)
+- [环境要求与兼容性](#环境要求与兼容性)
+- [快速开始](#快速开始)
+- [使用方式](#使用方式)
+- [配置文件位置](#配置文件位置)
+- [项目结构](#项目结构)
+- [构建单文件 exe](#构建单文件-exe)
+- [质量机制](#质量机制)
+- [测试与质量门禁](#测试与质量门禁)
+- [扩充设备模板](#扩充设备模板)
+- [故障排查](#故障排查)
+- [路线图](#路线图)
+- [参与贡献](#参与贡献)
+- [许可](#许可)
+
+---
+
+## 这是什么
+
+网络实验与教学里最耗时的一步，往往不是"想清楚拓扑"，而是"把拓扑在
+Cisco Packet Tracer 里摆出来、再把每台设备的配置敲进去"。
+
+本项目把这两步自动化：
+
+1. 用中文描述你想要的网络（例如"搭建一个高可用的中型公司网络：2 台接入交换机
+   双上行到 3560 核心，核心接防火墙，防火墙接互联网，4 台 PC + 1 台 Server"）；
+2. 程序调用大模型产出**结构化拓扑规格**，再用**确定性代码**把它变成可被 Packet
+   Tracer 打开的 `.pkt`（含设备、连线、已注入的 running-config、自动排布的布局）；
+3. 或者反过来，读入一个已有 `.pkt`，为每台设备生成可直接粘贴的完整 IOS 配置。
+
+**设计立场**：大模型负责"想法"，代码负责"正确性"。凡是可以确定的事情
+（布局、防环路、端口合法性、默认路由兜底）都由代码完成，不依赖模型的自觉。
+
+---
+
+## 核心特性
+
+| 能力 | 说明 |
 | --- | --- |
-| **① 生成拓扑** | 自然语言 → LLM → 带配置的 .pkt：接入/核心三层架构、Server、防火墙、互联网、双上行冗余（EtherChannel）、自动布局。CPT 打开即用 |
-| **② 生成配置指令** | 读取已有 .pkt/.xml → 每台设备完整 IOS 配置（含三层核心 SVI/DHCP 中继/NAT/回程路由/EtherChannel），复制粘贴即可 |
-| 可视化面板 | ttkbootstrap 暗色现代风，两功能独立（不串联），场景模板、提供商预设、进度反馈、非阻塞报错 |
+| **① 生成拓扑** | 自然语言 → LLM → 带配置的 `.pkt`。支持三层架构、防火墙、互联网出口、双上行冗余（EtherChannel）、Server（DHCP/DNS） |
+| **② 生成配置** | 读取已有 `.pkt` / `.xml` → 每台设备的完整 IOS 配置（SVI / DHCP 中继 / NAT / 回程路由 / EtherChannel），复制即用 |
+| **分层自动布局** | 按互联网 → 防火墙 → 核心 → 汇聚 → 接入 → 主机的网络层次自动排布，父设备居中于其子设备之上；可切换布局策略 |
+| **确定性兜底** | 即使模型布错线，代码也会纠正（移除接入交换机互环、把违规主机改接接入交换机、补默认路由） |
+| **可视化面板** | ttkbootstrap 暗色界面；两个功能相互独立（不串联、互不阻塞）；场景模板、多 API 提供商、进度反馈 |
+| **可分发** | PyInstaller 单文件 exe，目标机免装 Python；API Key 由使用者自备 |
 
-## 目录结构
+### 布局改进的实测结果
 
+0.2.0 之前，布局逻辑只有两行、按数组下标摆 3 列网格，与网络逻辑结构无关。
+现在改为分层布局（`layout.py`）。标准三层场景（10 设备 / 11 链路）实测：
+
+| 指标 | 旧网格 | 分层布局 |
+| --- | --- | --- |
+| 直线连线交叉数 | **5** | **0** |
+| 设备层级 | 角色压平（ISP/防火墙/核心同一行） | 5 层清晰 |
+| PC 相对其接入交换机的水平偏移 | 最大 **+560 px** | **0 px**（严格居中） |
+| 边界链路（ISP→防火墙→核心） | 斜向漂移 | 垂直对齐 |
+| 需人工拖动的设备 | 约 10/10 | **0/10** |
+
+三个基准场景（中型公司 / 校园网 / 数据中心）均达到其理论可达的最小交叉数，
+相关断言见 [`tests/test_layout.py`](tests/test_layout.py)。
+
+链路还会**按语义着色**，让"哪条是公网、哪条是上联、哪条是接入"一眼可辨：
+公网段（红）、防火墙段（橙）、服务器接入（紫）、核心-接入上联（蓝）、接入-主机（绿）。
+
+---
+
+## 架构
+
+```mermaid
+flowchart TB
+    subgraph input["输入"]
+        NL["自然语言需求<br/>（或场景模板）"]
+        PKT["已有 .pkt / .xml 拓扑"]
+    end
+
+    subgraph llm["LLM 层"]
+        CLIENT["llm 客户端<br/>重试 / 退避 / 截断检测<br/>JSON 稳健解析"]
+    end
+
+    subgraph domain["领域与质量层"]
+        ROLES["roles<br/>设备角色识别"]
+        QUALITY["topology_quality<br/>防呆检查 + 确定性修复"]
+    end
+
+    subgraph layoutl["布局层"]
+        LAYOUT["layout<br/>分层 / 降交叉 / 对齐"]
+    end
+
+    subgraph pktl[".pkt 层"]
+        CRYPTO["pkt_crypto<br/>加解密桥"]
+        BUILDER["topology_builder<br/>模板银行 + 骨架克隆"]
+        READER["topology_reader<br/>解析为拓扑摘要"]
+    end
+
+    subgraph res["资源"]
+        SKEL["骨架 skeleton_82.pkt<br/>（真实 CPT 8.2）"]
+        TPL["设备模板银行"]
+        VENDOR["vendored Unpacket<br/>Twofish-EAX + qCompress"]
+    end
+
+    NL --> CLIENT --> QUALITY --> LAYOUT --> BUILDER
+    ROLES --> QUALITY
+    ROLES --> LAYOUT
+    SKEL --> BUILDER
+    TPL --> BUILDER
+    CRYPTO --> BUILDER
+    CRYPTO --> READER
+    VENDOR --> CRYPTO
+    PKT --> READER --> CLIENT
+    BUILDER --> OUT["带配置的 .pkt"]
+    CLIENT --> CFGOUT["逐设备 IOS 配置"]
 ```
-ai-network-suite/
-├── gui_app.py            # 可视化控制面板（主入口：python gui_app.py）
-├── main.py               # CLI（--gen-topology 生成拓扑 / --topology 生成配置）
-├── nlp_parser.py         # LLM 交互：拓扑规格生成 + 逐设备配置生成（含确定性兜底）
-├── topology_builder.py   # spec → 带配置的 .pkt（模板银行 + 骨架克隆 + 独立物理槽）
-├── topology_reader.py    # .pkt/.xml → LLM 可读拓扑摘要（兼容 6.1/8.2 格式）
-├── topology_quality.py   # 防呆检查（环路/直连ISP/串联等）+ 确定性拓扑修复
-├── topology_scenarios.py # 场景模板（中型公司/小型办公/校园网/数据中心）
-├── api_providers.py      # API 提供商注册表（DeepSeek/OpenAI/Ollama…）
-├── app_config.py         # config.json（自提供 API，便携）
-├── cli_generator.py      # 快速模式（离线确定性生成）
-├── models.py             # Pydantic 数据模型
-├── collect_templates.py  # 从 CPT 8.2 文件扩充设备模板
-├── build_exe.ps1         # 一键打包 + 自检 + GUI 冒烟
-├── data/
-│   ├── skeleton_82.pkt   # 骨架（真实 CPT 8.2 文件，容器模板）
-│   └── templates/        # 设备模板银行（2960/3560/2811/PC/Server）
-├── tools/unpacket/       # vendored Unpacket（.pkt 逆向解密/加密，MIT）
-├── tests/                # unittest（89 项用例）
-├── samples/              # 示例规格
-└── legacy/               # 历史版本（01/02，仅本地参考，不入库）
-```
+
+**两条互不依赖的链路：**
+
+- **生成拓扑**：自然语言 → LLM 产出规格 JSON → 确定性修复 → 分层布局 → 克隆模板重建
+  `DEVICES`/`LINKS` → 加密回写 `.pkt`
+- **生成配置**：`.pkt` → 解密 → 解析为紧凑拓扑摘要 → LLM 产出逐设备配置 → 确定性兜底补全
+
+两条链路共用 `roles`（角色判定唯一来源）与 `pipeline`（业务序列唯一实现），
+CLI 与 GUI 都只是对它们的薄封装。
+
+---
+
+## 环境要求与兼容性
+
+| 项 | 要求 |
+| --- | --- |
+| 操作系统 | Windows 10 / 11（打包脚本与 GUI 面向 Windows；核心库为纯 Python） |
+| Python | **3.10 / 3.11 / 3.12**（CI 三个版本均验证） |
+| Cisco Packet Tracer | **8.2.0.0162 内部格式**——生成的 `.pkt` 在该格式下测试通过（含保存后重开） |
+| 网络 | 需要访问你配置的 LLM API 端点（离线快速模式除外） |
+| LLM API | DeepSeek 官方端点，或任何 OpenAI 兼容端点（GUI 内置多个提供商预设） |
+
+### 兼容性边界（重要）
+
+> **`.pkt` 的加解密与格式版本强绑定。** 本项目仅支持 **8.2.0.0162** 内部格式的重加密。
+> CPT 自带样例文件属 8.2.1 的另一内部格式，**不可用于重打包**。
+> 若你用其它版本的 CPT 保存设备模板，需要该版本恰好与骨架同代，否则生成的拓扑可能无法打开。
+>
+> 这是格式层的硬约束，不是可以通过配置绕开的问题。
+
+---
 
 ## 快速开始
 
+### 方式一：源码运行（推荐用于开发与验证）
+
 ```powershell
-# 1. 环境
+git clone https://github.com/TMS-VD/ai-network-suite.git
+cd ai-network-suite
+
+# 1) 创建虚拟环境（需要 Python 3.10+，安装时勾选 Add python.exe to PATH）
 python -m venv .venv
-.\.venv\Scripts\python -m pip install -r requirements.txt
 
-# 2. 配置 API（复制 .env.example 为 .env 填写；或 GUI 里填）
+# 2) 可编辑安装本包与开发依赖
+.\.venv\Scripts\python -m pip install --upgrade pip setuptools wheel
+.\.venv\Scripts\python -m pip install -e ".[dev]"
+
+# 3) 配置 API（也可跳过，直接启动 GUI 在界面里填）
 Copy-Item .env.example .env
+notepad .env          # 填入 DEEPSEEK_API_KEY
 
-# 3. 运行
-.\.venv\Scripts\python gui_app.py                       # 可视化面板
-.\.venv\Scripts\python main.py --gen-topology "搭建一个高可用的中型公司网络：2台接入交换机双上行到3560核心，核心接防火墙，防火墙接互联网，4台PC+1台Server（DHCP/DNS）" -o out/topo.pkt
-.\.venv\Scripts\python main.py --topology out/topo.pkt --input "为全网生成完整配置"
-
-# 4. 打包单文件 exe（免 Python，双击即用）
-.\build_exe.ps1     # -> dist\NetConfigSuite.exe（含 selftest + gui-smoke 自动验证）
+# 4) 运行
+.\.venv\Scripts\python gui_app.py            # 可视化面板
+.\.venv\Scripts\python main.py --help        # 命令行用法
 ```
 
-## 构建 Windows 单文件 exe
+### 方式二：直接使用 exe（免装 Python）
 
-仓库只存源代码（构建产物不入库，这是标准做法），**exe 由你自己一键构建**，全程约 1~2 分钟。
+从 [Releases](https://github.com/TMS-VD/ai-network-suite/releases) 下载
+`NetConfigSuite.exe`，双击运行即可。或自行构建（见[构建单文件 exe](#构建单文件-exe)）。
+
+exe 首次运行会在同目录生成 `config.json` 保存你在界面里填写的 API Key
+（仅本机、明文、可随时删除；详见 [SECURITY.md](SECURITY.md)）。
+
+### 第一次跑通建议
+
+没有 API Key 也能验证程序本身是否正常——用离线快速模式：
+
+```powershell
+.\.venv\Scripts\python main.py --offline --input "两台PC连到交换机，划分VLAN 10"
+```
+
+---
+
+## 使用方式
+
+### 可视化面板
+
+```powershell
+.\.venv\Scripts\python gui_app.py
+```
+
+界面分两个相互独立的功能区（互不串联、各自有独立的状态与进度）：
+
+- **① 生成拓扑**：选场景模板（或自己写需求）→ 选布局策略 → 选输出路径 → 生成
+- **② 生成配置指令**：选拓扑文件 → 写配置需求 → 生成 → 可"导出配置 .txt（按设备）"
+
+两个功能区各有独立的忙碌标志：一个在跑时另一个仍可操作。
+
+### 命令行
+
+```powershell
+# ① 自然语言 -> 带配置的 .pkt
+.\.venv\Scripts\python main.py --gen-topology "搭建一个高可用的中型公司网络：2台接入交换机双上行到3560核心，核心接防火墙，防火墙接互联网，4台PC+1台Server（DHCP/DNS）" -o out/topo.pkt
+
+# ② 读取拓扑 -> 为该拓扑生成完整配置
+.\.venv\Scripts\python main.py --topology out/topo.pkt --input "为全网生成完整配置"
+
+# 离线快速模式（不调用 API，用于自检与体验）
+.\.venv\Scripts\python main.py --offline --input "两台PC连到交换机"
+```
+
+**布局相关参数**（仅对 ① 生效）：
+
+```powershell
+--layout {hierarchical,grid}   # 默认 hierarchical（符合网络层次）；grid 为旧版 3 列网格
+--h-spacing 200                # 同层最小水平间距（px）
+--v-spacing 160                # 层间垂直间距（px）
+```
+
+安装为包后也可使用控制台入口（与上面的命令等价）：
+
+```powershell
+ai-network-suite --help          # 命令行
+ai-network-suite-gui             # 可视化面板
+```
+
+### 读拓扑 → 生成配置的注意事项
+
+- 支持 `.pkt`（8.2.0.0162）与明文 `.xml`。
+- 非网络设备（如配电设备）会被自动标注并排除出配置生成。
+- 生成结果是**逐设备的完整 running-config**，直接粘贴进 CPT 设备的 CLI 即可。
+
+---
+
+## 配置文件位置
+
+配置文件的解析规则（`paths.py`，环境变量 `AI_NETWORK_SUITE_CONFIG_DIR` 可覆盖）：
+
+| 运行方式 | `config.json` 默认位置 |
+| --- | --- |
+| 打包运行（exe） | **exe 同目录**（便携：拷走 exe 即带走配置） |
+| 源码运行 | **仓库根目录** |
+| 设置 `AI_NETWORK_SUITE_CONFIG_DIR` | 该目录 |
+
+配置优先级：`config.json` > 环境变量 > `.env` > 内置默认值。
+
+其它可选环境变量：
+
+| 变量 | 作用 | 默认 |
+| --- | --- | --- |
+| `AI_NETWORK_SUITE_LOG_LEVEL` | 日志级别 | `INFO` |
+| `AI_NETWORK_SUITE_LOG_FILE` | 日志文件路径 | 打包运行自动落到 exe 同目录；源码运行输出到终端 |
+| `AI_NETWORK_SUITE_CONFIG_DIR` | `config.json` 所在目录 | 见上表 |
+
+---
+
+## 项目结构
+
+```
+ai-network-suite/
+├── src/ai_network_suite/          # 包源码（唯一实现所在）
+│   ├── __init__.py                # 版本号
+│   ├── __main__.py                # python -m ai_network_suite
+│   ├── paths.py                   # 资源/数据目录解析（唯一入口）
+│   ├── app_config.py              # config.json 读写（原子写入）
+│   ├── logging_setup.py           # 日志与密钥脱敏
+│   ├── xml_safe.py                # 安全 XML 解析（defusedxml）
+│   ├── roles.py                   # 设备角色识别（唯一来源）
+│   ├── layout.py                  # 分层布局引擎
+│   ├── topology_builder.py        # 规格 -> .pkt
+│   ├── topology_reader.py         # .pkt -> 拓扑摘要
+│   ├── topology_quality.py        # 防呆检查 + 确定性修复
+│   ├── pkt_crypto.py              # .pkt 加解密桥
+│   ├── _vendor.py                 # vendored Unpacket 导入桥
+│   ├── nlp_parser.py              # LLM 交互（重试/截断检测/JSON 稳健解析）
+│   ├── pipeline.py                # 业务序列（CLI 与 GUI 共用）
+│   ├── cli_generator.py           # 离线 CLI 配置生成
+│   ├── api_providers.py           # API 提供商注册表
+│   ├── models.py                  # Pydantic 数据模型
+│   ├── topology_scenarios.py      # 场景模板
+│   ├── gui_app.py                 # 可视化面板 + 自检模式
+│   ├── main.py                    # 命令行入口
+│   ├── collect_templates.py       # 模板收集工具
+│   └── resources/                 # 运行时资源（随包分发）
+│       ├── skeleton_82.pkt        # CPT 8.2 骨架
+│       ├── templates/             # 设备模板银行
+│       └── fixtures/              # 真实 CPT 格式兼容性夹具（自检用）
+├── tests/                         # 148 项测试
+├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
+├── docs/                          # 详细文档
+├── samples/                       # 示例规格
+├── gui_app.py / main.py           # 根目录薄启动脚本（保持既有用法）
+├── pyproject.toml                 # 包元数据与工具配置（依赖的唯一来源）
+├── NetConfigSuite.spec            # PyInstaller 配置（打包参数的唯一来源）
+├── build_exe.ps1                  # 一键构建 + 两级自检
+└── .github/                       # CI 与 issue/PR 模板
+```
+
+更详细的文件说明见 [`docs/FILES.md`](docs/FILES.md)。
+
+> **关于根目录的 `gui_app.py` / `main.py`**：它们只是薄启动脚本（不含业务逻辑），
+> 存在的目的是让 `python gui_app.py` 这类既有用法继续可用，
+> 等价于 `python -m ai_network_suite`。
+
+---
+
+## 构建单文件 exe
+
+仓库只存源代码（构建产物不入库）。exe 由你一键构建，全程约 1~2 分钟。
 
 **前提**：Windows 10/11 + Python 3.10+（安装时勾选 *Add python.exe to PATH*）。
 
 ```powershell
-# 1. 克隆或进入本项目目录
 git clone https://github.com/TMS-VD/ai-network-suite.git
 cd ai-network-suite
-
-# 2. 一键构建（自动创建虚拟环境 + 装依赖 + PyInstaller 打包 + 两级自检）
 .\build_exe.ps1
 ```
 
-构建成功后，产物在：
+产物：`dist\NetConfigSuite.exe`（单文件，目标机无需安装 Python）
 
-```
-dist\NetConfigSuite.exe    ← 单文件，目标机无需安装 Python，双击即用
-```
+**脚本做的事情**：
 
-**脚本自动做了四件事**（不用手动操作）：
-1. 缺少 `.venv` 时自动执行 `python -m venv .venv` 创建虚拟环境（需系统已装 Python 并在 PATH 中）
-2. `pip install -r requirements.txt pyinstaller` —— 安装依赖
-3. PyInstaller 单文件打包（内置设备模板银行与 .pkt 加解密库）
-4. **两级自检**：`--selftest` 无界面验证核心链路（模板完整性 / 拓扑生成 / 配置往返），`--gui-smoke` 验证界面资源。
-   自检报告中出现任一 `FAIL`，或报告未能生成，exe 都会以**非零退出码**结束，脚本随即红字报错并中止——防止"打出来的包是坏的"
+1. 缺少 `.venv` 时**自动创建**虚拟环境
+2. `pip install -e . pyinstaller` 安装依赖与打包工具
+3. 按 `NetConfigSuite.spec` 打包（**该文件是打包参数的唯一来源**）
+4. **两级自检**：
+   - `--selftest`：无界面验证核心链路（模板完整性 / 拓扑生成 / 布局 / 配置往返 / 配置读写）
+   - `--gui-smoke`：验证窗口与主题资源
+   - 任一 `FAIL`、或报告未能生成，exe 都会以**非零退出码**结束，脚本随即红字报错并中止
 
-**等价手动命令**（`build_exe.ps1` 是这些参数的单一来源，改这里请同步改脚本；下列命令**不包含**上述两级自检）：
+**等价手动命令**（不包含两级自检；`NetConfigSuite.spec` 才是参数的单一来源）：
 
 ```powershell
-.\.venv\Scripts\pyinstaller --noconfirm --onefile --windowed --name NetConfigSuite `
-  --paths tools/unpacket `
-  --hidden-import Decipher.pt_crypto --hidden-import Decipher.eax `
-  --hidden-import Decipher.twofish --hidden-import Decipher.cmac `
-  --hidden-import Decipher.ctr `
-  --collect-data ttkbootstrap `
-  --add-data "tests/fixtures/sample_topology.pkt;fixtures" `
-  --add-data "data/skeleton_82.pkt;data" `
-  --add-data "data/templates;data/templates" `
-  gui_app.py
+.\.venv\Scripts\python -m pip install -e . pyinstaller
+.\.venv\Scripts\pyinstaller --noconfirm NetConfigSuite.spec
 
-# 打完包务必手动跑一次自检（脚本里是自动的）：
+# 打完包务必手动跑一次自检：
 .\dist\NetConfigSuite.exe --selftest    # 退出码 0 才算通过
 .\dist\NetConfigSuite.exe --gui-smoke   # 退出码 0 才算通过
 ```
 
-> 说明：`--windowed` 表示无控制台窗口的图形程序；`--onefile` 产出单文件。
-> exe 首次运行会在同目录生成 `config.json` 保存你填写的 API Key（仅本机，可随时删除）。
+---
 
-## 质量机制（工具层提质量，不依赖 LLM 自觉）
+## 质量机制
 
-- **场景模板 + 提示词硬规则**：三层架构、内网设备禁连 ISP、双上行不串联、Server 必配 DHCP/DNS、EtherChannel、回程路由
-- **确定性修复层** `sanitize_topology`：LLM 布错线也会被代码纠正（防环路、主机改接）
-- **确定性配置兜底**：ISP 默认路由自动补、Server/PC 输出 CPT 图形界面配置步骤（字段精确对应）
-- **防呆检查**：输出架构质量建议（缺核心层/串联/单点/直连ISP/缺服务器）
-- **打包自检**：模板银行完整性、Server/3560 构建、GUI 冒烟——防止打包回归
+核心思路：**凡能确定性完成的事，就不交给模型。**
 
-## 关键实现细节（踩坑记录）
+- **提示词硬规则**：三层架构、内网设备禁连 ISP、双上行不串联、Server 必配 DHCP/DNS、
+  EtherChannel、回程路由
+- **确定性修复层** `sanitize_topology`：模型布错线也会被代码纠正（防环路、主机改接）
+- **确定性配置兜底**：ISP 默认路由自动补、Server/PC 输出 CPT 图形界面配置步骤
+- **防呆质量检查** `check_topology_quality`：缺核心层 / 串联 / 单点 / 直连 ISP / 缺服务器
+- **端口白名单校验**：非法端口自动修正并给出告警
+- **分层布局**：不依赖模型输出坐标，全部由代码计算
+- **XML 加固**：外部拓扑文件经 `defusedxml` 解析，拒绝实体膨胀与外部实体
+- **日志脱敏**：所有日志出口抹掉 `sk-*` / `Bearer` / `api_key` 形态的密钥
+- **传输层韧性**：429/5xx/超时自动指数退避重试；输出被 `max_tokens` 截断时给出明确错误
 
-- `.pkt` 加密/混淆：vendored Unpacket（Twofish-EAX + qCompress），仅支持 8.2.0.0162 格式重加密；CPT 自带样例为 8.2.1 内部格式不可用
-- 设备模板必须与骨架同代（8.2.0）；跨文件模板需归一化容器/物理路径引用
-- **每台设备独立物理槽 UUID + PHYSICALWORKSPACE NODE**：否则 CPT 保存后重开崩溃（corrupted Physical Workspace data）
-- 空元素须写成显式开闭对（自闭合 `<A/>` 会被判 Incompatible）；链接须克隆真实 LINK 模板（完整 CABLE 字段）
+---
 
-## 测试与验证
-
-```powershell
-.\.venv\Scripts\python -m unittest discover tests -v
-```
-
-覆盖：拓扑规格解析、端口修正、确定性修复/兜底、spec→.pkt 往返、解密、8.2 格式连接解析、模板银行、GUI 双功能独立性、物理槽唯一性等。
-
-## 从 GitHub 获取
+## 测试与质量门禁
 
 ```powershell
-git clone https://github.com/TMS-VD/ai-network-suite.git
-cd ai-network-suite
-# 首次使用：见上方"快速开始"（装依赖 -> 配 API -> 运行；要 exe 见"构建 Windows 单文件 exe"）
+.\.venv\Scripts\python -m pytest --cov          # 测试 + 覆盖率
+.\.venv\Scripts\python -m unittest discover tests   # 等价的 unittest 入口
+
+.\.venv\Scripts\ruff check .                    # 静态检查
+.\.venv\Scripts\ruff format --check src tests   # 格式检查
+.\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-- 运行：`python gui_app.py`（或 `python main.py --help` 看 CLI 用法）
-- 要免 Python 的 exe：`.\build_exe.ps1`（详见"构建 Windows 单文件 exe"）
-- 反馈问题 / 建议：GitHub Issues
+**当前状态**：148 项测试通过 · ruff 全绿 · ruff format 全绿 · mypy 22 个源文件零错误。
+
+覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
+8.2 格式连接解析、模板银行、物理槽唯一性、**布局引擎（3 个基准场景 + 边界场景）**、
+**XML 加固与密钥脱敏**、**HTTP 重试与截断检测**、GUI 双功能独立性与安全消毒。
+
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在
+**ubuntu-latest 与 windows-latest × Python 3.10/3.11/3.12** 上执行同样四项检查。
+GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能跑完整套件。
+
+---
+
+## 扩充设备模板
+
+模板银行（`src/ai_network_suite/resources/templates/`）决定"能生成哪些设备型号"。
+要加入新型号（ASA 防火墙、打印机、无线控制器……）：
+
+1. 用与骨架**同代**的 CPT 搭一个只含目标设备的最小拓扑并保存为 `.pkt`
+2. 运行收集工具：
+
+```powershell
+.\.venv\Scripts\python -m ai_network_suite.collect_templates 你的文件.pkt
+# 等价：python -m ai_network_suite.collect_templates 你的文件.pkt --out <输出目录>
+```
+
+3. 生成的 `resources/templates/<型号>.xml` 会被自动纳入模板银行
+
+> 若生成时提示"缺少某型号模板"，程序会跳过该设备并给出提示，不会中断整体流程。
+
+---
+
+## 故障排查
+
+### 生成的 `.pkt` 在 CPT 里打不开
+
+1. 先确认产物本身没坏：
+
+   ```powershell
+   .\dist\NetConfigSuite.exe --selftest
+   ```
+
+   退出码非 0 说明是打包产物的问题，请把完整输出附到 issue 里。
+
+2. 确认 CPT 版本为 **8.2.x**。9.x 的 CPT 可能无法读取 8.2.0 格式文件。
+3. 若提示 *Incompatible*：通常意味着使用了未经实证的格式取值。
+   请附上你的需求描述与操作步骤。
+
+### 布局不符合我的预期
+
+- 确认没有使用 `--layout grid`（旧版 3 列网格）。
+- 布局依据**设备名称与型号**判断角色，例如 `CoreSW`/`3560-24PS` 会被识别为核心，
+  `AggSW1`/`汇聚交换机` 为汇聚，`FW1`/`防火墙` 为防火墙，`ISP1` 为出口。
+  名称起得越符合惯例，分层越准。
+- 想让某类设备更靠上/靠下：改名即可。也可以用 `--h-spacing` / `--v-spacing` 调整疏密。
+
+### 报错"未配置 DEEPSEEK_API_KEY"但我明明填了
+
+- 检查 `.env` 里是否仍是占位符。`.env.example` 的模板**刻意留空**，
+  因为填了占位符会让程序以为"已配置"，从而绕过该提示直接撞上鉴权失败。
+- 检查 GUI 是否已"保存配置"，以及 `config.json` 的实际位置（见[配置文件位置](#配置文件位置)）。
+
+### 生成很慢 / 一直转圈
+
+- 大拓扑（多 VLAN + 多设备）的配置生成可能超过 3 分钟，界面会给出慢速提示，**不会卡死**。
+- 报错会显示在输出区，不会静默失败。
+- 网络不稳时，429/5xx 会自动重试（1s/2s/4s 退避）。若最终失败，错误信息会附带配置诊断建议。
+
+### 想在没有 API Key 的情况下验证程序
+
+```powershell
+.\.venv\Scripts\python main.py --offline --input "两台PC连到交换机，划分VLAN 10"
+.\dist\NetConfigSuite.exe --selftest
+```
+
+### 日志在哪
+
+- 源码运行：终端输出（设置 `AI_NETWORK_SUITE_LOG_LEVEL=DEBUG` 看细节）
+- 打包运行：exe 同目录的 `ai-network-suite.log`
+
+日志中的 API Key 已自动脱敏，但贴到公开 issue 前仍请自行检查一遍。
+
+---
+
+## 路线图
+
+### 已完成（0.2.0）
+
+- [x] 迁移为 `src/` 布局可安装包 + `pyproject.toml`
+- [x] 分层拓扑布局引擎（连线交叉 5 → 0，父子严格对齐）
+- [x] 打包参数单一来源（`.spec` 入库）+ 自检门禁真实生效
+- [x] CI（3 OS × 3 Python）+ ruff + mypy + 覆盖率
+- [x] XML 加固 / 日志脱敏 / 路径消毒 / LLM 重试
+- [x] 开源治理文件（Apache-2.0、NOTICE、第三方声明、贡献指南等）
+
+### 计划中
+
+- [ ] **交叉线支持**：路由器↔路由器应使用 `eCrossOver`。
+      当前刻意未启用——真实 8.2 骨架中只出现过 `eStraightThrough`，
+      凭空写入未经实证的枚举值可能导致文件无法打开。
+      需在 CPT 中实测确认后再启用（这是本项目的既定原则：不写入未验证的格式取值）。
+- [ ] 覆盖率门槛提升至整体 ≥80%（当前 72%），`cli_generator` 与布局引擎 ≥90%
+- [ ] 界面截图与英文文档（`README.en.md`）
+- [ ] 更多设备型号模板（ASA、无线控制器等）
+- [ ] 布局策略扩展（正交连线、层次压缩）
+
+---
+
+## 参与贡献
+
+欢迎提交 issue 与 PR。**提交前请务必阅读 [`CONTRIBUTING.md`](CONTRIBUTING.md)**，
+其中列出了必须通过的本地门禁，以及若干**不可破坏的 `.pkt` 格式约束**
+（违反会导致生成的拓扑无法在 Packet Tracer 中打开）。
+
+- 缺陷报告 → [新建 Bug 报告](https://github.com/TMS-VD/ai-network-suite/issues/new?template=bug_report.md)
+- 功能建议 → [新建功能建议](https://github.com/TMS-VD/ai-network-suite/issues/new?template=feature_request.md)
+- 安全问题 → **请勿公开提交**，见 [`SECURITY.md`](SECURITY.md)
+- 项目行为准则 → [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md)
+
+---
 
 ## 许可
 
@@ -160,14 +528,19 @@ You may obtain a copy of the License at
     http://www.apache.org/licenses/LICENSE-2.0
 ```
 
-本项目的 NOTICE 见 [`NOTICE`](NOTICE)。项目再分发若干第三方组件（vendored 源码、随 exe 打包的依赖、CPT 派生素材），
-其来源、版本、许可与版权人集中声明于 **[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)**，其中包括：
+本项目的 NOTICE 见 [`NOTICE`](NOTICE)。
+
+### 第三方组件
+
+项目再分发若干第三方组件（vendored 源码、随 exe 打包的依赖、CPT 派生素材），
+其来源、版本、许可与版权人集中声明于
+**[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)**，其中主要项：
 
 | 组件 | 许可 | 版权 |
 | --- | --- | --- |
 | [Unpacket](https://github.com/Punkcake21/Unpacket)（`tools/unpacket/`） | MIT | © 2026 Punkcake21 |
 | Twofish 纯 Python 实现（`tools/unpacket/Decipher/twofish.py`） | 依源文件头部授权声明 | Bjorn Edstrom (2007)，派生自 Dr Brian Gladman (1999) |
-| Cisco Packet Tracer 设备/拓扑派生素材（`data/`） | — | Cisco Systems, Inc.（商标） |
+| Cisco Packet Tracer 设备/拓扑派生素材（`resources/`） | — | Cisco Systems, Inc.（商标） |
 
 ### 商标与非关联声明
 
@@ -176,3 +549,12 @@ You may obtain a copy of the License at
 >
 > 本项目为独立开发的辅助工具，与 Cisco Systems, Inc. 无任何隶属、授权、赞助或背书关系；
 > 相关资源仅用于教育、研究与互操作性目的。
+
+---
+
+## 致谢
+
+- [Unpacket](https://github.com/Punkcake21/Unpacket) —— 纯 Python 的 `.pkt` 解密/重打包实现，
+  其逆向成果是本项目能操作 Packet Tracer 文件格式的基础。
+- Bjorn Edstrom 与 Dr Brian Gladman —— Twofish 的 Python / C 参考实现。
+- [ttkbootstrap](https://github.com/israel-dryer/ttkbootstrap) —— 界面主题。

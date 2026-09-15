@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全问题（请勿公开提交）
+    url: https://github.com/TMS-VD/ai-network-suite/security/advisories/new
+    about: 漏洞请走私密通道上报，详见 SECURITY.md
+  - name: 使用问题与讨论
+    url: https://github.com/TMS-VD/ai-network-suite/discussions
+    about: 不确定是不是 bug、或想讨论用法时，请先到 Discussions
