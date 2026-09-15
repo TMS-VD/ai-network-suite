@@ -9,7 +9,9 @@
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
 [![Tests](https://img.shields.io/badge/tests-339-brightgreen.svg)](tests/)
 
-**Version**: 0.2.0 · see [CHANGELOG](CHANGELOG.md)
+**Version**: 0.2.1 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
+engineering upgrade and contains **structural changes** (read its `BREAKING` section);
+0.2.1 fixes everything found by two rounds of adversarial pre-delivery review.
 
 > 中文文档见 [`README.md`](README.md)。本文件与中文版信息等价。
 

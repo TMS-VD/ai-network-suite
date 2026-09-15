@@ -10,8 +10,9 @@
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
-**版本**：0.2.0 · 详见 [CHANGELOG](CHANGELOG.md) — 本版本为面向企业审核级的工程化升级，
-包含**项目结构变更**，升级前请阅读其中的 `BREAKING` 段。
+**版本**：0.2.1 · 详见 [CHANGELOG](CHANGELOG.md) — 0.2.0 为面向企业审核级的工程化升级，
+包含**项目结构变更**，升级前请阅读其中的 `BREAKING` 段；0.2.1 是交付前两轮对抗式复核的
+修复版本（门禁真实化、端口耗尽/脱敏/裸异常/打包挂死等缺陷修复）。
 
 ---
 
