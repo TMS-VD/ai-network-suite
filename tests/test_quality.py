@@ -619,6 +619,36 @@ class TestSanitizeContract(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 tq.check_topology_quality(bad)
 
+    def test_link_to_unknown_device_is_dropped_with_warning(self):
+        """引用了不存在设备的链路必须被丢弃并说明（此前该分支没有测试）。
+
+        变异测试曾指出：把这段"丢弃未知端点"的分支删掉，测试全绿。
+        """
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                # 指向不存在的设备
+                {"src": "SW1", "src_port": "FastEthernet0/9", "dst": "GHOST", "dst_port": "F0"},
+                # 合法链路，必须保留
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+            ],
+        }
+        fixed = tq.sanitize_topology(spec)
+        self.assertEqual(len(fixed["links"]), 1, f"未知设备链路未被丢弃: {fixed['links']}")
+        self.assertEqual(fixed["links"][0]["dst"], "PC1")
+        self.assertTrue(
+            any("不存在设备" in w and "GHOST" in w for w in fixed["warnings"]),
+            f"应说明跳过了哪条链路: {fixed['warnings']}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

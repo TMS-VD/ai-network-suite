@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-339-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-342-brightgreen.svg)](tests/)
 
 **Version**: 0.2.1 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
 engineering upgrade and contains **structural changes** (read its `BREAKING` section);
@@ -326,7 +326,7 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 339 tests pass · coverage 86% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 342 tests pass · coverage 86% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 

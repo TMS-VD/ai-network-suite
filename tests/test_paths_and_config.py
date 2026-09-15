@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,6 +44,36 @@ class TestResourcePaths(unittest.TestCase):
     def test_package_dir_is_the_package(self):
         self.assertEqual(paths.package_dir().name, "ai_network_suite")
         self.assertTrue((paths.package_dir() / "__init__.py").is_file())
+
+    def test_resource_dir_frozen_uses_meipass(self):
+        """打包运行时资源基准是 `sys._MEIPASS`，不是包目录。
+
+        变异测试曾把 frozen 分支改成"仍用包目录"而没有任何测试失败——
+        这条把打包后的资源定位钉住（`--add-data` 只映射到 `_MEIPASS/resources`）。
+        """
+        fake = Path(tempfile.gettempdir()) / "ans_fake_meipass"
+        with (
+            mock.patch.object(paths, "is_frozen", return_value=True),
+            mock.patch("sys._MEIPASS", str(fake), create=True),
+        ):
+            self.assertEqual(paths.resource_dir(), fake / "resources")
+            self.assertEqual(paths.skeleton_path(), fake / "resources" / "skeleton_82.pkt")
+
+    def test_resource_dir_frozen_without_meipass_falls_back_to_exe_dir(self):
+        """`_MEIPASS` **缺失**（异常环境）时退回 exe 同目录，而不是崩在 AttributeError。
+
+        注意：这里不能用"把 `_MEIPASS` 置为空串"来模拟——``getattr(sys, "_MEIPASS", 默认值)``
+        在属性**存在但为空**时返回的是空串（``Path("")`` 即当前目录），只有属性**不存在**
+        才走兜底。源码运行时该属性天然不存在，因此这里直接断言它缺席。
+        """
+        if hasattr(sys, "_MEIPASS"):
+            self.skipTest("当前进程运行于 PyInstaller 产物内，_MEIPASS 天然存在")
+        fake_exe = Path(tempfile.gettempdir()) / "ans_fake2" / "app.exe"
+        with (
+            mock.patch.object(paths, "is_frozen", return_value=True),
+            mock.patch("sys.executable", str(fake_exe)),
+        ):
+            self.assertEqual(paths.resource_dir(), fake_exe.parent / "resources")
 
     def test_is_frozen_false_under_tests(self):
         self.assertFalse(paths.is_frozen())
