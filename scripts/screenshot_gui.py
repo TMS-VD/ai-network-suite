@@ -95,7 +95,18 @@ def capture_window(hwnd: int) -> Image.Image:
     return Image.frombuffer("RGB", (width, height), buffer, "raw", "BGRX", 0, 1)
 
 
-def main() -> int:
+def _parse_out(argv: list[str]) -> Path:
+    """解析可选的 ``--out`` 输出路径（测试用它渲染到临时目录做逐像素比对）。"""
+    if "--out" in argv:
+        index = argv.index("--out")
+        if index + 1 >= len(argv):
+            raise SystemExit("--out 需要一个路径参数")
+        return Path(argv[index + 1]).resolve()
+    return OUT
+
+
+def main(argv: list[str] | None = None) -> int:
+    out = _parse_out(list(sys.argv[1:] if argv is None else argv))
     gui_app._enable_dpi_awareness()
     root = gui_app._create_root()
     root.geometry("1180x1000+40+20")
@@ -108,11 +119,13 @@ def main() -> int:
     image = capture_window(root.winfo_id())
     root.destroy()
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    image.save(OUT)
-    print(
-        f"已写出 {OUT.relative_to(REPO)} ({image.width}x{image.height}, {os.path.getsize(OUT)} 字节)"
-    )
+    out.parent.mkdir(parents=True, exist_ok=True)
+    image.save(out)
+    try:
+        shown = out.relative_to(REPO)
+    except ValueError:  # 输出到仓库之外（例如测试的临时目录）
+        shown = out
+    print(f"已写出 {shown} ({image.width}x{image.height}, {os.path.getsize(out)} 字节)")
     return 0
 
 

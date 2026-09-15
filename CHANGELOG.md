@@ -190,7 +190,7 @@
   `SECURITY.md`、`CODE_OF_CONDUCT.md`、`.github/` 模板。
 - **文档**：`docs/01-完成度评估报告.md`、`docs/02-企业级升级需求分析.md`、
   `docs/ARCHITECTURE.md`、`docs/FILES.md`。
-- **测试**：89 → **342** 项，新增布局引擎（含 3 个基准场景与边界场景）、
+- **测试**：89 → **346** 项，新增布局引擎（含 3 个基准场景与边界场景）、
   XML 加固与密钥脱敏、HTTP 重试与截断检测、GUI 安全与布局选择等。
 
 ### Changed

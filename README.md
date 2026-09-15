@@ -6,7 +6,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-342-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-346-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -330,6 +330,7 @@ ai-network-suite/
 │   ├── app_config.py              # config.json 读写（原子写入）
 │   ├── logging_setup.py           # 日志与密钥脱敏
 │   ├── xml_safe.py                # 安全 XML 解析（defusedxml）
+│   ├── spec_contract.py           # 拓扑规格结构契约（畸形输入 → 带定位的报错）
 │   ├── roles.py                   # 设备角色识别（唯一来源）
 │   ├── layout.py                  # 分层布局引擎
 │   ├── topology_builder.py        # 规格 -> .pkt
@@ -350,7 +351,8 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 真实 CPT 格式兼容性夹具（自检用）
-├── tests/                         # 342 项测试
+├── tests/                         # 346 项测试
+├── scripts/                       # 可复现截图 + 只读目录验证脚本
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
 ├── samples/                       # 示例规格
@@ -441,7 +443,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：342 项测试通过 · 覆盖率 86%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+**当前状态**：346 项测试通过 · 覆盖率 86%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
 ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、

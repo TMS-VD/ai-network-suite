@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-342-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-346-brightgreen.svg)](tests/)
 
 **Version**: 0.2.1 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
 engineering upgrade and contains **structural changes** (read its `BREAKING` section);
@@ -27,13 +27,16 @@ engineering upgrade and contains **structural changes** (read its `BREAKING` sec
 - [Quick start](#quick-start)
 - [Usage](#usage)
 - [Configuration file location](#configuration-file-location)
+- [Project structure](#project-structure)
 - [Building a standalone exe](#building-a-standalone-exe)
 - [Quality mechanisms](#quality-mechanisms)
 - [Tests & quality gates](#tests--quality-gates)
+- [Extending device templates](#extending-device-templates)
 - [Troubleshooting](#troubleshooting)
 - [Roadmap](#roadmap)
 - [Contributing](#contributing)
 - [License](#license)
+- [Acknowledgements](#acknowledgements)
 
 ---
 
@@ -87,17 +90,22 @@ Standard three-tier scenario (10 devices / 11 links, dual uplink):
 | Same-tier Y spread<sup>②</sup> | 440 px | **0 px** |
 | Device overlaps | 0 | 0 |
 
-> ① Maximum difference between a parent's X and the centroid of its children's X.
-> The grid never had this property; 466.7 px is the old coordinates evaluated against the
-> same metric. Under the hierarchical layout the residual is **rounding only** — positions
-> are computed exactly and then rounded to one decimal, giving ~0.03 px, i.e. visually
-> "exactly centred".
-> ② Y range within one tier; 0 means each tier is exactly one row.
+> ① **Parent-centring deviation** = for every device that has children, the largest
+> difference between its x and the centroid of all its children's x. This is a property the
+> hierarchical layout *adds*; the old grid never had it. The 466.7 px figure is the old
+> coordinates evaluated against the same metric. Under the hierarchical layout the residual
+> is **rounding only** — positions are computed exactly and then rounded to one decimal,
+> measuring ~0.03 px (far below a device icon, i.e. visually "exactly centred").
+> ② **Same-tier Y spread** = the range of y within one tier. 0 means a tier is exactly one
+> row; under the old grid, devices of the same tier were spread over 440 px vertically
+> (ISP/firewall/core flattened together, hosts scattered).
 >
 > **What is not claimed**: the layout does not guarantee that every child sits directly
-> below its parent — a parent with many children spreads them outwards. "How many devices
-> you would still drag by hand" is a subjective impression and is deliberately **not** used
-> as a metric here.
+> below its parent — a parent with many children spreads them outwards, so the outermost
+> child can be hundreds of pixels away horizontally. That is normal tree layout. Likewise,
+> "how many devices you would still drag by hand" is a subjective impression and is
+> deliberately **not** used as a metric here; what *is* verifiable is that the mechanical
+> causes listed above (crossings, flattened tiers, scattered siblings) have been eliminated.
 
 Links are also **colour-coded by meaning**: WAN (red), firewall (orange), server access
 (purple), core-to-access uplink (blue), access-to-host (green).
@@ -206,7 +214,9 @@ Download `NetConfigSuite.exe` from
 [Releases](https://github.com/TMS-VD/ai-network-suite/releases) and double-click.
 Or build it yourself (see below).
 
-### Verify without an API key
+### First run: verify without an API key
+
+You can verify that the program itself works without any API key, using offline fast mode:
 
 ```powershell
 .\.venv\Scripts\python main.py --offline --input "两台PC连到交换机，划分VLAN 10"
@@ -255,6 +265,14 @@ ai-network-suite-gui        # GUI
 > (`ISP1`, `FW1`, `CoreSW`, `SW1`, `PC1`…). Role detection understands both Chinese and
 > English keywords (`防火墙`/`firewall`, `汇聚`/`agg`).
 
+### Notes on reading a topology → generating configs
+
+- Supports `.pkt` (8.2.0.0162) and plain-text `.xml`.
+- Non-network devices (e.g. power distribution devices) are marked and excluded from
+  configuration generation automatically.
+- The output is a **complete per-device running-config** — paste it straight into the
+  device CLI in Packet Tracer.
+
 ---
 
 ## Configuration file location
@@ -274,6 +292,58 @@ Priority: `config.json` > environment variables > `.env` > built-in defaults.
 | `AI_NETWORK_SUITE_LOG_LEVEL` | log level | `INFO` |
 | `AI_NETWORK_SUITE_LOG_FILE` | log file path | frozen: next to the exe; source: stderr |
 | `AI_NETWORK_SUITE_CONFIG_DIR` | directory holding `config.json` | see table above |
+
+---
+
+## Project structure
+
+```
+ai-network-suite/
+├── src/ai_network_suite/          # the package (single implementation)
+│   ├── __init__.py                # version
+│   ├── __main__.py                # python -m ai_network_suite
+│   ├── paths.py                   # resource/data directory resolution (single entry point)
+│   ├── app_config.py              # config.json read/write (atomic)
+│   ├── logging_setup.py           # logging + secret redaction
+│   ├── xml_safe.py                # hardened XML parsing (defusedxml)
+│   ├── spec_contract.py           # topology-spec structure contract (locatable errors)
+│   ├── roles.py                   # device role detection (single source of truth)
+│   ├── layout.py                  # layered layout engine
+│   ├── topology_builder.py        # spec -> .pkt
+│   ├── topology_reader.py         # .pkt -> topology summary
+│   ├── topology_quality.py        # sanity checks + deterministic repair
+│   ├── pkt_crypto.py              # .pkt encrypt/decrypt bridge
+│   ├── _vendor.py                 # vendored Unpacket import bridge
+│   ├── nlp_parser.py              # LLM I/O (retry / truncation detection / robust JSON)
+│   ├── pipeline.py                # business pipelines (shared by CLI and GUI)
+│   ├── cli_generator.py           # offline IOS configuration generation
+│   ├── api_providers.py           # API provider registry
+│   ├── models.py                  # Pydantic models
+│   ├── topology_scenarios.py      # scenario prompt templates
+│   ├── gui_app.py                 # desktop GUI + self-test modes
+│   ├── main.py                    # command-line entry point
+│   ├── collect_templates.py       # device-template collection tool
+│   └── resources/                 # runtime assets (shipped with the package)
+│       ├── skeleton_82.pkt        # CPT 8.2 skeleton
+│       ├── templates/             # device template bank
+│       └── fixtures/              # real CPT-format compatibility fixture (self-test)
+├── tests/                         # 346 tests
+├── scripts/                       # reproducible screenshot + read-only-dir verification
+├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
+├── docs/                          # detailed documentation
+├── samples/                       # example specs
+├── gui_app.py / main.py           # thin root launchers (keep the old usage working)
+├── pyproject.toml                 # metadata + tool config (single source of dependencies)
+├── NetConfigSuite.spec            # PyInstaller config (single source of packaging params)
+├── build_exe.ps1                  # one-command build + two-level self-test
+└── .github/                       # CI and issue/PR templates
+```
+
+See [`docs/FILES.md`](docs/FILES.md) for a per-file description of responsibilities.
+
+> **About the root `gui_app.py` / `main.py`**: they are thin launchers containing no
+> business logic. They exist so that the older `python gui_app.py` usage keeps working;
+> they are equivalent to `python -m ai_network_suite`.
 
 ---
 
@@ -326,12 +396,34 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 342 tests pass · coverage 86% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 346 tests pass · coverage 86% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
 CI runs the same four checks on **ubuntu-latest and windows-latest × Python 3.10/3.11/3.12**.
 GUI tests skip automatically in headless environments.
+
+---
+
+## Extending device templates
+
+The template bank (`src/ai_network_suite/resources/templates/`) decides which device models
+can be generated. To add a model (ASA firewall, printer, wireless controller, …):
+
+1. In Packet Tracer, build a minimal topology containing only the target device —
+   using a CPT version **of the same generation** as the skeleton — and save it as `.pkt`.
+2. Run the collection tool:
+
+```powershell
+.\.venv\Scripts\python -m ai_network_suite.collect_templates 你的文件.pkt
+# equivalent: python -m ai_network_suite.collect_templates 你的文件.pkt --out <dir>
+```
+
+3. The generated `resources/templates/<model>.xml` is picked up by the template bank
+   automatically.
+
+> If a model is missing at generation time, the program skips that device, tells you about
+> it, and keeps going — it does not abort the whole run.
 
 ---
 
@@ -360,6 +452,21 @@ GUI tests skip automatically in headless environments.
   **empty** value: a non-empty placeholder would make the program believe a key is
   configured and skip the friendly guard, leaving you with an opaque auth failure.
 - Check that you saved the config in the GUI and the actual `config.json` location.
+
+### Generation seems slow / the spinner never stops
+
+- Generating configs for a large topology (many VLANs and devices) can take longer than
+  3 minutes. The GUI shows a slow-operation hint and **does not freeze**.
+- Errors are shown in the output pane — nothing fails silently.
+- On an unstable network, 429/5xx responses are retried automatically (1s/2s/4s backoff).
+  If it ultimately fails, the message includes diagnostics for your configuration.
+
+### I want to verify the program without an API key
+
+```powershell
+.\.venv\Scripts\python main.py --offline --input "两台PC连到交换机，划分VLAN 10"
+.\dist\NetConfigSuite.exe --selftest
+```
 
 ### Where are the logs?
 
@@ -407,13 +514,44 @@ gates and the **non-negotiable `.pkt` format constraints**.
 
 ## License
 
-**Apache License 2.0** — see [`LICENSE`](LICENSE). Copyright 2026 TMS-VD.
+**Apache License 2.0** — see [`LICENSE`](LICENSE).
 
-Third-party components (vendored sources, bundled dependencies, CPT-derived assets) are
-documented in **[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)**, notably
-[Unpacket](https://github.com/Punkcake21/Unpacket) (MIT) and the Twofish implementation
-by Bjorn Edstrom / Dr Brian Gladman.
+```
+Copyright 2026 TMS-VD
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+```
+
+See [`NOTICE`](NOTICE) for the project notice.
+
+### Third-party components
+
+The project redistributes several third-party components (vendored sources, dependencies
+bundled into the exe, CPT-derived assets). Their origin, version, licence and copyright
+holder are declared in **[`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)**; the main ones:
+
+| Component | Licence | Copyright |
+| --- | --- | --- |
+| [Unpacket](https://github.com/Punkcake21/Unpacket) (`tools/unpacket/`) | MIT | © 2026 Punkcake21 |
+| Pure-Python Twofish (`tools/unpacket/Decipher/twofish.py`) | per the licence header in the source file | Bjorn Edstrom (2007), derived from Dr Brian Gladman (1999) |
+| Cisco Packet Tracer device/topology-derived assets (`resources/`) | — | Cisco Systems, Inc. (trademark) |
+
+### Trademarks & non-affiliation
 
 > Cisco Packet Tracer and all related trademarks are the property of Cisco Systems, Inc.
 > This project is not affiliated with, authorized, sponsored, or endorsed by Cisco
 > Systems, Inc. Assets are used for educational, research, and interoperability purposes.
+
+---
+
+## Acknowledgements
+
+- [Unpacket](https://github.com/Punkcake21/Unpacket) — pure-Python `.pkt` decryption and
+  repacking; its reverse engineering is what makes it possible to work with Packet Tracer
+  files at all.
+- Bjorn Edstrom and Dr Brian Gladman — the Python/C reference implementations of Twofish.
+- [ttkbootstrap](https://github.com/israel-dryer/ttkbootstrap) — GUI theming.

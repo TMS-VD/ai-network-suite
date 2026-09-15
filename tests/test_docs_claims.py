@@ -418,5 +418,62 @@ class TestVersionConsistency(unittest.TestCase):
         self.assertIn('version = { attr = "ai_network_suite.__version__" }', text)
 
 
+class TestEnglishReadmeParity(unittest.TestCase):
+    """`README.en.md` 声称"与中文版信息等价"，这条把该声明变成可验证断言。
+
+    标题是译文、没法逐字比较，因此比较三类**事实**：
+
+    * 结构：两边的二/三级标题数量一一对应（少一节就说明漏译）；
+    * 事实：版本号、测试数、覆盖率、门禁阈值、布局指标、CI 矩阵；
+    * 命令：四条门禁命令与两个子模式参数必须逐字出现。
+
+    中文版新增内容而忘记同步英文版时，这里会直接失败。
+    """
+
+    FACTS: ClassVar[tuple[str, ...]] = (
+        "0.2.1",
+        "86%",
+        "fail_under = 80",
+        "466.7 px",
+        "≤0.05 px",
+        "440 px",
+        "**0 px**",
+        "ubuntu-latest",
+        "windows-latest",
+        "3.10",
+        "3.11",
+        "3.12",
+        "ruff check .",
+        "ruff format --check .",
+        "mypy src/ai_network_suite",
+        "pytest --cov",
+        "--offline",
+        "--selftest",
+        "--gui-smoke",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        cls.zh = (REPO / "README.md").read_text(encoding="utf-8")
+        cls.en = (REPO / "README.en.md").read_text(encoding="utf-8")
+        # 测试数动态取值：避免"补测试 → 忘了改这里的期望值"造成二次维护
+        cls.facts = (*cls.FACTS, str(_count_test_methods()))
+
+    def test_section_counts_match(self):
+        zh_sections = re.findall(r"^#{2,3} ", self.zh, re.MULTILINE)
+        en_sections = re.findall(r"^#{2,3} ", self.en, re.MULTILINE)
+        self.assertEqual(
+            len(en_sections),
+            len(zh_sections),
+            "英文 README 的章节数与中文版不一致（疑似漏译整节）",
+        )
+
+    def test_every_fact_appears_in_both(self):
+        missing_zh = [f for f in self.facts if f not in self.zh]
+        missing_en = [f for f in self.facts if f not in self.en]
+        self.assertEqual(missing_zh, [], f"中文 README 缺少这些事实: {missing_zh}")
+        self.assertEqual(missing_en, [], f"英文 README 缺少这些事实（信息不等价）: {missing_en}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
