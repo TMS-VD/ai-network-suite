@@ -53,14 +53,14 @@ def ensure_importable() -> None:
 
 def _import_decipher() -> Any:
     ensure_importable()
-    from Decipher.pt_crypto import decrypt_pkt  # type: ignore[import-not-found]
+    from Decipher.pt_crypto import decrypt_pkt
 
     return decrypt_pkt
 
 
 def _import_repacket() -> Any:
     ensure_importable()
-    from repacket import (  # type: ignore[import-not-found]
+    from repacket import (
         compress_qt,
         encrypt_pkt,
         obf_stage1,

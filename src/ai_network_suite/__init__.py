@@ -13,7 +13,7 @@ requests 等依赖）。需要具体能力请直接导入子模块，例如::
 
 from __future__ import annotations
 
-__all__ = ["__version__", "__title__"]
+__all__ = ["__title__", "__version__"]
 
 __title__ = "ai-network-suite"
 __version__ = "0.2.0"

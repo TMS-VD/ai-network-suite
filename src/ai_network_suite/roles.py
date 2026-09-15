@@ -45,8 +45,8 @@ __all__ = [
     "is_edge",
     "is_firewall",
     "is_l3_switch",
-    "layout_tier",
     "l3_switch_models",
+    "layout_tier",
 ]
 
 # ---------------------------------------------------------------------------

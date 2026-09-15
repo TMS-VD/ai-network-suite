@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 
 from . import topology_builder as tb
@@ -23,7 +22,9 @@ if hasattr(sys.stdout, "reconfigure"):
 def main() -> None:
     parser = argparse.ArgumentParser(description="从 CPT 8.2 .pkt 提取设备模板")
     parser.add_argument("pkt", help="真实 CPT 8.2 格式的 .pkt 文件路径")
-    parser.add_argument("--out", default=tb._TEMPLATES_DIR, help="模板输出目录（默认 resources/templates）")
+    parser.add_argument(
+        "--out", default=tb._TEMPLATES_DIR, help="模板输出目录（默认 resources/templates）"
+    )
     args = parser.parse_args()
 
     written = tb.export_device_templates(args.pkt, out_dir=args.out)

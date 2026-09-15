@@ -15,9 +15,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
+import re
 import shutil
 import sys
 import tempfile
@@ -27,17 +29,35 @@ import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import ttkbootstrap as tb
-from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, X, YES
+from ttkbootstrap.constants import BOTH, END, LEFT, RIGHT, YES, X
 
-from . import api_providers
-from . import app_config
-from . import cli_generator
-from . import nlp_parser
-from . import paths
-from . import topology_builder
-from . import topology_quality
-from . import topology_reader
-from . import topology_scenarios
+from . import (
+    api_providers,
+    app_config,
+    cli_generator,
+    layout,
+    logging_setup,
+    nlp_parser,
+    paths,
+    pipeline,
+    topology_builder,
+    topology_reader,
+    topology_scenarios,
+)
+
+_log = logging_setup.get_logger(__name__)
+
+
+def _safe_filename(name: str, fallback: str = "device") -> str:
+    """把设备名消毒为安全的文件名主干。
+
+    设备名来自 LLM 输出，可能包含路径分隔符或 ``..``，直接拼进路径会造成
+    目录穿越（写到用户所选目录之外）。此处与 ``topology_builder`` 的模板导出
+    采用同一策略，保持全项目一致（REQ-D-10）。
+    """
+    cleaned = re.sub(r"[^\w.\-]+", "_", name or "", flags=re.UNICODE).strip("._")
+    return cleaned or fallback
+
 
 APP_TITLE = "AI 网络拓扑一体化工具"
 APP_SUBTITLE = "NetConfigSuite · ① 生成拓扑(.pkt)  ② 读取拓扑生成配置指令"
@@ -45,6 +65,13 @@ THEME = "darkly"
 OUT_FONT = ("Consolas", 10)
 UI_FONT = "Microsoft YaHei UI"
 DEFAULT_TOPO_OUT = os.path.join("out", "topology.pkt")
+
+#: 界面展示名 → 布局策略标识（REQ-C-12）
+_LAYOUT_LABELS: dict[str, str] = {
+    "hierarchical": "分层（推荐，符合网络层次）",
+    "grid": "旧版 3 列网格",
+}
+_LAYOUT_STRATEGIES: dict[str, str] = {v: k for k, v in _LAYOUT_LABELS.items()}
 
 
 class NetConfigGenApp:
@@ -57,8 +84,8 @@ class NetConfigGenApp:
         self._configure_styles()
         self._build_header()
         self._build_api_frame()
-        self._build_topo_frame()   # ① 生成拓扑（上）
-        self._build_cfg_frame()    # ② 生成配置指令（下）
+        self._build_topo_frame()  # ① 生成拓扑（上）
+        self._build_cfg_frame()  # ② 生成配置指令（下）
         self._build_statusbar()
         self._build_output_frame()
 
@@ -72,8 +99,12 @@ class NetConfigGenApp:
         self._busy_cfg_start = 0.0
         self._busy_topo_phase = ""
         self._busy_cfg_phase = ""
+        # 轻量操作的 busy 保护（评估缺陷 F-21：连点会无限开线程并消耗配额）
+        self._testing_connection = False
+        self._refreshing_models = False
         self._warned_slow = False
         self._tick_after = None
+        self._layout_strategy = layout.LayoutOptions().strategy
 
     # ---------- 样式 ----------
     def _configure_styles(self):
@@ -89,8 +120,12 @@ class NetConfigGenApp:
     def _build_header(self):
         header = tb.Frame(self.root, padding=(14, 10))
         header.pack(fill=X)
-        tb.Label(header, text=APP_TITLE, style="Title.TLabel", bootstyle="inverse-primary").pack(side=LEFT)
-        tb.Label(header, text=APP_SUBTITLE, style="Subtitle.TLabel", bootstyle="secondary").pack(side=LEFT, padx=(10, 0))
+        tb.Label(header, text=APP_TITLE, style="Title.TLabel", bootstyle="inverse-primary").pack(
+            side=LEFT
+        )
+        tb.Label(header, text=APP_SUBTITLE, style="Subtitle.TLabel", bootstyle="secondary").pack(
+            side=LEFT, padx=(10, 0)
+        )
         self.badge_var = tk.StringVar(value="● 就绪")
         tb.Label(header, textvariable=self.badge_var, bootstyle="success").pack(side=RIGHT)
 
@@ -107,8 +142,11 @@ class NetConfigGenApp:
         tb.Label(frame, text="提供商").grid(row=0, column=0, sticky="w")
         self.provider_var = tk.StringVar()
         self.provider_box = tb.Combobox(
-            frame, textvariable=self.provider_var, values=api_providers.provider_names(),
-            state="readonly", width=22,
+            frame,
+            textvariable=self.provider_var,
+            values=api_providers.provider_names(),
+            state="readonly",
+            width=22,
         )
         self.provider_box.grid(row=0, column=1, sticky="w", padx=8)
         self.provider_box.bind("<<ComboboxSelected>>", self._on_provider_change)
@@ -117,7 +155,9 @@ class NetConfigGenApp:
         self.model_var = tk.StringVar()
         self.model_box = tb.Combobox(frame, textvariable=self.model_var, width=26)
         self.model_box.grid(row=0, column=3, sticky="w", padx=8)
-        self.refresh_models_btn = tb.Button(frame, text="刷新模型", bootstyle="secondary-outline", command=self._refresh_models)
+        self.refresh_models_btn = tb.Button(
+            frame, text="刷新模型", bootstyle="secondary-outline", command=self._refresh_models
+        )
         self.refresh_models_btn.grid(row=0, column=4, sticky="w", padx=2)
 
         tb.Label(frame, text="服务地址").grid(row=1, column=0, sticky="w", pady=(10, 0))
@@ -125,14 +165,22 @@ class NetConfigGenApp:
         self.api_base_entry = tb.Entry(frame, textvariable=self.api_base_var, width=40)
         self.api_base_entry.grid(row=1, column=1, sticky="we", padx=8, pady=(10, 0))
 
-        tb.Label(frame, text="API Key").grid(row=1, column=2, sticky="w", padx=(16, 0), pady=(10, 0))
+        tb.Label(frame, text="API Key").grid(
+            row=1, column=2, sticky="w", padx=(16, 0), pady=(10, 0)
+        )
         self.api_key_var = tk.StringVar(value=self.cfg.get("api_key", ""))
-        tb.Entry(frame, textvariable=self.api_key_var, width=30, show="•").grid(row=1, column=3, sticky="we", padx=8, pady=(10, 0))
+        tb.Entry(frame, textvariable=self.api_key_var, width=30, show="•").grid(
+            row=1, column=3, sticky="we", padx=8, pady=(10, 0)
+        )
 
         btns = tb.Frame(frame)
         btns.grid(row=2, column=0, columnspan=5, sticky="w", pady=(10, 0))
-        tb.Button(btns, text="测试连接", bootstyle="success", command=self.test_connection).pack(side=LEFT, padx=(0, 8))
-        tb.Button(btns, text="保存配置", bootstyle="primary", command=self.save_config).pack(side=LEFT)
+        tb.Button(btns, text="测试连接", bootstyle="success", command=self.test_connection).pack(
+            side=LEFT, padx=(0, 8)
+        )
+        tb.Button(btns, text="保存配置", bootstyle="primary", command=self.save_config).pack(
+            side=LEFT
+        )
 
     def _build_topo_frame(self):
         """① 生成拓扑（上）：自然语言 -> 带配置的 .pkt。"""
@@ -143,9 +191,11 @@ class NetConfigGenApp:
         tb.Label(frame, text="场景模板").grid(row=0, column=0, sticky="w")
         self.scenario_var = tk.StringVar(value=topology_scenarios.DEFAULT_SCENARIO)
         scenario_box = tb.Combobox(
-            frame, textvariable=self.scenario_var,
+            frame,
+            textvariable=self.scenario_var,
             values=[s[0] for s in topology_scenarios.SCENARIOS],
-            state="readonly", width=30,
+            state="readonly",
+            width=30,
         )
         scenario_box.grid(row=0, column=1, sticky="w", padx=8)
         scenario_box.bind("<<ComboboxSelected>>", self._on_scenario_selected)
@@ -160,15 +210,45 @@ class NetConfigGenApp:
 
         tb.Label(frame, text="输出路径").grid(row=2, column=0, sticky="w", pady=(6, 0))
         self.topo_out_var = tk.StringVar(value=DEFAULT_TOPO_OUT)
-        tb.Entry(frame, textvariable=self.topo_out_var).grid(row=2, column=1, sticky="we", padx=8, pady=(6, 0))
-        tb.Button(frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo_out).grid(row=2, column=2, padx=2, pady=(6, 0))
-        tb.Button(frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_out).grid(row=2, column=3, padx=2, pady=(6, 0))
+        tb.Entry(frame, textvariable=self.topo_out_var).grid(
+            row=2, column=1, sticky="we", padx=8, pady=(6, 0)
+        )
+        tb.Button(
+            frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo_out
+        ).grid(row=2, column=2, padx=2, pady=(6, 0))
+        tb.Button(
+            frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_out
+        ).grid(row=2, column=3, padx=2, pady=(6, 0))
 
-        self.gen_topo_btn = tb.Button(frame, text="生成拓扑", bootstyle="success", width=14, command=self.on_gen_topo)
-        self.gen_topo_btn.grid(row=1, column=3, rowspan=2, padx=(12, 0), sticky="ns")
-        self.topo_progress = tb.Progressbar(frame, mode="indeterminate", bootstyle="success-striped")
-        self.topo_progress.grid(row=3, column=1, sticky="we", padx=8, pady=(6, 0))
+        # 布局策略（REQ-C-12）：默认分层（符合网络层次结构）；旧版 3 列网格保留为降级选项
+        tb.Label(frame, text="布局").grid(row=3, column=0, sticky="w", pady=(6, 0))
+        self.layout_var = tk.StringVar(value=_LAYOUT_LABELS[layout.LayoutOptions().strategy])
+        layout_box = tb.Combobox(
+            frame,
+            textvariable=self.layout_var,
+            values=list(_LAYOUT_LABELS.values()),
+            state="readonly",
+            width=30,
+        )
+        layout_box.grid(row=3, column=1, sticky="w", padx=8, pady=(6, 0))
+        tb.Label(
+            frame, text="分层=按 ISP→防火墙→核心→接入→主机 自动排布（推荐）", bootstyle="secondary"
+        ).grid(row=3, column=2, columnspan=2, sticky="w", padx=8, pady=(6, 0))
+
+        self.gen_topo_btn = tb.Button(
+            frame, text="生成拓扑", bootstyle="success", width=14, command=self.on_gen_topo
+        )
+        self.gen_topo_btn.grid(row=1, column=3, rowspan=3, padx=(12, 0), sticky="ns")
+        self.topo_progress = tb.Progressbar(
+            frame, mode="indeterminate", bootstyle="success-striped"
+        )
+        self.topo_progress.grid(row=4, column=1, sticky="we", padx=8, pady=(6, 0))
         self.topo_progress.grid_remove()
+
+    def _current_layout_options(self) -> layout.LayoutOptions:
+        """由界面选择构造布局参数（在主线程读取 Tk 变量）。"""
+        strategy = _LAYOUT_STRATEGIES.get(self.layout_var.get(), "hierarchical")
+        return layout.LayoutOptions(strategy=strategy)
 
     def _on_scenario_selected(self, _event=None):
         """场景模板选中 -> 填充需求描述（自定义则清空）。"""
@@ -187,48 +267,88 @@ class NetConfigGenApp:
         tb.Label(frame, text="拓扑文件").grid(row=0, column=0, sticky="w")
         self.topo_var = tk.StringVar()
         tb.Entry(frame, textvariable=self.topo_var).grid(row=0, column=1, sticky="we", padx=8)
-        tb.Button(frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo).grid(row=0, column=2, padx=2)
-        tb.Button(frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_with_system).grid(row=0, column=3, padx=2)
-        self.topo_info_var = tk.StringVar(value="支持 .pkt / .xml（不选则进入快速模式：本地离线演示）")
-        tb.Label(frame, textvariable=self.topo_info_var, bootstyle="secondary").grid(row=1, column=1, sticky="w", padx=8, pady=(2, 0))
+        tb.Button(
+            frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo
+        ).grid(row=0, column=2, padx=2)
+        tb.Button(
+            frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_with_system
+        ).grid(row=0, column=3, padx=2)
+        self.topo_info_var = tk.StringVar(
+            value="支持 .pkt / .xml（不选则进入快速模式：本地离线演示）"
+        )
+        tb.Label(frame, textvariable=self.topo_info_var, bootstyle="secondary").grid(
+            row=1, column=1, sticky="w", padx=8, pady=(2, 0)
+        )
 
         tb.Label(frame, text="配置需求").grid(row=2, column=0, sticky="nw", pady=(8, 0))
         self.req_text = tb.Text(frame, width=70, height=2, font=(UI_FONT, 10))
         self.req_text.grid(row=2, column=1, sticky="we", padx=8, pady=(8, 0))
         self.req_text.insert("1.0", "例如：为所有交换机划分VLAN 10，把PC划入，配置路由器使全网互通")
 
-        self.gen_cfg_btn = tb.Button(frame, text="生成配置", bootstyle="primary", width=14, command=self.on_gen_cfg)
+        self.gen_cfg_btn = tb.Button(
+            frame, text="生成配置", bootstyle="primary", width=14, command=self.on_gen_cfg
+        )
         self.gen_cfg_btn.grid(row=0, column=3, rowspan=3, padx=(12, 0), sticky="ns")
         self.cfg_progress = tb.Progressbar(frame, mode="indeterminate", bootstyle="info-striped")
         self.cfg_progress.grid(row=3, column=1, sticky="we", padx=8, pady=(6, 0))
         self.cfg_progress.grid_remove()
 
     def _build_output_frame(self):
-        frame = tb.Labelframe(self.root, text="  输出（两功能共用）  ", padding=12, bootstyle="info")
+        frame = tb.Labelframe(
+            self.root, text="  输出（两功能共用）  ", padding=12, bootstyle="info"
+        )
         frame.pack(fill=BOTH, expand=YES, padx=14, pady=(0, 8))
         frame.columnconfigure(0, weight=1)
 
-        self.out_text = tb.ScrolledText(frame, wrap="none", font=OUT_FONT, height=14,
-                                        background="#1e1e2e", foreground="#e6e6e6",
-                                        insertbackground="#ffffff", selectbackground="#3b3b4f", relief="flat")
+        self.out_text = tb.ScrolledText(
+            frame,
+            wrap="none",
+            font=OUT_FONT,
+            height=14,
+            background="#1e1e2e",
+            foreground="#e6e6e6",
+            insertbackground="#ffffff",
+            selectbackground="#3b3b4f",
+            relief="flat",
+        )
         self.out_text.grid(row=0, column=0, sticky="nsew")
         frame.rowconfigure(0, weight=1)
 
         btns = tb.Frame(frame)
         btns.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        tb.Button(btns, text="复制全部", bootstyle="info-outline", command=self.copy_output).pack(side=LEFT, padx=(0, 8))
-        tb.Button(btns, text="导出配置 .txt（按设备）", bootstyle="primary-outline", command=self.export_configs).pack(side=LEFT, padx=(0, 8))
-        tb.Button(btns, text="清空", bootstyle="secondary-outline", command=lambda: self.out_text.delete("1.0", END)).pack(side=LEFT)
+        tb.Button(btns, text="复制全部", bootstyle="info-outline", command=self.copy_output).pack(
+            side=LEFT, padx=(0, 8)
+        )
+        tb.Button(
+            btns,
+            text="导出配置 .txt（按设备）",
+            bootstyle="primary-outline",
+            command=self.export_configs,
+        ).pack(side=LEFT, padx=(0, 8))
+        tb.Button(
+            btns,
+            text="清空",
+            bootstyle="secondary-outline",
+            command=lambda: self.out_text.delete("1.0", END),
+        ).pack(side=LEFT)
         tb.Label(btns, text="两个功能独立执行，互不影响。", bootstyle="secondary").pack(side=RIGHT)
 
     def _build_statusbar(self):
         self.status_var = tk.StringVar(value="就绪")
-        bar = tb.Label(self.root, textvariable=self.status_var, bootstyle="secondary", anchor="w", padding=(12, 6))
+        bar = tb.Label(
+            self.root,
+            textvariable=self.status_var,
+            bootstyle="secondary",
+            anchor="w",
+            padding=(12, 6),
+        )
         bar.pack(side="bottom", fill=X, padx=14, pady=(0, 10))
 
     # ---------- 提供商 / 模型联动 ----------
     def _load_provider_from_config(self):
-        provider_id = self.cfg.get("provider") or api_providers.infer_provider(self.cfg.get("api_base", ""))
+        provider_id = self.cfg.get("provider") or api_providers.infer_provider(
+            self.cfg.get("api_base", "")
+        )
         provider = api_providers.provider_by_id(provider_id)
         if not provider:
             provider = api_providers.provider_by_id(api_providers.PROVIDER_DEFAULT)
@@ -262,12 +382,23 @@ class NetConfigGenApp:
         provider = api_providers.provider_by_name(self.provider_var.get())
         if not provider or not provider.get("dynamic"):
             return
+        # busy 保护：否则连点会不断新开线程并反复消耗 API 配额（评估缺陷 F-21）
+        if self._refreshing_models:
+            self.status_var.set("模型列表刷新中，请稍候…")
+            return
+        self._refreshing_models = True
         self.status_var.set("正在拉取本地模型列表…")
-        threading.Thread(target=self._work_refresh_models, args=(provider["id"],), daemon=True).start()
+        threading.Thread(
+            target=self._work_refresh_models, args=(provider["id"],), daemon=True
+        ).start()
 
     def _work_refresh_models(self, provider_id: str):
-        models = api_providers.models_for(provider_id)
-        self.q.put(("models", (provider_id, models)))
+        try:
+            models = api_providers.models_for(provider_id)
+            self.q.put(("models", (provider_id, models)))
+        except Exception as exc:
+            _log.error("拉取模型列表失败: %s", exc)
+            self.q.put(("model_err", str(exc)))
 
     # ---------- API 设置 ----------
     def _current_api_cfg(self) -> dict:
@@ -290,22 +421,35 @@ class NetConfigGenApp:
 
     def test_connection(self):
         cfg = self._current_api_cfg()
+        # busy 保护（REQ-D-04 的配套项）：连点不应无限开线程并重复消耗配额
+        if self._testing_connection:
+            self.status_var.set("连接测试进行中，请稍候…")
+            return
+        self._testing_connection = True
         self.status_var.set("正在测试连接…")
         threading.Thread(target=self._work_test_connection, args=(cfg,), daemon=True).start()
 
     def _work_test_connection(self, cfg: dict):
         try:
             content = nlp_parser._chat(
-                [{"role": "user", "content": "只回复两个字：正常"}], cfg, timeout=30, max_tokens=1, json_mode=False
+                [{"role": "user", "content": "只回复两个字：正常"}],
+                cfg,
+                timeout=30,
+                max_tokens=1,
+                json_mode=False,
             )
             self.q.put(("status", f"✓ 测试连接成功（模型响应: {content.strip()!r}）"))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
+            _log.error("连接测试失败: %s", exc)
             self.q.put(("err", f"测试连接失败: {exc}"))
+        finally:
+            self._testing_connection = False
 
     # ---------- ① 生成拓扑 ----------
     def _browse_topo_out(self):
         path = filedialog.asksaveasfilename(
-            title="保存生成的拓扑", defaultextension=".pkt",
+            title="保存生成的拓扑",
+            defaultextension=".pkt",
             initialfile=os.path.basename(self.topo_out_var.get() or "topology.pkt"),
             filetypes=[("Packet Tracer 拓扑", "*.pkt")],
         )
@@ -318,9 +462,9 @@ class NetConfigGenApp:
             messagebox.showinfo("未生成", "请先执行“生成拓扑”，或选择已存在的输出文件。")
             return
         try:
-            os.startfile(path)  # noqa: S606
+            os.startfile(path)
             self.status_var.set(f"已用系统默认程序打开: {path}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("打开失败", str(exc))
 
     def on_gen_topo(self):
@@ -344,36 +488,24 @@ class NetConfigGenApp:
         self.topo_progress.grid()
         self.topo_progress.start(12)
         self._tick_busy()
-        threading.Thread(target=self._work_gen_topo, args=(req, out_path, cfg), daemon=True).start()
+        threading.Thread(
+            target=self._work_gen_topo,
+            args=(req, out_path, cfg, self._current_layout_options()),
+            daemon=True,
+        ).start()
 
-    def _work_gen_topo(self, req: str, out_path: str, cfg: dict):
+    def _work_gen_topo(self, req: str, out_path: str, cfg: dict, layout_options=None):
         try:
-            self._busy_topo_phase = "调用 DeepSeek 生成拓扑规格…"
-            spec = nlp_parser.generate_topology_spec(req, config=cfg)
-            # 确定性拓扑修复（修正 LLM 布线错误：防环路、主机改接接入交换机）
-            spec = topology_quality.sanitize_topology(spec)
-            # 无模板设备类型优雅降级（如未导入模板的型号跳过并告警）
-            missing = [d["name"] for d in spec["devices"] if not topology_builder.has_template(d["type"])]
-            if missing:
-                types = {d["name"]: d["type"] for d in spec["devices"]}
-                spec = topology_builder.drop_devices(spec, missing)
-                spec.setdefault("warnings", []).append(
-                    f"以下设备因缺少模板已跳过: {', '.join(f'{n}({types[n]})' for n in missing)}；"
-                    "可用 collect_templates.py 从真实 CPT 8.2 文件导入对应型号模板后重新生成"
-                )
-            self._busy_topo_phase = "构建并加密 .pkt…"
-            topology_builder.build_pkt(spec, out_path=out_path)
-            lines = ["【拓扑生成成功】", f"已生成: {os.path.abspath(out_path)}"]
-            for w in spec.get("warnings", []):
-                lines.append(f"[提示] {w}")
-            quality = topology_quality.check_topology_quality(spec)
-            if quality:
-                lines += ["", "【架构质量建议】"]
-                lines += [f"  - {q}" for q in quality]
-            lines += ["", "【拓扑规格 JSON】", json.dumps({k: v for k, v in spec.items() if k != "warnings"}, ensure_ascii=False, indent=2)]
-            lines += ["", "【下一步】在 Cisco Packet Tracer 中打开该 .pkt，即可看到拓扑与已注入的设备配置。"]
-            self.q.put(("topo_ok", "\n".join(lines), spec))
-        except Exception as exc:  # noqa: BLE001
+            result = pipeline.generate_topology(
+                req,
+                out_path,
+                config=cfg,
+                layout_options=layout_options,
+                progress=lambda msg: setattr(self, "_busy_topo_phase", msg),
+            )
+            self.q.put(("topo_ok", "\n".join(result.summary_lines()), result.spec))
+        except Exception as exc:
+            _log.error("拓扑生成失败: %s", exc, exc_info=True)
             self.q.put(("topo_err", str(exc)))
 
     # ---------- ② 生成配置指令 ----------
@@ -395,9 +527,9 @@ class NetConfigGenApp:
             messagebox.showerror("文件不存在", f"找不到文件:\n{topo}")
             return
         try:
-            os.startfile(topo)  # noqa: S606
+            os.startfile(topo)
             self.status_var.set(f"已用系统默认程序打开: {topo}")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             messagebox.showerror("打开失败", str(exc))
 
     def on_gen_cfg(self):
@@ -413,6 +545,10 @@ class NetConfigGenApp:
         if not cfg["api_base"]:
             messagebox.showwarning("缺少服务地址", "请填写服务地址（API Base）。")
             return
+        # 关键：provider_id 必须在**主线程**读取（它来自 Tk 变量），
+        # 再随参数传入工作线程。此前工作线程里调 self._current_provider_id()
+        # 直接读 Tk StringVar，违反 tkinter 线程规则（评估缺陷 F-08/REQ-D-04）。
+        provider_id = self._current_provider_id()
         self.gen_cfg_btn.config(state="disabled")
         self._busy_cfg = True
         self._busy_cfg_start = time.time()
@@ -421,34 +557,51 @@ class NetConfigGenApp:
         self.cfg_progress.grid()
         self.cfg_progress.start(12)
         self._tick_busy()
-        threading.Thread(target=self._work_gen_cfg, args=(topo, req, cfg), daemon=True).start()
+        threading.Thread(
+            target=self._work_gen_cfg, args=(topo, req, cfg, provider_id), daemon=True
+        ).start()
 
-    def _work_gen_cfg(self, topo: str, req: str, cfg: dict):
+    def _persist_worker_config(self, cfg: dict, provider_id: str) -> None:
+        """在工作线程中持久化 API 配置。
+
+        只使用**传入的参数**（cfg / provider_id），不触碰任何 Tk 对象或共享实例状态，
+        因此不构成跨线程界面访问。失败不致命（配置无法落盘不应中断生成流程）。
+        """
+        merged = dict(cfg)
+        merged["provider"] = provider_id
         try:
-            self.cfg.update(cfg)
-            self.cfg["provider"] = self._current_provider_id()
-            try:
-                app_config.save_app_config(self.cfg)
-            except OSError:
-                pass
+            app_config.save_app_config(merged)
+        except OSError as exc:
+            _log.warning("API 配置保存失败: %s", exc)
+
+    def _work_gen_cfg(self, topo: str, req: str, cfg: dict, provider_id: str):
+        try:
+            self._persist_worker_config(cfg, provider_id)
             if topo:
                 self._busy_cfg_phase = "正在解密并解析拓扑文件…"
-                data, summary = topology_reader.load_topology(topo)
-                known = [d["name"] for d in data["devices"] if d.get("configurable", True)]
-                self._busy_cfg_phase = "正在调用 DeepSeek 生成设备配置…"
                 t_llm = time.time()
-                result = nlp_parser.generate_configs_from_topology(
-                    summary, req, config=cfg, known_names=known, timeout=600, max_tokens=8192
+                result = pipeline.generate_configs(
+                    topo,
+                    req,
+                    config=cfg,
+                    progress=lambda msg: setattr(self, "_busy_cfg_phase", msg),
                 )
                 llm_secs = time.time() - t_llm
-                parts = [f"【拓扑摘要】（LLM 调用耗时 {llm_secs:.0f}s）", summary, "", "【生成的设备配置】"]
-                for dev in result["devices"]:
+                parts = [
+                    f"【拓扑摘要】（LLM 调用耗时 {llm_secs:.0f}s）",
+                    result.summary,
+                    "",
+                    "【生成的设备配置】",
+                ]
+                for dev in result.devices:
                     parts.append(f"===== {dev['name']} ({dev['type']}) =====")
-                    parts.append("\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)")
+                    parts.append(
+                        "\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)"
+                    )
                     parts.append("")
-                for w in result.get("warnings", []):
+                for w in result.warnings:
                     parts.append(f"[提示] {w}")
-                self.q.put(("cfg_ok", "\n".join(parts).rstrip(), result))
+                self.q.put(("cfg_ok", "\n".join(parts).rstrip(), {"devices": result.devices}))
             else:
                 data = nlp_parser.parse(req, offline=True)
                 cli = cli_generator.generate_cli(data)
@@ -460,7 +613,8 @@ class NetConfigGenApp:
                     + cli
                 )
                 self.q.put(("cfg_ok", text, None))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
+            _log.error("配置生成失败: %s", exc, exc_info=True)
             self.q.put(("cfg_err", str(exc)))
 
     # ---------- 输出 ----------
@@ -479,12 +633,21 @@ class NetConfigGenApp:
         out_dir = filedialog.askdirectory(title="选择导出目录（每台设备一个 .txt）")
         if not out_dir:
             return
+        exported = 0
         for dev in self.last_cfg_result["devices"]:
-            name = dev["name"]
+            # 设备名来自 LLM 输出，必须消毒后再拼路径：否则形如 "..\\x" 的名字
+            # 可以写到用户所选目录之外（评估缺陷 F-17/REQ-D-10）。
+            safe = _safe_filename(str(dev.get("name", "")))
             content = "\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)"
-            with open(os.path.join(out_dir, f"{name}.txt"), "w", encoding="utf-8") as f:
-                f.write(content + "\n")
-        self.status_var.set(f"已导出到: {out_dir}")
+            try:
+                with open(os.path.join(out_dir, f"{safe}.txt"), "w", encoding="utf-8") as f:
+                    f.write(content + "\n")
+                exported += 1
+            except OSError as exc:
+                _log.error("导出 %s 失败: %s", safe, exc)
+                messagebox.showerror("导出失败", f"{safe}: {exc}")
+                return
+        self.status_var.set(f"已导出 {exported} 个文件到: {out_dir}")
 
     # ---------- 队列轮询（UI 线程更新） ----------
     def _show_result(self, text: str, result: dict | None, is_topo: bool):
@@ -532,9 +695,11 @@ class NetConfigGenApp:
                             if models and self.model_var.get() not in models:
                                 self.model_var.set(models[0])
                             self.status_var.set(f"✓ 已刷新模型列表（{len(models)} 个）")
+                    elif kind == "model_err":
+                        self.status_var.set(f"拉取模型列表失败: {item[1]}")
                     else:
                         raise ValueError(f"未知的消息类型: {kind!r}")
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     self.out_text.insert(END, f"\n[内部错误] 处理结果失败: {exc}\n")
                     self.status_var.set("出错（详见输出区）")
                     self.badge_var.set("● 出错")
@@ -551,10 +716,9 @@ class NetConfigGenApp:
                 self.gen_cfg_btn.config(state="normal")
                 self.cfg_progress.stop()
                 self.cfg_progress.grid_remove()
-            try:
+            # 窗口销毁后 after 会抛 TclError，属预期情况
+            with contextlib.suppress(tk.TclError):
                 self._poll_after = self.root.after(120, self._poll_queue)
-            except tk.TclError:
-                pass  # 窗口已销毁
 
     def _tick_busy(self):
         """任一功能忙碌时每秒刷新状态：功能 + 阶段 + 已用时间；超时给慢速提示。"""
@@ -562,19 +726,30 @@ class NetConfigGenApp:
             return
         parts = []
         if self._busy_topo:
-            parts.append(f"生成拓扑 {int(time.time() - self._busy_topo_start)}s（{self._busy_topo_phase}）")
+            parts.append(
+                f"生成拓扑 {int(time.time() - self._busy_topo_start)}s（{self._busy_topo_phase}）"
+            )
         if self._busy_cfg:
-            parts.append(f"生成配置 {int(time.time() - self._busy_cfg_start)}s（{self._busy_cfg_phase}）")
+            parts.append(
+                f"生成配置 {int(time.time() - self._busy_cfg_start)}s（{self._busy_cfg_phase}）"
+            )
         self.status_var.set("生成中… " + " | ".join(parts))
-        if not self._warned_slow and (self._busy_topo or self._busy_cfg) and \
-                max(time.time() - self._busy_topo_start if self._busy_topo else 0,
-                    time.time() - self._busy_cfg_start if self._busy_cfg else 0) >= 180:
+        if (
+            not self._warned_slow
+            and (self._busy_topo or self._busy_cfg)
+            and max(
+                time.time() - self._busy_topo_start if self._busy_topo else 0,
+                time.time() - self._busy_cfg_start if self._busy_cfg else 0,
+            )
+            >= 180
+        ):
             self._warned_slow = True
-            self.out_text.insert(END, "\n[提示] 耗时已超过 3 分钟，可能网络/代理不畅；错误会显示在本区域，不会卡住界面。\n")
-        try:
+            self.out_text.insert(
+                END,
+                "\n[提示] 耗时已超过 3 分钟，可能网络/代理不畅；错误会显示在本区域，不会卡住界面。\n",
+            )
+        with contextlib.suppress(tk.TclError):
             self._tick_after = self.root.after(1000, self._tick_busy)
-        except tk.TclError:
-            pass
 
 
 # ---------- 自检模式（验证打包产物 / 无界面回归） ----------
@@ -656,7 +831,12 @@ def run_selftest() -> tuple[str, bool]:
                 {"name": "PC1", "type": "pc"},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"}
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                }
             ],
         }
         tmp_pkt = os.path.join(scratch, "topo.pkt")
@@ -743,12 +923,20 @@ def _enable_dpi_awareness() -> None:
             import ctypes
 
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
 
 def main() -> None:
     _enable_dpi_awareness()
+    # 日志初始化（REQ-D-08）：打包运行无控制台，自动落到应用目录的日志文件
+    log_file = logging_setup.setup_logging()
+    logging_setup.get_logger(__name__).info(
+        "启动：frozen=%s config=%s log=%s",
+        paths.is_frozen(),
+        app_config.config_path(),
+        log_file,
+    )
     if "--selftest" in sys.argv:
         report, ok = run_selftest()
         out = os.path.join(app_config.get_app_dir(), "selftest.txt")

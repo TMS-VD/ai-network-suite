@@ -23,6 +23,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -76,7 +77,7 @@ def load_app_config(path: str | Path | None = None) -> dict[str, str]:
     if not target.is_file():
         return cfg
     try:
-        with open(target, "r", encoding="utf-8") as f:
+        with open(target, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
         _log.warning("配置文件无法读取，已回退默认值：%s（%s）", target, exc)
@@ -110,9 +111,7 @@ def save_app_config(cfg: dict, path: str | Path | None = None) -> str:
         os.replace(tmp_name, target)
     except BaseException:
         # 失败时清理临时文件，不留垃圾
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_name)
-        except OSError:
-            pass
         raise
     return str(target)

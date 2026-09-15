@@ -37,8 +37,9 @@ from __future__ import annotations
 
 import itertools
 from collections import defaultdict
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any
 
 from . import roles
 
@@ -96,8 +97,13 @@ _LEGACY_GRID = {"x0": 300.0, "y0": 200.0, "dx": 280.0, "dy": 220.0, "cols": 3}
 
 def _device_fields(devices: Sequence[Mapping[str, Any]]):
     names = [str(d.get("name", "")).strip() for d in devices]
-    type_of = {n: str(d.get("type", "")).strip().lower() for n, d in zip(names, devices)}
-    model_of = {n: (str(d["model"]) if d.get("model") else None) for n, d in zip(names, devices)}
+    type_of = {
+        n: str(d.get("type", "")).strip().lower() for n, d in zip(names, devices, strict=False)
+    }
+    model_of = {
+        n: (str(d["model"]) if d.get("model") else None)
+        for n, d in zip(names, devices, strict=False)
+    }
     return names, type_of, model_of
 
 
@@ -299,7 +305,9 @@ def _assign_coordinates(
     return {n: [x[n], float(tier[n]) * opts.v_spacing] for n in x}
 
 
-def _normalize(positions: dict[str, list[float]], opts: LayoutOptions) -> dict[str, tuple[float, float]]:
+def _normalize(
+    positions: dict[str, list[float]], opts: LayoutOptions
+) -> dict[str, tuple[float, float]]:
     """整体平移至正边距并取一位小数，保证坐标非负、可比对。"""
     if not positions:
         return {}
@@ -314,7 +322,9 @@ def _normalize(positions: dict[str, list[float]], opts: LayoutOptions) -> dict[s
     return out
 
 
-def _grid_layout(devices: Sequence[Mapping[str, Any]], opts: LayoutOptions) -> dict[str, tuple[float, float]]:
+def _grid_layout(
+    devices: Sequence[Mapping[str, Any]], opts: LayoutOptions
+) -> dict[str, tuple[float, float]]:
     """重构前的 3 列网格（降级/对照用）。"""
     out: dict[str, tuple[float, float]] = {}
     for i, d in enumerate(devices):
@@ -371,7 +381,7 @@ def compute_layout(
     return _normalize(positions, opts)
 
 
-def link_style(src_role: "roles.Role", dst_role: "roles.Role") -> str:
+def link_style(src_role: roles.Role, dst_role: roles.Role) -> str:
     """按两端设备角色返回连线颜色（优先级：公网 > 防火墙 > 服务器 > 上联 > 接入）。"""
     pair = {src_role, dst_role}
     if roles.Role.INTERNET in pair:
@@ -455,14 +465,18 @@ def layout_metrics(
         "overlaps": len(overlapping_pairs(positions)),
         "tiers": len(rows),
         # 每层设备数
-        "tier_device_counts": {t: c for t, c in sorted(devices_per_tier.items())},
+        "tier_device_counts": dict(sorted(devices_per_tier.items())),
         # 每层出现过的 y 值个数；==1 表示该层严格共线（理想值）
         "tier_row_counts": {t: len(v) for t, v in sorted(rows.items())},
         "max_y_spread_in_tier": max((max(v) - min(v) for v in rows.values()), default=0.0),
         "canvas": {
-            "x": (min((p[0] for p in positions.values()), default=0.0),
-                  max((p[0] for p in positions.values()), default=0.0)),
-            "y": (min((p[1] for p in positions.values()), default=0.0),
-                  max((p[1] for p in positions.values()), default=0.0)),
+            "x": (
+                min((p[0] for p in positions.values()), default=0.0),
+                max((p[0] for p in positions.values()), default=0.0),
+            ),
+            "y": (
+                min((p[1] for p in positions.values()), default=0.0),
+                max((p[1] for p in positions.values()), default=0.0),
+            ),
         },
     }

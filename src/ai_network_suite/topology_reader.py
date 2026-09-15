@@ -19,6 +19,9 @@ import re
 import xml.etree.ElementTree as ET
 from typing import Any
 
+from defusedxml.common import DefusedXmlException
+
+from . import xml_safe
 from .pkt_crypto import decrypt_pkt_bytes
 
 # 端口类型 -> Cisco 端口名前缀
@@ -82,8 +85,16 @@ def parse_topology_xml(xml_text: str) -> dict[str, Any]:
           ],
           "links": [{"src": {"device": int, "port": str}, "dst": {"device": int, "port": str}}],
         }
+    Raises:
+        ValueError: XML 结构无法解析，或检测到危险的 XML 构造（实体膨胀 / 外部实体）。
     """
-    root = ET.fromstring(xml_text)
+    try:
+        root = xml_safe.fromstring(xml_text)
+    except ET.ParseError as exc:
+        raise ValueError(f"拓扑文件 XML 解析失败（文件可能损坏或不是 .pkt/.xml）: {exc}") from exc
+    except DefusedXmlException as exc:
+        # 用户提供的文件里出现实体展开/外部实体等构造：直接拒绝并说明原因
+        raise ValueError(f"拓扑文件包含被安全策略拒绝的 XML 构造（实体/外部实体）: {exc}") from exc
     version = (root.findtext("VERSION") or "").strip()
 
     devices: list[dict[str, Any]] = []
@@ -104,7 +115,7 @@ def parse_topology_xml(xml_text: str) -> dict[str, Any]:
         if ref_el is not None and ref_el.text:
             ref_id = ref_el.text.strip()
             if ref_id.startswith("save-ref-id:"):
-                ref_id = ref_id[len("save-ref-id:"):]
+                ref_id = ref_id[len("save-ref-id:") :]
             if ref_id:
                 ref_map[ref_id] = idx
 
@@ -125,7 +136,7 @@ def parse_topology_xml(xml_text: str) -> dict[str, Any]:
         rc_lines = []
         rc_el = dev_el.find(".//RUNNINGCONFIG")
         if rc_el is not None:
-            rc_lines = [(l.text or "").strip() for l in rc_el.findall("LINE")]
+            rc_lines = [(link.text or "").strip() for link in rc_el.findall("LINE")]
         existing_names = {p["name"] for p in ports}
         cur_iface: str | None = None
         for line in rc_lines:
@@ -160,7 +171,7 @@ def parse_topology_xml(xml_text: str) -> dict[str, Any]:
             idx = int(ref)
             return idx if 0 <= idx < n_devices else None
         if ref.startswith("save-ref-id:"):
-            return ref_map.get(ref[len("save-ref-id:"):])
+            return ref_map.get(ref[len("save-ref-id:") :])
         return None
 
     links: list[dict[str, Any]] = []
@@ -176,13 +187,18 @@ def parse_topology_xml(xml_text: str) -> dict[str, Any]:
         from_port = (port_els[0].text or "").strip() if len(port_els) > 0 else ""
         to_port = (port_els[1].text or "").strip() if len(port_els) > 1 else ""
         links.append(
-            {"src": {"device": from_idx, "port": from_port}, "dst": {"device": to_idx, "port": to_port}}
+            {
+                "src": {"device": from_idx, "port": from_port},
+                "dst": {"device": to_idx, "port": to_port},
+            }
         )
 
     # 自愈：LINK 引用的端口若不在设备端口列表，补入（保证摘要连接信息准确）
-    port_names_by_device: dict[int, set[str]] = {d["index"]: {p["name"] for p in d["ports"]} for d in devices}
-    for link in links:
-        for end in (link["src"], link["dst"]):
+    port_names_by_device: dict[int, set[str]] = {
+        d["index"]: {p["name"] for p in d["ports"]} for d in devices
+    }
+    for conn in links:
+        for end in (conn["src"], conn["dst"]):
             idx, pname = end["device"], end["port"]
             if pname and pname not in port_names_by_device[idx]:
                 devices[idx]["ports"].append({"name": pname, "ip": "", "subnet": "", "mac": ""})
@@ -195,7 +211,9 @@ def build_topology_summary(data: dict[str, Any]) -> str:
     """把结构化拓扑转成紧凑的 LLM 可读摘要文本。"""
     lines: list[str] = []
     devices, links = data["devices"], data["links"]
-    lines.append(f"【拓扑概览】格式版本 {data.get('version') or '未知'}，设备 {len(devices)} 台，连接 {len(links)} 条。")
+    lines.append(
+        f"【拓扑概览】格式版本 {data.get('version') or '未知'}，设备 {len(devices)} 台，连接 {len(links)} 条。"
+    )
     lines.append("【设备列表】")
     for dev in devices:
         port_desc = []
@@ -213,7 +231,9 @@ def build_topology_summary(data: dict[str, Any]) -> str:
     for link in links:
         src = devices[link["src"]["device"]]
         dst = devices[link["dst"]["device"]]
-        lines.append(f"- {src['name']}.{link['src']['port']} <-> {dst['name']}.{link['dst']['port']}")
+        lines.append(
+            f"- {src['name']}.{link['src']['port']} <-> {dst['name']}.{link['dst']['port']}"
+        )
     return "\n".join(lines)
 
 
@@ -232,7 +252,7 @@ def load_topology(path: str) -> tuple[dict[str, Any], str]:
     if ext == ".pkt":
         xml_text = decrypt_pkt_to_xml(path)
     elif ext in (".xml",):
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             xml_text = f.read()
     else:
         raise ValueError(f"不支持的拓扑文件格式: {ext}（仅支持 .pkt / .xml）")

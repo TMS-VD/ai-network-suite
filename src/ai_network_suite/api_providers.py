@@ -35,7 +35,11 @@ PROVIDERS: dict[str, dict] = {
     "siliconflow": {
         "name": "硅基流动 SiliconFlow",
         "base": "https://api.siliconflow.cn/v1",
-        "models": ["deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct"],
+        "models": [
+            "deepseek-ai/DeepSeek-V3",
+            "deepseek-ai/DeepSeek-R1",
+            "Qwen/Qwen2.5-72B-Instruct",
+        ],
         "note": "国内聚合平台，注册送额度",
     },
     "moonshot": {

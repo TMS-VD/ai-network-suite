@@ -34,7 +34,7 @@ class TestNormalize(unittest.TestCase):
 class TestBuildRoundtrip(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with open(SAMPLE, "r", encoding="utf-8") as f:
+        with open(SAMPLE, encoding="utf-8") as f:
             cls.spec = json.load(f)
         # 隔离：临时目录，测试结束自动清理（不再写仓库 out/）
         cls._tmp = tempfile.TemporaryDirectory(prefix="ans_test_builder_")
@@ -68,7 +68,10 @@ class TestBuildRoundtrip(unittest.TestCase):
 
 class TestSpecValidation(unittest.TestCase):
     def test_duplicate_names_raises(self):
-        spec = {"devices": [{"name": "A", "type": "switch"}, {"name": "A", "type": "pc"}], "links": []}
+        spec = {
+            "devices": [{"name": "A", "type": "switch"}, {"name": "A", "type": "pc"}],
+            "links": [],
+        }
         with self.assertRaises(ValueError):
             tb.build_pkt(spec, skeleton_path=str(SKELETON))
 
@@ -80,7 +83,14 @@ class TestSpecValidation(unittest.TestCase):
     def test_link_to_unknown_device_raises(self):
         spec = {
             "devices": [{"name": "SW1", "type": "switch"}],
-            "links": [{"src": "SW1", "src_port": "FastEthernet0/1", "dst": "GHOST", "dst_port": "FastEthernet0"}],
+            "links": [
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "GHOST",
+                    "dst_port": "FastEthernet0",
+                }
+            ],
         }
         with self.assertRaises(ValueError):
             tb.build_pkt(spec, skeleton_path=str(SKELETON))

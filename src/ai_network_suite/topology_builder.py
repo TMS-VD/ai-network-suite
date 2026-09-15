@@ -35,7 +35,7 @@ import uuid as _uuid_mod
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from . import layout, paths, roles
+from . import layout, paths, roles, xml_safe
 from .pkt_crypto import decrypt_pkt_bytes, encrypt_xml_bytes
 
 # 路径统一由 paths 模块解析：源码运行与打包运行行为一致。
@@ -107,10 +107,14 @@ def _bank_templates() -> dict[str, ET.Element]:
         if not fn.lower().endswith(".xml"):
             continue
         try:
-            el = ET.parse(os.path.join(_TEMPLATES_DIR, fn)).getroot()
+            el = xml_safe.parse(os.path.join(_TEMPLATES_DIR, fn)).getroot()
         except ET.ParseError:
             continue
-        model = (el.find("./ENGINE/TYPE").get("model", "") if el.find("./ENGINE/TYPE") is not None else "")
+        model = (
+            el.find("./ENGINE/TYPE").get("model", "")
+            if el.find("./ENGINE/TYPE") is not None
+            else ""
+        )
         key = model.lower() or os.path.splitext(fn)[0].lower()
         bank.setdefault(key, el)
     return bank
@@ -221,7 +225,9 @@ def _purge_stale_device_nodes(el: ET.Element) -> None:
             _purge_stale_device_nodes(child)
 
 
-def _append_device_node(pw: ET.Element, template: ET.Element, name: str, device_uuid: str, slot_index: int) -> None:
+def _append_device_node(
+    pw: ET.Element, template: ET.Element, name: str, device_uuid: str, slot_index: int
+) -> None:
     """把设备的 NODE（独立槽）追加到物理父容器 CHILDREN 下。"""
     container = None
     for node in pw.iter("NODE"):
@@ -237,7 +243,10 @@ def _append_device_node(pw: ET.Element, template: ET.Element, name: str, device_
     name_el = node.find("NAME")
     if name_el is not None:
         name_el.text = name
-    for tag, val in (("X", str(100 + (slot_index % 8) * 110)), ("Y", str(100 + (slot_index // 8) * 90))):
+    for tag, val in (
+        ("X", str(100 + (slot_index % 8) * 110)),
+        ("Y", str(100 + (slot_index // 8) * 90)),
+    ):
         e = node.find(tag)
         if e is not None:
             e.text = val
@@ -250,7 +259,12 @@ def _append_device_node(pw: ET.Element, template: ET.Element, name: str, device_
 
 
 def _clone_device(
-    template: ET.Element, name: str, ref_id: str, x: float, y: float, config: list[str],
+    template: ET.Element,
+    name: str,
+    ref_id: str,
+    x: float,
+    y: float,
+    config: list[str],
 ) -> ET.Element:
     dev = copy.deepcopy(template)
     # 名称
@@ -269,10 +283,10 @@ def _clone_device(
     # 配置注入
     rc = dev.find(".//RUNNINGCONFIG")
     if rc is not None:
-        for line in rc.findall("LINE"):
-            rc.remove(line)
-        for line in normalize_running_config(config):
-            ET.SubElement(rc, "LINE").text = line
+        for stale in rc.findall("LINE"):
+            rc.remove(stale)
+        for cfg_line in normalize_running_config(config):
+            ET.SubElement(rc, "LINE").text = cfg_line
     return dev
 
 
@@ -300,13 +314,22 @@ def _make_link(
     cable = link.find("CABLE")
     if cable is None:
         raise ValueError("LINK 模板缺少 CABLE")
-    cable.find("FROM").text = f"save-ref-id:{src_ref}"
-    cable.find("TO").text = f"save-ref-id:{dst_ref}"
+    from_el = cable.find("FROM")
+    to_el = cable.find("TO")
+    if from_el is None or to_el is None:
+        raise ValueError("LINK 模板的 CABLE 缺少 FROM/TO 端点")
+    from_el.text = f"save-ref-id:{src_ref}"
+    to_el.text = f"save-ref-id:{dst_ref}"
     ports = cable.findall("PORT")
     if len(ports) >= 2:
         ports[0].text = src_port
         ports[1].text = dst_port
-    for tag in ("FROM_DEVICE_MEM_ADDR", "TO_DEVICE_MEM_ADDR", "FROM_PORT_MEM_ADDR", "TO_PORT_MEM_ADDR"):
+    for tag in (
+        "FROM_DEVICE_MEM_ADDR",
+        "TO_DEVICE_MEM_ADDR",
+        "FROM_PORT_MEM_ADDR",
+        "TO_PORT_MEM_ADDR",
+    ):
         el = cable.find(tag)
         if el is not None:
             el.text = str(_next_addr())
@@ -369,13 +392,17 @@ def build_topology_xml(
 
     # 重建 DEVICES：先为每个目标设备克隆模板（此时骨架设备还在），再清空重建
     devices_el = skeleton_root.find(".//DEVICES")
+    if devices_el is None:
+        raise ValueError("骨架缺少 DEVICES 节点")
     pw = skeleton_root.find("PHYSICALWORKSPACE")
     # 设备物理槽 NODE 模板（从骨架第一台设备取）与物理父容器
     node_tpl = None
     if pw is not None and devices_el is not None:
         first_dev = devices_el.find("DEVICE")
         if first_dev is not None:
-            node_tpl = _device_node_template(pw, (first_dev.findtext(".//ENGINE/NAME") or "").strip())
+            node_tpl = _device_node_template(
+                pw, (first_dev.findtext(".//ENGINE/NAME") or "").strip()
+            )
         # 清理物理父容器下骨架旧设备的 NODE（避免残留引用已删除设备）
         _purge_stale_device_nodes(pw)
         for node in pw.iter("NODE"):
@@ -385,7 +412,7 @@ def build_topology_xml(
                     for n in list(ch):
                         ch.remove(n)
                 break
-    clones: list[tuple[str, ET.Element]] = []
+    clones: list[tuple[str, str, ET.Element]] = []
     base_id = 10**18 + 7919
 
     # 分层布局：用独立引擎计算坐标（不再按数组下标摆 3 列网格）。
@@ -413,7 +440,7 @@ def build_topology_xml(
         clone = _clone_device(template, name, ref_id, x, y, d.get("config") or [])
         # 每台设备独立物理槽（唯一 UUID + PHYSICALWORKSPACE NODE），
         # 防止共享槽导致 CPT 保存时写出损坏的物理工作区数据
-        device_uuid = f"{{{str(_uuid_mod.uuid4())}}}"
+        device_uuid = f"{{{_uuid_mod.uuid4()!s}}}"
         _setup_device_physical(clone, device_uuid, slot)
         if pw is not None and node_tpl is not None:
             _append_device_node(pw, node_tpl, name, device_uuid, slot)
@@ -421,41 +448,45 @@ def build_topology_xml(
     for dev in devices_el.findall("DEVICE"):
         devices_el.remove(dev)
     ref_ids: list[str] = []
-    for name, ref_id, clone in clones:
+    for _name, ref_id, clone in clones:
         ref_ids.append(ref_id)
         devices_el.append(clone)
 
     # 重建 LINKS：先克隆真实 LINK 模板（含完整 CABLE），再清空重建
     links_el = skeleton_root.find(".//LINKS")
+    if links_el is None:
+        raise ValueError("骨架缺少 LINKS 节点")
     link_template = links_el.find("LINK")
     if link_template is None:
         raise ValueError("骨架中没有 LINK 模板")
     link_template = copy.deepcopy(link_template)
-    name_to_id = dict(zip(names, ref_ids))
+    name_to_id = dict(zip(names, ref_ids, strict=False))
     role_of = {
         d["name"].strip(): roles.classify(d["name"], d.get("type", ""), d.get("model"))
         for d in devices
     }
     new_links: list[ET.Element] = []
-    for l in links:
-        src, dst = l["src"], l["dst"]
+    for link in links:
+        src, dst = link["src"], link["dst"]
         if src not in name_to_id or dst not in name_to_id:
             raise ValueError(f"连接引用了不存在的设备: {src} -> {dst}")
         new_links.append(
             _make_link(
                 link_template,
                 name_to_id[src],
-                l["src_port"],
+                link["src_port"],
                 name_to_id[dst],
-                l["dst_port"],
-                color=layout.link_style(role_of.get(src, roles.Role.OTHER), role_of.get(dst, roles.Role.OTHER)),
+                link["dst_port"],
+                color=layout.link_style(
+                    role_of.get(src, roles.Role.OTHER), role_of.get(dst, roles.Role.OTHER)
+                ),
                 length=_estimate_cable_length(positions.get(src), positions.get(dst)),
             )
         )
-    for link in links_el.findall("LINK"):
-        links_el.remove(link)
-    for link in new_links:
-        links_el.append(link)
+    for link_el in links_el.findall("LINK"):
+        links_el.remove(link_el)
+    for new_link in new_links:
+        links_el.append(new_link)
 
     _inject_isp_default_route(skeleton_root, name_to_id, ref_ids, links)
     return skeleton_root
@@ -467,7 +498,9 @@ def build_topology_xml(
 # 三处各写了一份（REQ-D-09）。
 
 
-def _inject_isp_default_route(root: ET.Element, name_to_id: dict, ref_ids: list[str], links: list[dict]) -> None:
+def _inject_isp_default_route(
+    root: ET.Element, name_to_id: dict, ref_ids: list[str], links: list[dict]
+) -> None:
     isp_name = None
     for name in name_to_id:
         if roles.is_edge(name):
@@ -485,17 +518,17 @@ def _inject_isp_default_route(root: ET.Element, name_to_id: dict, ref_ids: list[
     rc = dev.find(".//RUNNINGCONFIG")
     if rc is None:
         return
-    lines = [(l.text or "") for l in rc.findall("LINE")]
+    lines = [(link.text or "") for link in rc.findall("LINE")]
     if any(re.match(r"^\s*ip\s+route\s+0\.0\.0\.0\s+0\.0\.0\.0", ln) for ln in lines):
         return
     # 取 ISP 的第一个链路端口作为默认路由出口
     wan_port = ""
-    for l in links:
-        if l.get("src") == isp_name:
-            wan_port = l.get("src_port", "")
+    for link in links:
+        if link.get("src") == isp_name:
+            wan_port = link.get("src_port", "")
             break
-        if l.get("dst") == isp_name:
-            wan_port = l.get("dst_port", "")
+        if link.get("dst") == isp_name:
+            wan_port = link.get("dst_port", "")
             break
     if not wan_port:
         return
@@ -510,7 +543,7 @@ def export_device_templates(pkt_path: str, out_dir: str = _TEMPLATES_DIR) -> lis
     """
     with open(pkt_path, "rb") as f:
         data = f.read()
-    root = ET.fromstring(decrypt_pkt_bytes(data))
+    root = xml_safe.fromstring(decrypt_pkt_bytes(data))
     os.makedirs(out_dir, exist_ok=True)
     written: list[str] = []
     for i, dev in enumerate(root.findall(".//DEVICES/DEVICE")):
@@ -521,7 +554,9 @@ def export_device_templates(pkt_path: str, out_dir: str = _TEMPLATES_DIR) -> lis
             continue
         safe = re.sub(r"[^\w.\-]+", "_", model) or f"device_{i}"
         path = os.path.join(out_dir, f"{safe}.xml")
-        ET.ElementTree(dev).write(path, encoding="utf-8", xml_declaration=False, short_empty_elements=False)
+        ET.ElementTree(dev).write(
+            path, encoding="utf-8", xml_declaration=False, short_empty_elements=False
+        )
         written.append(f"{model} ({dtype}) -> {os.path.basename(path)}")
     return written
 
@@ -540,7 +575,7 @@ def build_pkt(
     with open(skeleton_path, "rb") as f:
         skeleton_data = f.read()
     xml_text = decrypt_pkt_bytes(skeleton_data)
-    root = ET.fromstring(xml_text)
+    root = xml_safe.fromstring(xml_text)
     build_topology_xml(spec, root, layout_options=layout_options)
     # short_empty_elements=False：空元素写成显式开闭对 <A></A>（CPT 解析器不接受自闭合 <A/>）
     xml_bytes = ET.tostring(root, encoding="utf-8", short_empty_elements=False)
@@ -557,19 +592,26 @@ def verify_pkt(pkt_path: str) -> dict[str, Any]:
     with open(pkt_path, "rb") as f:
         data = f.read()
     xml_text = decrypt_pkt_bytes(data)
-    root = ET.fromstring(xml_text)
+    root = xml_safe.fromstring(xml_text)
     devices = []
     for dev in root.findall(".//DEVICES/DEVICE"):
         name = dev.findtext("./ENGINE/NAME") or "?"
         t = dev.findtext("./ENGINE/TYPE") or "?"
-        rc_lines = [l.text or "" for l in dev.findall(".//RUNNINGCONFIG/LINE")]
+        rc_lines = [link.text or "" for link in dev.findall(".//RUNNINGCONFIG/LINE")]
         devices.append({"name": name.strip(), "type": t.strip(), "config_lines": rc_lines})
     links = []
     for cable in root.findall(".//LINKS/LINK/CABLE"):
         frm = cable.findtext("FROM")
         ports = [p.text or "" for p in cable.findall("PORT")]
         to = cable.findtext("TO")
-        links.append({"src_ref": frm, "src_port": ports[0] if ports else "", "dst_ref": to, "dst_port": ports[1] if len(ports) > 1 else ""})
+        links.append(
+            {
+                "src_ref": frm,
+                "src_port": ports[0] if ports else "",
+                "dst_ref": to,
+                "dst_port": ports[1] if len(ports) > 1 else "",
+            }
+        )
     return {"devices": devices, "links": links}
 
 
@@ -581,8 +623,8 @@ def has_template(device_type: str, skeleton_path: str = _DEFAULT_SKELETON) -> bo
     try:
         with open(skeleton_path, "rb") as f:
             xml_text = decrypt_pkt_bytes(f.read())
-        root = ET.fromstring(xml_text)
-    except Exception:  # noqa: BLE001
+        root = xml_safe.fromstring(xml_text)
+    except Exception:
         return False
     for dev in root.findall(".//DEVICES/DEVICE"):
         t = (dev.findtext("./ENGINE/TYPE") or "").strip().lower()
@@ -596,7 +638,8 @@ def drop_devices(spec: dict[str, Any], names: list[str]) -> dict[str, Any]:
     drop_set = set(names)
     devices = [d for d in spec.get("devices", []) if d.get("name") not in drop_set]
     links = [
-        l for l in spec.get("links", [])
-        if l.get("src") not in drop_set and l.get("dst") not in drop_set
+        link
+        for link in spec.get("links", [])
+        if link.get("src") not in drop_set and link.get("dst") not in drop_set
     ]
     return {**spec, "devices": devices, "links": links}

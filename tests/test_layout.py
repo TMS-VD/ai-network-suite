@@ -9,11 +9,12 @@
 
 from __future__ import annotations
 
+import itertools
 import tempfile
 import unittest
 from pathlib import Path
 
-from ai_network_suite import layout, paths, pkt_crypto, roles, topology_builder
+from ai_network_suite import layout, pkt_crypto, roles, topology_builder
 from ai_network_suite import topology_quality as tq
 
 # ---------------------------------------------------------------------------
@@ -36,12 +37,42 @@ MEDIUM_COMPANY: dict = {
     ],
     "links": [
         {"src": "ISP1", "src_port": "FastEthernet0/0", "dst": "FW1", "dst_port": "FastEthernet0/0"},
-        {"src": "FW1", "src_port": "FastEthernet0/1", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
-        {"src": "CoreSW", "src_port": "FastEthernet0/1", "dst": "SW1", "dst_port": "FastEthernet0/1"},
-        {"src": "CoreSW", "src_port": "FastEthernet0/2", "dst": "SW1", "dst_port": "FastEthernet0/2"},
-        {"src": "CoreSW", "src_port": "FastEthernet0/3", "dst": "SW2", "dst_port": "FastEthernet0/1"},
-        {"src": "CoreSW", "src_port": "FastEthernet0/4", "dst": "SW2", "dst_port": "FastEthernet0/2"},
-        {"src": "CoreSW", "src_port": "FastEthernet0/5", "dst": "Server1", "dst_port": "FastEthernet0"},
+        {
+            "src": "FW1",
+            "src_port": "FastEthernet0/1",
+            "dst": "CoreSW",
+            "dst_port": "FastEthernet0/1",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/1",
+            "dst": "SW1",
+            "dst_port": "FastEthernet0/1",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/2",
+            "dst": "SW1",
+            "dst_port": "FastEthernet0/2",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/3",
+            "dst": "SW2",
+            "dst_port": "FastEthernet0/1",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/4",
+            "dst": "SW2",
+            "dst_port": "FastEthernet0/2",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/5",
+            "dst": "Server1",
+            "dst_port": "FastEthernet0",
+        },
         {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
         {"src": "SW1", "src_port": "FastEthernet0/2", "dst": "PC2", "dst_port": "FastEthernet0"},
         {"src": "SW2", "src_port": "FastEthernet0/1", "dst": "PC3", "dst_port": "FastEthernet0"},
@@ -164,11 +195,13 @@ class TestBenchmarkScenarios(unittest.TestCase):
                 pos = layout.compute_layout(spec)
                 metrics = layout.layout_metrics(spec, pos)
                 self.assertEqual(
-                    metrics["max_y_spread_in_tier"], 0.0,
+                    metrics["max_y_spread_in_tier"],
+                    0.0,
                     f"{label}: 同层设备应共线",
                 )
                 self.assertEqual(
-                    set(metrics["tier_row_counts"].values()), {1},
+                    set(metrics["tier_row_counts"].values()),
+                    {1},
                     f"{label}: 每层只应占一行",
                 )
 
@@ -194,9 +227,10 @@ class TestBenchmarkScenarios(unittest.TestCase):
                     by_row.setdefault(y, []).append(x)
                 for y, xs in by_row.items():
                     xs.sort()
-                    for a, b in zip(xs, xs[1:]):
+                    for a, b in itertools.pairwise(xs):
                         self.assertGreaterEqual(
-                            b - a, opts.h_spacing - 1e-6,
+                            b - a,
+                            opts.h_spacing - 1e-6,
                             f"{label}: y={y} 行内间距 {b - a} < {opts.h_spacing}",
                         )
 
@@ -210,7 +244,9 @@ class TestAlignment(unittest.TestCase):
             with self.subTest(switch=sw):
                 kids_center = sum(pos[k][0] for k in kids) / len(kids)
                 self.assertAlmostEqual(
-                    pos[sw][0], kids_center, delta=1.0,
+                    pos[sw][0],
+                    kids_center,
+                    delta=1.0,
                     msg=f"{sw} 应居中于 {kids} 之上",
                 )
 
@@ -286,7 +322,10 @@ class TestEdgeCases(unittest.TestCase):
         self.assertEqual(list(pos), ["SW1"])
 
     def test_all_isolated_devices(self):
-        spec = {"devices": [{"name": "PC1", "type": "pc"}, {"name": "PC2", "type": "pc"}], "links": []}
+        spec = {
+            "devices": [{"name": "PC1", "type": "pc"}, {"name": "PC2", "type": "pc"}],
+            "links": [],
+        }
         pos = layout.compute_layout(spec)
         self.assertEqual(len(pos), 2)
         self.assertEqual(layout.count_link_crossings(spec, pos), 0)
@@ -449,7 +488,8 @@ class TestIntegrationWithPkt(unittest.TestCase):
 
     def test_pkt_layout_has_zero_crossings(self):
         self.assertEqual(
-            layout.count_link_crossings(self.spec, self._logical_positions()), 0,
+            layout.count_link_crossings(self.spec, self._logical_positions()),
+            0,
         )
 
     def test_physical_slot_follows_logical_order(self):
@@ -478,8 +518,9 @@ class TestIntegrationWithPkt(unittest.TestCase):
         for dev in root.findall(".//DEVICES/DEVICE"):
             logical = dev.find("WORKSPACE/LOGICAL")
             cpur = dev.find("WORKSPACE/PHYSICAL_CPUR")
-            if (logical.findtext("X") == cpur.findtext("X")
-                    and logical.findtext("Y") == cpur.findtext("Y")):
+            if logical.findtext("X") == cpur.findtext("X") and logical.findtext(
+                "Y"
+            ) == cpur.findtext("Y"):
                 identical += 1
         self.assertEqual(identical, 0, "逻辑坐标与物理槽坐标不应相同")
 

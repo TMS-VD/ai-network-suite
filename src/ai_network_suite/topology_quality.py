@@ -26,7 +26,7 @@ def check_topology_quality(spec: dict[str, Any]) -> list[str]:
         return []
     warnings: list[str] = []
     names = [str(d.get("name", "")).strip() for d in devices]
-    type_of = {n: str(d.get("type", "")).lower() for n, d in zip(names, devices)}
+    type_of = {n: str(d.get("type", "")).lower() for n, d in zip(names, devices, strict=False)}
     nl = {n.lower(): n for n in names}
 
     def has(substr: tuple) -> bool:
@@ -36,16 +36,15 @@ def check_topology_quality(spec: dict[str, Any]) -> list[str]:
     has_core = has(_CORE_RE)
     fw_name = next((nl[k] for k in nl if any(x in k for x in _FW_RE)), None)
 
-    deg: dict[str, int] = {n: 0 for n in names}
-    for l in links:
-        src, dst = l.get("src"), l.get("dst")
+    deg: dict[str, int] = dict.fromkeys(names, 0)
+    for link in links:
+        src, dst = link.get("src"), link.get("dst")
         if src in deg:
             deg[src] += 1
         if dst in deg:
             deg[dst] += 1
 
     switches = [n for n in names if type_of.get(n) == "switch"]
-    routers = [n for n in names if type_of.get(n) == "router"]
     has_server = any(type_of.get(n) == "server" for n in names)
 
     # 1) 多台接入交换机但缺核心层
@@ -56,10 +55,16 @@ def check_topology_quality(spec: dict[str, Any]) -> list[str]:
         )
     # 2) 接入交换机直连防火墙（无核心隔层）
     if has_fw and fw_name and not has_core:
-        direct = [n for n in switches if n != fw_name and any(
-            (l.get("src") == n and l.get("dst") == fw_name) or (l.get("dst") == n and l.get("src") == fw_name)
-            for l in links
-        )]
+        direct = [
+            n
+            for n in switches
+            if n != fw_name
+            and any(
+                (link.get("src") == n and link.get("dst") == fw_name)
+                or (link.get("dst") == n and link.get("src") == fw_name)
+                for link in links
+            )
+        ]
         if len(direct) >= 2:
             warnings.append(
                 f"冗余建议：{', '.join(direct)} 直连防火墙，一旦核心路径中断将整体断网；"
@@ -69,23 +74,30 @@ def check_topology_quality(spec: dict[str, Any]) -> list[str]:
     if has_core:
         for n in switches:
             if deg.get(n, 0) <= 1:
-                warnings.append(f"冗余建议：接入交换机 {n} 只有 {deg.get(n, 0)} 条上联链路，建议双链路冗余。")
+                warnings.append(
+                    f"冗余建议：接入交换机 {n} 只有 {deg.get(n, 0)} 条上联链路，建议双链路冗余。"
+                )
     # 4) 公司/多设备规模缺少服务器
     if len(devices) >= 4 and not has_server:
-        warnings.append("业务建议：规模较大但缺少 Server——中型公司通常需要 DHCP/DNS/文件服务器，可加入 Server 设备。")
+        warnings.append(
+            "业务建议：规模较大但缺少 Server——中型公司通常需要 DHCP/DNS/文件服务器，可加入 Server 设备。"
+        )
+
     # 5) 内网主机直连出口路由器（严重：公网暴露）
     def is_edge(n: str) -> bool:
         return roles.is_edge(n)
 
-    for l in links:
-        a, b = l.get("src"), l.get("dst")
+    for link in links:
+        a, b = link.get("src"), link.get("dst")
         if a not in type_of or b not in type_of:
             continue
         for host, peer in ((a, b), (b, a)):
             if type_of.get(host) in ("pc", "server") and is_edge(peer):
                 warnings.append(
                     f"严重：内网设备 {host}（{type_of[host]}）直连了出口路由器 {peer}——"
-                    "真实网络绝不允许（公网暴露风险），请将 {host} 改接到接入/核心交换机。".replace("{host}", host)
+                    "真实网络绝不允许（公网暴露风险），请将 {host} 改接到接入/核心交换机。".replace(
+                        "{host}", host
+                    )
                 )
     # 6) 接入交换机串联（菊花链）单点故障
     if has_core:
@@ -93,11 +105,12 @@ def check_topology_quality(spec: dict[str, Any]) -> list[str]:
         for n in switches:
             if n == core_name:
                 continue  # 核心交换机本身不需要上联核心
-            direct = any(
-                (l.get("src") == n and l.get("dst") == core_name) or (l.get("dst") == n and l.get("src") == core_name)
-                for l in links
+            direct_uplink = any(
+                (link.get("src") == n and link.get("dst") == core_name)
+                or (link.get("dst") == n and link.get("src") == core_name)
+                for link in links
             )
-            if not direct and deg.get(n, 0) >= 1:
+            if not direct_uplink and deg.get(n, 0) >= 1:
                 warnings.append(
                     f"冗余建议：接入交换机 {n} 未直接上联核心 {core_name}（疑似经其他交换机串联），"
                     "存在单点故障——建议直接上联核心交换机（可双链路 + STP 防环）。"
@@ -105,11 +118,16 @@ def check_topology_quality(spec: dict[str, Any]) -> list[str]:
     # 7) 接入交换机之间互连（三角形物理环路）
     if has_core:
         core_name = next(nl[k] for k in nl if any(x in k for x in _CORE_RE))
-        for l in links:
-            a, b = l.get("src"), l.get("dst")
-            if (a in type_of and b in type_of
-                    and type_of[a] == "switch" and type_of[b] == "switch"
-                    and a != core_name and b != core_name):
+        for link in links:
+            a, b = link.get("src"), link.get("dst")
+            if (
+                a in type_of
+                and b in type_of
+                and type_of[a] == "switch"
+                and type_of[b] == "switch"
+                and a != core_name
+                and b != core_name
+            ):
                 warnings.append(
                     f"环路警告：接入交换机 {a} 与 {b} 之间直接互连，会形成物理环路（三角形）——"
                     "接入层应只上联核心，请移除该连线（或改经核心），保持双星型结构。"
@@ -133,7 +151,7 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
     links = spec.get("links") or []
     warnings = list(spec.get("warnings") or [])
     names = [str(d.get("name", "")).strip() for d in devices]
-    type_of = {n: str(d.get("type", "")).lower() for n, d in zip(names, devices)}
+    type_of = {n: str(d.get("type", "")).lower() for n, d in zip(names, devices, strict=False)}
     core_name = next((n for n in names if any(k in n.lower() for k in _CORE_RE)), None)
     access_switches = sorted(
         (n for n in names if type_of.get(n) == "switch" and n != core_name),
@@ -143,8 +161,11 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
     used_ports: dict[str, set] = {sw: set() for sw in access_switches}
     if core_name:
         used_ports[core_name] = set()
-    for l in links:
-        for end, port in ((l.get("src"), l.get("src_port")), (l.get("dst"), l.get("dst_port"))):
+    for link in links:
+        for end, port in (
+            (link.get("src"), link.get("src_port")),
+            (link.get("dst"), link.get("dst_port")),
+        ):
             if end in used_ports:
                 used_ports[end].add(port)
 
@@ -157,8 +178,8 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
         return "FastEthernet0/1"
 
     clean: list[dict[str, str]] = []
-    for l in links:
-        a, b = l.get("src"), l.get("dst")
+    for link in links:
+        a, b = link.get("src"), link.get("dst")
         if a not in type_of or b not in type_of:
             warnings.append(f"已跳过引用不存在设备的连接: {a} -> {b}")
             continue
@@ -169,30 +190,40 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
         # 2) 主机接线规则：
         #    - PC 必须接接入交换机（接到核心/路由器都改接第一台接入交换机）
         #    - Server 只禁止接路由器（核心/接入都允许）
-        host, host_port, peer, target = None, None, None, None
-        for h, p, other in ((a, l["src_port"], b), (b, l["dst_port"], a)):
+        # 显式声明类型：host_port 始终是字符串（缺失端口归一为 ""），
+        # 避免"先赋 None 再赋 Any"导致后续写入 dict 时类型不确定。
+        host: str | None = None
+        host_port: str = ""
+        peer: str | None = None
+        target: str | None = None
+        for h, p, other in ((a, link.get("src_port"), b), (b, link.get("dst_port"), a)):
             ht = type_of.get(h)
             if ht not in ("pc", "server"):
                 continue
             peer_is_router = type_of.get(other) == "router"
             if ht == "pc" and other not in access_switches:
-                host, host_port, peer = h, p, other
+                # 端口可能缺失（LLM 漏填），统一归一为字符串，后续原样回填
+                host, host_port, peer = h, p or "", other
                 target = access_switches[0] if access_switches else None
             elif ht == "server" and peer_is_router:
-                host, host_port, peer = h, p, other
+                host, host_port, peer = h, p or "", other
                 target = core_name or (access_switches[0] if access_switches else None)
             if host is not None:
                 break
         if host is not None:
             if target is None:
                 warnings.append(f"{host} 连接到 {peer} 不合规且无处可改接，已保留。")
-                clean.append(l)
+                clean.append(link)
             else:
                 new_port = next_free_port(target)
-                warnings.append(f"{host}（{type_of[host]}）原连接 {peer} 不合规，已改接到 {target} 的 {new_port}。")
-                clean.append({"src": host, "src_port": host_port, "dst": target, "dst_port": new_port})
+                warnings.append(
+                    f"{host}（{type_of[host]}）原连接 {peer} 不合规，已改接到 {target} 的 {new_port}。"
+                )
+                clean.append(
+                    {"src": host, "src_port": host_port, "dst": target, "dst_port": new_port}
+                )
             continue
-        clean.append(l)
+        clean.append(link)
     spec["links"] = clean
     spec["warnings"] = warnings
     return spec

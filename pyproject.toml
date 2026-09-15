@@ -71,8 +71,10 @@ ai_network_suite = ["resources/**/*"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-# 第三方 vendored 代码不参与本项目风格约束（其版权声明要求原文保留）
-extend-exclude = ["tools/unpacket", "legacy", "build", "dist"]
+# 第三方 vendored 代码不参与本项目风格约束（其版权声明要求原文保留）；
+# docs/ 下的 Markdown 内嵌代码块不参与格式化（曾触发 ruff 渲染器 panic，
+# 且文档中的示例代码本就不应被自动改写）。
+extend-exclude = ["tools/unpacket", "legacy", "build", "dist", "docs"]
 
 [tool.ruff.lint]
 # 说明：E501（行宽）当前仍有历史超长行（含提示词长句），列在 TODO 中逐步收紧。

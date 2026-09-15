@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import time
 from typing import Any
@@ -22,8 +23,10 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
-from . import api_providers, roles
+from . import api_providers, logging_setup, roles
 from .models import validate_topology
+
+_log = logging_setup.get_logger(__name__)
 
 DEFAULT_API_BASE = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
@@ -94,7 +97,7 @@ def load_config(config_file: str | None = None) -> dict[str, str]:
     }
     if config_file and os.path.isfile(config_file):
         try:
-            with open(config_file, "r", encoding="utf-8") as f:
+            with open(config_file, encoding="utf-8") as f:
                 data = json.load(f)
             for key in ("api_base", "api_key", "model"):
                 value = data.get(key)
@@ -118,7 +121,7 @@ def _extract_json_text(content: str) -> str:
         start = text.find("{")
         end = text.rfind("}")
         if start != -1 and end > start:
-            text = text[start:end + 1]
+            text = text[start : end + 1]
     return text.strip()
 
 
@@ -205,7 +208,9 @@ def _misconfig_hints(cfg: dict[str, str]) -> list[str]:
             "DeepSeek 官方 OpenAI 兼容地址为 https://api.deepseek.com/v1"
         )
     if "/chat/completions" in base:
-        hints.append("服务地址不要包含 /chat/completions 路径，填到 https://api.deepseek.com/v1 这种级别即可")
+        hints.append(
+            "服务地址不要包含 /chat/completions 路径，填到 https://api.deepseek.com/v1 这种级别即可"
+        )
     model = (cfg.get("model") or "").strip()
     if model and base:
         provider = api_providers.infer_provider(base)
@@ -247,17 +252,95 @@ def _chat(
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+
+    resp = _post_with_retry(url, payload, headers, timeout, cfg)
+
     try:
-        resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
-        resp.raise_for_status()
-    except requests.RequestException as exc:
-        hints = _misconfig_hints(cfg)
-        suffix = "\n提示: " + "；".join(hints) if hints else ""
-        raise RuntimeError(f"DeepSeek 接口调用失败: {exc}{suffix}") from exc
-    try:
-        return resp.json()["choices"][0]["message"]["content"]
+        choice = resp.json()["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
         raise RuntimeError(f"DeepSeek 返回结构异常: {exc}") from exc
+
+    # 截断检测（REQ-D-07）：max_tokens 用尽时 JSON 必然不完整。
+    # 此前不检查 finish_reason，触发的是"解析失败 → 原样重试 3 次"，
+    # 既浪费额度又给出误导性的错误信息。
+    if choice.get("finish_reason") == "length":
+        raise RuntimeError(
+            f"模型输出被 max_tokens={max_tokens} 截断，JSON 不完整。"
+            "请调大 max_tokens（大拓扑建议 8192 以上），或简化需求后重试。"
+        )
+    return content
+
+
+#: 可重试的 HTTP 状态码（限流与临时性服务端错误）
+_RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+
+#: 传输层重试次数与退避基数（秒）
+_HTTP_RETRIES = 3
+_BACKOFF_BASE = 1.0
+
+
+def _sleep_backoff(attempt: int, reason: str) -> None:
+    """指数退避 + 抖动后休眠（抖动避免多实例同时重试形成共振）。"""
+    delay = _BACKOFF_BASE * (2**attempt) + random.uniform(0, 0.3)
+    _log.warning("%s，第 %d 次重试将在 %.1fs 后进行", reason, attempt + 1, delay)
+    time.sleep(delay)
+
+
+def _post_with_retry(
+    url: str,
+    payload: dict,
+    headers: dict,
+    timeout: int,
+    cfg: dict[str, str],
+):
+    """带指数退避的 POST（REQ-D-07）。
+
+    原实现对 429/5xx/超时**立即抛出**，没有任何重试；而 DeepSeek 在高峰期返回
+    429/503 是常态，用户看到的却是直接失败。
+
+    重试判定分两条互斥的路径，避免"把不该重试的错误也重试了"：
+
+    1. **传输层异常**（连接失败、读超时）→ 可重试；
+    2. **拿到响应后按状态码判断** → 仅 :data:`_RETRYABLE_STATUS`（408/409/425/
+       429/5xx）可重试；其余 4xx（如 400 参数错误、401 鉴权失败）属请求本身的问题，
+       立即失败。
+
+    Raises:
+        RuntimeError: 失败（附带配置诊断提示）。
+    """
+    last_exc: Exception | None = None
+    attempts = 0
+    for attempt in range(_HTTP_RETRIES + 1):
+        attempts = attempt + 1
+        try:
+            resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
+        except requests.RequestException as exc:
+            last_exc = exc
+            if attempt >= _HTTP_RETRIES:
+                break
+            _sleep_backoff(attempt, f"接口调用异常（{exc}）")
+            continue
+
+        if resp.status_code in _RETRYABLE_STATUS:
+            last_exc = requests.exceptions.HTTPError(f"HTTP {resp.status_code}", response=resp)
+            if attempt >= _HTTP_RETRIES:
+                break
+            _sleep_backoff(attempt, f"接口返回 {resp.status_code}")
+            continue
+
+        try:
+            resp.raise_for_status()
+        except requests.RequestException as exc:
+            # 非可重试状态码：立即失败（不进入重试分支）
+            last_exc = exc
+            break
+        return resp
+
+    hints = _misconfig_hints(cfg)
+    suffix = "\n提示: " + "；".join(hints) if hints else ""
+    retried = f"（已尝试 {attempts} 次）" if attempts > 1 else ""
+    raise RuntimeError(f"DeepSeek 接口调用失败{retried}: {last_exc}{suffix}") from last_exc
 
 
 def parse_with_llm(
@@ -296,7 +379,7 @@ def _normalize_config_block(lines: list[Any]) -> list[str]:
         return out
     if out[0].lower() != "enable":
         out.insert(0, "enable")
-    if "end" not in {l.strip().lower() for l in out}:
+    if "end" not in {link.strip().lower() for link in out}:
         out.extend(["end", "write memory"])
     return out
 
@@ -336,7 +419,7 @@ def generate_configs_from_topology(
 
     devices = data.get("devices")
     if not isinstance(devices, list):
-        raise RuntimeError("模型输出缺少 devices 列表（字段应为 \"devices\": [...]）")
+        raise RuntimeError('模型输出缺少 devices 列表（字段应为 "devices": [...]）')
 
     known = set(known_names or [])
     warnings: list[str] = []
@@ -348,7 +431,9 @@ def generate_configs_from_topology(
         if known and name not in known:
             warnings.append(f"已跳过拓扑中不可配置/不存在的设备: {name}")
             continue
-        cfg_lines = _normalize_config_block(dev.get("config") or []) if isinstance(dev, dict) else []
+        cfg_lines = (
+            _normalize_config_block(dev.get("config") or []) if isinstance(dev, dict) else []
+        )
         dtype = str(dev.get("type", "")).strip() if isinstance(dev, dict) else ""
         cfg_lines = _deterministic_fixes(name, dtype, cfg_lines)
         result.append({"name": name, "type": dtype, "config": cfg_lines})
@@ -444,7 +529,19 @@ def _deterministic_fixes(name: str, dtype: str, cfg_lines: list[str]) -> list[st
     return cfg_lines
 
 
-_HANZI_NUM = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_HANZI_NUM = {
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
+}
 _COUNT_RE = r"([0-9一二两三四五六七八九十]+)\s*台?\s*"
 _PC_RE = re.compile(_COUNT_RE + r"(?:PC|电脑|主机)", re.IGNORECASE)
 _SW_RE = re.compile(_COUNT_RE + r"(?:交换机|SW)", re.IGNORECASE)
@@ -469,10 +566,14 @@ def parse_locally(user_text: str) -> dict[str, Any]:
     "3台PC 1台交换机 划分VLAN 20"、"一台路由器 两台PC 交换机"。
     """
     text = user_text.strip()
-    vlan = int(_VLAN_RE.search(text).group(1)) if _VLAN_RE.search(text) else None
-    pc_count = _to_int(_PC_RE.search(text).group(1)) if _PC_RE.search(text) else 2
-    sw_count = _to_int(_SW_RE.search(text).group(1)) if _SW_RE.search(text) else 1
-    router_count = _to_int(_ROUTER_RE.search(text).group(1)) if _ROUTER_RE.search(text) else 0
+    vlan_match = _VLAN_RE.search(text)
+    pc_match = _PC_RE.search(text)
+    sw_match = _SW_RE.search(text)
+    router_match = _ROUTER_RE.search(text)
+    vlan = int(vlan_match.group(1)) if vlan_match else None
+    pc_count = _to_int(pc_match.group(1)) if pc_match else 2
+    sw_count = _to_int(sw_match.group(1)) if sw_match else 1
+    router_count = _to_int(router_match.group(1)) if router_match else 0
 
     devices: list[dict[str, Any]] = []
     interfaces: list[dict[str, Any]] = []
@@ -548,7 +649,12 @@ _PORT_OK: dict[str, re.Pattern] = {
     "pc": re.compile(r"^FastEthernet0$"),
     "server": re.compile(r"^FastEthernet0$"),
 }
-_PORT_DEFAULT = {"switch": "FastEthernet0/1", "router": "FastEthernet0/0", "pc": "FastEthernet0", "server": "FastEthernet0"}
+_PORT_DEFAULT = {
+    "switch": "FastEthernet0/1",
+    "router": "FastEthernet0/0",
+    "pc": "FastEthernet0",
+    "server": "FastEthernet0",
+}
 _PORT_MAX = {"switch": 24, "router": 2, "pc": 1, "server": 1}  # 用于 FastEthernet0/N 修正
 
 
@@ -564,7 +670,9 @@ def _fix_port(device_type: str, port: str) -> tuple[str, str | None]:
     if device_type == "switch" and m:
         n = min(int(m.group(1)), _PORT_MAX["switch"])
         return f"FastEthernet0/{n}", f"端口 {port} 超出范围，已修正为 FastEthernet0/{n}"
-    return _PORT_DEFAULT[device_type], f"端口 {port!r} 不符合 {device_type} 命名约定，已改为 {_PORT_DEFAULT[device_type]}"
+    return _PORT_DEFAULT[
+        device_type
+    ], f"端口 {port!r} 不符合 {device_type} 命名约定，已改为 {_PORT_DEFAULT[device_type]}"
 
 
 def generate_topology_spec(
@@ -600,19 +708,21 @@ def generate_topology_spec(
     names = [str(d.get("name", "")).strip() for d in devices]
     if len(names) != len(set(names)) or any(not n for n in names):
         raise RuntimeError("设备名缺失或重复")
-    type_of = dict(zip(names, [str(d.get("type", "")).strip().lower() for d in devices]))
+    type_of = dict(
+        zip(names, [str(d.get("type", "")).strip().lower() for d in devices], strict=False)
+    )
     for n, t in type_of.items():
         if t not in ("switch", "router", "pc", "server"):
             raise RuntimeError(f"设备 {n} 的类型 {t!r} 不受支持（仅 switch/router/pc/server）")
 
     clean_links: list[dict[str, str]] = []
-    for l in links:
-        src, dst = l.get("src", "").strip(), l.get("dst", "").strip()
+    for link in links:
+        src, dst = link.get("src", "").strip(), link.get("dst", "").strip()
         if src not in type_of or dst not in type_of:
             warnings.append(f"连接引用了不存在的设备，已跳过: {src} -> {dst}")
             continue
-        src_port, w1 = _fix_port(type_of[src], l.get("src_port", ""))
-        dst_port, w2 = _fix_port(type_of[dst], l.get("dst_port", ""))
+        src_port, w1 = _fix_port(type_of[src], link.get("src_port", ""))
+        dst_port, w2 = _fix_port(type_of[dst], link.get("dst_port", ""))
         if w1:
             warnings.append(f"{src}: {w1}")
         if w2:

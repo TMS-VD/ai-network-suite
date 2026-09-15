@@ -1,0 +1,197 @@
+"""业务管线：把两条核心流程收敛为**单一实现**。
+
+为什么需要本模块
+----------------
+评估发现"生成拓扑"的完整业务序列在 ``main.py`` 与 ``gui_app.py`` 中**各写了一遍**
+（评估缺陷 F-13）::
+
+    generate_topology_spec → sanitize_topology → has_template/drop_devices
+    → build_pkt → check_topology_quality
+
+任何业务调整都必须记得改两处，漏改一处就会造成 CLI 与 GUI 行为不一致。
+本模块是唯一实现，CLI 与 GUI 都只做"取参数 → 调管线 → 展示结果"。
+
+设计要点
+--------
+* **不依赖界面**：管线只做业务与 IO，不导入 tkinter，因此可独立单测。
+* **进度回调**：通过 ``progress`` 回调上报阶段（GUI 用它更新状态文本，
+  CLI 用它打印），管线自身不关心如何展示。
+* **异常交给调用方**：不吞异常，由 CLI/GUI 各自决定如何呈现（GUI 需要把异常
+  投回主线程队列，CLI 需要打印中文提示）。
+* **入参不被修改**：``sanitize_topology`` 会原地修改 spec，因此这里先深拷贝。
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import layout, nlp_parser, topology_builder, topology_quality, topology_reader
+
+__all__ = ["ConfigsResult", "TopologyResult", "generate_configs", "generate_topology"]
+
+_log = logging.getLogger(__name__)
+
+ProgressFn = Callable[[str], None]
+
+
+def _noop(_message: str) -> None:
+    """默认进度回调（什么也不做）。"""
+
+
+@dataclass
+class TopologyResult:
+    """① 生成拓扑的结果。"""
+
+    out_path: str
+    spec: dict[str, Any]
+    warnings: list[str] = field(default_factory=list)
+    quality: list[str] = field(default_factory=list)
+    missing_devices: list[str] = field(default_factory=list)
+
+    def summary_lines(self) -> list[str]:
+        """生成人类可读的结果说明（CLI/GUI 共用同一份文案）。"""
+        lines = ["【拓扑生成成功】", f"已生成: {os.path.abspath(self.out_path)}"]
+        if self.missing_devices:
+            lines.append(f"[提示] 已跳过缺少模板的设备: {', '.join(self.missing_devices)}")
+        for w in self.warnings:
+            lines.append(f"[提示] {w}")
+        if self.quality:
+            lines += ["", "【架构质量建议】"]
+            lines += [f"  - {q}" for q in self.quality]
+        lines += [
+            "",
+            "【拓扑规格 JSON】",
+            json.dumps(
+                {k: v for k, v in self.spec.items() if k != "warnings"},
+                ensure_ascii=False,
+                indent=2,
+            ),
+        ]
+        lines += [
+            "",
+            "【下一步】在 Cisco Packet Tracer 中打开该 .pkt，即可看到分层布局的拓扑与已注入的设备配置。",
+        ]
+        return lines
+
+
+@dataclass
+class ConfigsResult:
+    """② 生成配置的结果。"""
+
+    data: dict[str, Any]
+    summary: str
+    devices: list[dict[str, Any]]
+    warnings: list[str] = field(default_factory=list)
+
+
+def generate_topology(
+    user_text: str,
+    out_path: str,
+    *,
+    config: dict[str, str] | None = None,
+    layout_options: layout.LayoutOptions | None = None,
+    progress: ProgressFn | None = None,
+) -> TopologyResult:
+    """自然语言 → 带配置的 ``.pkt``（完整流程，含确定性兜底与质量检查）。
+
+    Args:
+        user_text: 用户的自然语言需求。
+        out_path: 输出 ``.pkt`` 路径。
+        config: API 配置；缺省时由 :func:`nlp_parser.load_config` 解析。
+        layout_options: 布局参数（策略/间距）。
+        progress: 阶段回调，用于更新界面状态或打印进度。
+
+    Returns:
+        :class:`TopologyResult`
+
+    Raises:
+        RuntimeError: 未配置 API Key。
+        Exception: LLM 调用或构建失败（由调用方决定如何呈现）。
+    """
+    report = progress or _noop
+    cfg = config or nlp_parser.load_config()
+    if not cfg.get("api_key"):
+        raise RuntimeError("未配置 DEEPSEEK_API_KEY（请在 .env 或 config.json 中设置）")
+
+    report("调用 LLM 生成拓扑规格…")
+    spec = nlp_parser.generate_topology_spec(user_text, config=cfg)
+    # sanitize_topology 会原地修改入参，拷贝一份避免副作用外溢
+    spec = topology_quality.sanitize_topology(copy.deepcopy(spec))
+
+    # 无模板设备类型优雅降级：跳过并向用户说明如何补齐模板
+    missing = [d["name"] for d in spec["devices"] if not topology_builder.has_template(d["type"])]
+    if missing:
+        types = {d["name"]: d["type"] for d in spec["devices"]}
+        spec = topology_builder.drop_devices(spec, missing)
+        spec.setdefault("warnings", []).append(
+            f"以下设备因缺少模板已跳过: {', '.join(f'{n}({types[n]})' for n in missing)}；"
+            "可用 collect_templates.py 从真实 CPT 8.2 文件导入对应型号模板后重新生成"
+        )
+
+    report("构建并加密 .pkt…")
+    topology_builder.build_pkt(spec, out_path=out_path, layout_options=layout_options)
+
+    quality = topology_quality.check_topology_quality(spec)
+    _log.info(
+        "拓扑生成完成：%d 设备 / %d 链路 → %s（质量建议 %d 条）",
+        len(spec.get("devices") or []),
+        len(spec.get("links") or []),
+        out_path,
+        len(quality),
+    )
+    return TopologyResult(
+        out_path=out_path,
+        spec=spec,
+        warnings=list(spec.get("warnings") or []),
+        quality=quality,
+        missing_devices=missing,
+    )
+
+
+def generate_configs(
+    topo_path: str,
+    user_text: str,
+    *,
+    config: dict[str, str] | None = None,
+    progress: ProgressFn | None = None,
+) -> ConfigsResult:
+    """读取拓扑 → 为每台设备生成完整 IOS 配置。
+
+    Args:
+        topo_path: ``.pkt`` 或 ``.xml`` 拓扑文件路径。
+        user_text: 配置需求描述。
+        config: API 配置。
+        progress: 阶段回调。
+
+    Returns:
+        :class:`ConfigsResult`
+    """
+    report = progress or _noop
+    cfg = config or nlp_parser.load_config()
+
+    report("解析拓扑文件…")
+    data, summary = topology_reader.load_topology(topo_path)
+
+    report("调用 LLM 生成逐设备配置…")
+    known = [d["name"] for d in data["devices"] if d.get("configurable", True)]
+    result = nlp_parser.generate_configs_from_topology(
+        summary, user_text, config=cfg, known_names=known
+    )
+    _log.info(
+        "配置生成完成：拓扑 %s → %d 台设备配置（提示 %d 条）",
+        topo_path,
+        len(result.get("devices") or []),
+        len(result.get("warnings") or []),
+    )
+    return ConfigsResult(
+        data=data,
+        summary=summary,
+        devices=list(result.get("devices") or []),
+        warnings=list(result.get("warnings") or []),
+    )

@@ -7,15 +7,22 @@ import json
 import unittest
 from unittest import mock
 
+import requests
+
 from ai_network_suite import nlp_parser
 
 
 class FakeResp:
-    def __init__(self, content):
+    """模拟 requests.Response：必须提供 status_code（真实 Response 必有），
+    否则无法覆盖"对 429/5xx 做退避重试"的逻辑。"""
+
+    def __init__(self, content, status_code: int = 200):
         self._content = content
+        self.status_code = status_code
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            raise requests.exceptions.HTTPError(f"HTTP {self.status_code}")
 
     def json(self):
         return {"choices": [{"message": {"content": self._content}}]}
@@ -31,7 +38,11 @@ class TestGenerateTopologySpec(unittest.TestCase):
     def setUp(self):
         self._lc = mock.patch(
             "ai_network_suite.nlp_parser.load_config",
-            return_value={"api_base": "http://x/v1", "api_key": "sk-test", "model": "deepseek-chat"},
+            return_value={
+                "api_base": "http://x/v1",
+                "api_key": "sk-test",
+                "model": "deepseek-chat",
+            },
         )
         self._lc.start()
 
@@ -46,8 +57,18 @@ class TestGenerateTopologySpec(unittest.TestCase):
                 {"name": "PC2", "type": "pc", "config": []},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
-                {"src": "SW1", "src_port": "FastEthernet0/2", "dst": "PC2", "dst_port": "FastEthernet0"},
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/2",
+                    "dst": "PC2",
+                    "dst_port": "FastEthernet0",
+                },
             ],
         },
         ensure_ascii=False,
@@ -76,14 +97,12 @@ class TestGenerateTopologySpec(unittest.TestCase):
 
     def test_unsupported_type_raises(self):
         bad = self.GOOD.replace('"type": "switch"', '"type": "firewall"')
-        with _fake(bad):
-            with self.assertRaises(RuntimeError):
-                nlp_parser.generate_topology_spec("测试")
+        with _fake(bad), self.assertRaises(RuntimeError):
+            nlp_parser.generate_topology_spec("测试")
 
     def test_invalid_json_raises(self):
-        with _fake("不是JSON"):
-            with self.assertRaises(RuntimeError):
-                nlp_parser.generate_topology_spec("测试")
+        with _fake("不是JSON"), self.assertRaises(RuntimeError):
+            nlp_parser.generate_topology_spec("测试")
 
 
 if __name__ == "__main__":

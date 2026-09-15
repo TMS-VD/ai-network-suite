@@ -32,8 +32,8 @@ from pathlib import Path
 
 __all__ = [
     "CONFIG_DIR_ENV",
-    "app_dir",
     "app_config_file",
+    "app_dir",
     "fixtures_dir",
     "is_frozen",
     "package_dir",

@@ -6,6 +6,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from ai_network_suite import paths
 from ai_network_suite import topology_builder as tb
@@ -31,12 +32,24 @@ class TestQualityCheck(unittest.TestCase):
     def test_no_core_with_two_switches_warns(self):
         spec = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"},
-                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "FW1", "type": "router"},
+                {"name": "PC1", "type": "pc"},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/0"},
-                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/1"},
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "FW1",
+                    "dst_port": "FastEthernet0/0",
+                },
+                {
+                    "src": "SW2",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "FW1",
+                    "dst_port": "FastEthernet0/1",
+                },
             ],
         }
         warns = tq.check_topology_quality(spec)
@@ -47,12 +60,24 @@ class TestQualityCheck(unittest.TestCase):
     def test_core_present_no_core_warning(self):
         spec = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
-                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"},
+                {"name": "PC1", "type": "pc"},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
-                {"src": "CoreSW", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/0"},
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "CoreSW",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "FW1",
+                    "dst_port": "FastEthernet0/0",
+                },
             ],
         }
         warns = "\n".join(tq.check_topology_quality(spec))
@@ -61,8 +86,11 @@ class TestQualityCheck(unittest.TestCase):
     def test_missing_server_warns_for_larger_topo(self):
         spec = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
-                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"}, {"name": "PC2", "type": "pc"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"},
+                {"name": "PC1", "type": "pc"},
+                {"name": "PC2", "type": "pc"},
             ],
             "links": [],
         }
@@ -72,8 +100,11 @@ class TestQualityCheck(unittest.TestCase):
     def test_server_present_no_server_warning(self):
         spec = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
-                {"name": "FW1", "type": "router"}, {"name": "PC1", "type": "pc"}, {"name": "SRV1", "type": "server"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"},
+                {"name": "PC1", "type": "pc"},
+                {"name": "SRV1", "type": "server"},
             ],
             "links": [],
         }
@@ -84,13 +115,26 @@ class TestQualityCheck(unittest.TestCase):
         """内网 PC 直连 ISP 必须给出严重警告。"""
         spec = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
-                {"name": "FW1", "type": "router"}, {"name": "ISP1", "type": "router"},
-                {"name": "PC1", "type": "pc"}, {"name": "PC3", "type": "pc"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
+                {"name": "FW1", "type": "router"},
+                {"name": "ISP1", "type": "router"},
+                {"name": "PC1", "type": "pc"},
+                {"name": "PC3", "type": "pc"},
             ],
             "links": [
-                {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "FastEthernet0/1"},
-                {"src": "PC3", "src_port": "FastEthernet0", "dst": "ISP1", "dst_port": "FastEthernet0/1"},
+                {
+                    "src": "PC1",
+                    "src_port": "FastEthernet0",
+                    "dst": "SW1",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "PC3",
+                    "src_port": "FastEthernet0",
+                    "dst": "ISP1",
+                    "dst_port": "FastEthernet0/1",
+                },
             ],
         }
         warns = "\n".join(tq.check_topology_quality(spec))
@@ -102,11 +146,23 @@ class TestQualityCheck(unittest.TestCase):
         """接入交换机串联（SW1->SW2->Core）应警告；双上行直连则不警告。"""
         chain = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "SW2", "dst_port": "FastEthernet0/1"},
-                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "SW2",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "SW2",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/1",
+                },
             ],
         }
         chain_warns = "\n".join(tq.check_topology_quality(chain))
@@ -115,11 +171,23 @@ class TestQualityCheck(unittest.TestCase):
 
         dual = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
-                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/2"},
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "SW2",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/2",
+                },
             ],
         }
         dual_warns = "\n".join(tq.check_topology_quality(dual))
@@ -129,12 +197,29 @@ class TestQualityCheck(unittest.TestCase):
         """接入交换机之间互连（三角形环路）应警告；双星型则不警告。"""
         tri = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
-                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/2"},
-                {"src": "SW1", "src_port": "FastEthernet0/23", "dst": "SW2", "dst_port": "FastEthernet0/23"},
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "SW2",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/2",
+                },
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/23",
+                    "dst": "SW2",
+                    "dst_port": "FastEthernet0/23",
+                },
             ],
         }
         warns = "\n".join(tq.check_topology_quality(tri))
@@ -143,11 +228,23 @@ class TestQualityCheck(unittest.TestCase):
 
         star = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
             ],
             "links": [
-                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/1"},
-                {"src": "SW2", "src_port": "FastEthernet0/24", "dst": "CoreSW", "dst_port": "FastEthernet0/2"},
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "SW2",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/2",
+                },
             ],
         }
         self.assertNotIn("环路", "\n".join(tq.check_topology_quality(star)))
@@ -156,31 +253,60 @@ class TestQualityCheck(unittest.TestCase):
 class TestSanitizeTopology(unittest.TestCase):
     """确定性拓扑修复：修正 LLM 布线错误。"""
 
-    SPEC = {
+    SPEC: ClassVar[dict] = {
         "devices": [
-            {"name": "SW1", "type": "switch"}, {"name": "SW2", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
-            {"name": "FW1", "type": "router"}, {"name": "ISP1", "type": "router"},
-            {"name": "PC1", "type": "pc"}, {"name": "PC3", "type": "pc"}, {"name": "SRV1", "type": "server"},
+            {"name": "SW1", "type": "switch"},
+            {"name": "SW2", "type": "switch"},
+            {"name": "CoreSW", "type": "switch"},
+            {"name": "FW1", "type": "router"},
+            {"name": "ISP1", "type": "router"},
+            {"name": "PC1", "type": "pc"},
+            {"name": "PC3", "type": "pc"},
+            {"name": "SRV1", "type": "server"},
         ],
         "links": [
-            {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "SW2", "dst_port": "FastEthernet0/24"},
-            {"src": "PC3", "src_port": "FastEthernet0", "dst": "CoreSW", "dst_port": "FastEthernet0/5"},
-            {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "FastEthernet0/1"},
-            {"src": "SRV1", "src_port": "FastEthernet0", "dst": "ISP1", "dst_port": "FastEthernet0/1"},
+            {
+                "src": "SW1",
+                "src_port": "FastEthernet0/24",
+                "dst": "SW2",
+                "dst_port": "FastEthernet0/24",
+            },
+            {
+                "src": "PC3",
+                "src_port": "FastEthernet0",
+                "dst": "CoreSW",
+                "dst_port": "FastEthernet0/5",
+            },
+            {
+                "src": "PC1",
+                "src_port": "FastEthernet0",
+                "dst": "SW1",
+                "dst_port": "FastEthernet0/1",
+            },
+            {
+                "src": "SRV1",
+                "src_port": "FastEthernet0",
+                "dst": "ISP1",
+                "dst_port": "FastEthernet0/1",
+            },
         ],
     }
 
     def test_removes_access_switch_interconnect(self):
         fixed = tq.sanitize_topology(self.SPEC)
-        self.assertFalse(any({l["src"], l["dst"]} == {"SW1", "SW2"} for l in fixed["links"]))
+        self.assertFalse(
+            any({link["src"], link["dst"]} == {"SW1", "SW2"} for link in fixed["links"])
+        )
         self.assertTrue(any("已移除" in w for w in fixed["warnings"]))
 
     def test_rewires_hosts_off_core_and_edge(self):
         fixed = tq.sanitize_topology(self.SPEC)
-        pc3 = next(l for l in fixed["links"] if l["src"] == "PC3" or l["dst"] == "PC3")
+        pc3 = next(link for link in fixed["links"] if link["src"] == "PC3" or link["dst"] == "PC3")
         sw_end = pc3["dst"] if pc3["src"] == "PC3" else pc3["src"]
         self.assertEqual(sw_end, "SW1")  # PC 从核心改接接入交换机
-        srv = next(l for l in fixed["links"] if l["src"] == "SRV1" or l["dst"] == "SRV1")
+        srv = next(
+            link for link in fixed["links"] if link["src"] == "SRV1" or link["dst"] == "SRV1"
+        )
         self.assertNotIn("ISP1", (srv["src"], srv["dst"]))
         self.assertIn("CoreSW", (srv["src"], srv["dst"]))  # Server 从路由器改接核心
         self.assertTrue(any("改接" in w for w in fixed["warnings"]))
@@ -188,20 +314,32 @@ class TestSanitizeTopology(unittest.TestCase):
     def test_server_on_core_is_kept(self):
         spec = {
             "devices": [
-                {"name": "SW1", "type": "switch"}, {"name": "CoreSW", "type": "switch"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "CoreSW", "type": "switch"},
                 {"name": "SRV1", "type": "server"},
             ],
-            "links": [{"src": "SRV1", "src_port": "FastEthernet0", "dst": "CoreSW", "dst_port": "FastEthernet0/6"}],
+            "links": [
+                {
+                    "src": "SRV1",
+                    "src_port": "FastEthernet0",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/6",
+                }
+            ],
         }
         fixed = tq.sanitize_topology(spec)
         self.assertEqual(len(fixed["links"]), 1)
-        self.assertTrue(any(l["src"] == "SRV1" and l["dst"] == "CoreSW" for l in fixed["links"]))
+        self.assertTrue(
+            any(link["src"] == "SRV1" and link["dst"] == "CoreSW" for link in fixed["links"])
+        )
 
     def test_keeps_valid_links_and_assigns_free_ports(self):
         fixed = tq.sanitize_topology(self.SPEC)
-        self.assertTrue(any(l["src"] == "PC1" and l["dst"] == "SW1" for l in fixed["links"]))
-        pc1 = next(l for l in fixed["links"] if l["src"] == "PC1")
-        pc3 = next(l for l in fixed["links"] if l["src"] == "PC3")
+        self.assertTrue(
+            any(link["src"] == "PC1" and link["dst"] == "SW1" for link in fixed["links"])
+        )
+        pc1 = next(link for link in fixed["links"] if link["src"] == "PC1")
+        pc3 = next(link for link in fixed["links"] if link["src"] == "PC3")
         self.assertEqual(pc1["dst_port"], "FastEthernet0/1")
         self.assertEqual(pc3["dst_port"], "FastEthernet0/2")  # 端口不冲突
 
@@ -213,13 +351,32 @@ class TestIspDefaultRoute(unittest.TestCase):
             "devices": [
                 {"name": "SW1", "type": "switch", "config": ["hostname SW1"]},
                 {"name": "FW1", "type": "router", "config": ["hostname FW1"]},
-                {"name": "ISP1", "type": "router", "config": ["hostname ISP1", "interface FastEthernet0/0"]},
+                {
+                    "name": "ISP1",
+                    "type": "router",
+                    "config": ["hostname ISP1", "interface FastEthernet0/0"],
+                },
                 {"name": "PC1", "type": "pc", "config": []},
             ],
             "links": [
-                {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "FastEthernet0/1"},
-                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "FW1", "dst_port": "FastEthernet0/0"},
-                {"src": "FW1", "src_port": "FastEthernet0/1", "dst": "ISP1", "dst_port": "FastEthernet0/0"},
+                {
+                    "src": "PC1",
+                    "src_port": "FastEthernet0",
+                    "dst": "SW1",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/24",
+                    "dst": "FW1",
+                    "dst_port": "FastEthernet0/0",
+                },
+                {
+                    "src": "FW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "ISP1",
+                    "dst_port": "FastEthernet0/0",
+                },
             ],
         }
         cls._tmp = tempfile.TemporaryDirectory(prefix="ans_test_quality_")
@@ -271,7 +428,10 @@ class TestTemplateBank(unittest.TestCase):
 
     def test_model_hint_picks_3560_or_falls_back(self):
         """3560-24PS 模板已导入时生成三层交换机；未导入时回退 2960 不报错。"""
-        spec = {"devices": [{"name": "CoreSW", "type": "switch", "model": "3560-24PS"}], "links": []}
+        spec = {
+            "devices": [{"name": "CoreSW", "type": "switch", "model": "3560-24PS"}],
+            "links": [],
+        }
         with tempfile.TemporaryDirectory(prefix="ans_test_core_") as d:
             out = Path(d) / "core.pkt"
             tb.build_pkt(spec, skeleton_path=str(SKELETON), out_path=str(out))

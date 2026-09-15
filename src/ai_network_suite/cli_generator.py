@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from .models import Device, Interface, NetworkTopology, validate_topology
 
 # 缺省网段（检查点 2：用户未指定 IP 网段时自动补全）
@@ -83,10 +85,8 @@ def generate_cli(data: dict) -> str:
     for iface in topology.interfaces:
         ip = iface.ip
         if ip:
-            try:
+            with contextlib.suppress(ValueError, IndexError):
                 used_hosts.add(int(ip.split("/", 1)[0].rsplit(".", 1)[1]))
-            except (ValueError, IndexError):
-                pass
     idx = 1
     for iface in topology.interfaces:
         owner = _owner_of(iface, topology)
@@ -126,7 +126,9 @@ def generate_cli(data: dict) -> str:
                 lines.append(f"{INDENT2}switchport mode access")
                 lines.append(f"{INDENT2}switchport access vlan {iface.vlan or DEFAULT_VLAN}")
             elif device.type == "router":
-                lines.append(f"{INDENT2}ip address {_host_part(iface.ip)} {_mask_from_ip(iface.ip)}")
+                # 缺失 IP 的接口已在前面统一补全；此处仅做类型收窄
+                ip = iface.ip or _default_ip(1)
+                lines.append(f"{INDENT2}ip address {_host_part(ip)} {_mask_from_ip(ip)}")
             lines.append(f"{INDENT2}no shutdown")
             lines.append(f"{INDENT1}exit")
             emitted_exit = True
