@@ -35,27 +35,56 @@ __all__ = ["LOG_FILE_ENV", "LOG_LEVEL_ENV", "get_logger", "redact", "setup_loggi
 LOG_LEVEL_ENV = "AI_NETWORK_SUITE_LOG_LEVEL"
 LOG_FILE_ENV = "AI_NETWORK_SUITE_LOG_FILE"
 
-#: 需要抹掉的密钥形态：``sk-xxxx``、``Bearer xxxx``、``api_key=xxxx``、
-#: 以及 JSON 形态 ``"api_key": "xxxx"``（注意键名后可能紧跟一个引号再是冒号）。
-_SECRET_PATTERNS = (
-    re.compile(r"(sk-[A-Za-z0-9_\-]{6,})"),
-    re.compile(r"(Bearer\s+)[A-Za-z0-9_\-\.]{6,}", re.IGNORECASE),
-    re.compile(
-        r"((?:api[_-]?key|apikey)\"?\s*[=:]\s*\"?)([A-Za-z0-9_\-\.]{6,})",
-        re.IGNORECASE,
-    ),
+#: 带厂商前缀的密钥形态（前缀本身就是强信号，因此长度阈值取 3）。
+#: 对抗式复核（B-5）实测：原实现只认小写 ``sk-`` 且要求 ≥6 字符，于是
+#: ``SK-ABCDEF123456``、``sk-abc``、``xoxb-…``、``ghp_…``、``AIza…`` 全部原样泄漏。
+_PREFIX_PATTERNS = (
+    # OpenAI / Anthropic 风格：sk-、sk_live_、rk-
+    re.compile(r"\b(?:sk|rk)[-_][A-Za-z0-9_\-]{3,}", re.IGNORECASE),
+    # Slack：xoxb-/xoxp-/xoxa-/xoxr-/xoxs-
+    re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{3,}", re.IGNORECASE),
+    # GitHub：ghp_/gho_/ghu_/ghs_/ghr_
+    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{3,}", re.IGNORECASE),
+    # Google API Key（大小写敏感：AIza + 33 字符）
+    re.compile(r"\bAIza[A-Za-z0-9_\-]{3,}"),
+    # AWS Access Key ID
+    re.compile(r"\bAKIA[0-9A-Z]{4,}"),
+    # GitLab personal access token
+    re.compile(r"\bglpat-[A-Za-z0-9_\-]{3,}", re.IGNORECASE),
+)
+
+#: ``Authorization: Bearer <token>`` —— 长度阈值从 6 降到 3：
+#: 曾经 3 字符的真 token 会因 `Bearer\s+\S{3,}` 不匹配而**原样落进日志**，
+#: 同时无害的单词 "Bearer" 反而被误掩码。
+_BEARER_RE = re.compile(r"(Bearer\s+)\S{3,}", re.IGNORECASE)
+
+#: ``api_key=xxx`` / ``"api_key": "xxx"`` / ``os.environ["api_key"] = "xxx"`` 等赋值形态。
+#: 键名与 ``=``/``:`` 之间允许夹引号、右方括号、空格（原实现漏掉了
+#: ``os.environ["api_key"] = "…"`` 这种最常见的手写形态）。
+_ASSIGN_RE = re.compile(
+    r"((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|secret|token)"
+    r"[\"'\]]*\s*[=:]\s*[\"']?)"
+    r"([^\s\"',}\]]{3,})",
+    re.IGNORECASE,
 )
 
 _configured = False
 
 
 def redact(text: str) -> str:
-    """把文本中的密钥形态替换为掩码。"""
+    """把文本中的密钥形态替换为掩码。
+
+    覆盖：厂商前缀令牌（``sk-``/``xoxb-``/``ghp_``/``AIza``/``AKIA``/``glpat-``）、
+    ``Bearer <token>``、以及 ``api_key`` 类赋值（含 ``os.environ["api_key"] = …``）。
+    宁可多掩码（把可疑串变成 ``***``），也不放真密钥进日志。
+    """
     if not text:
         return text
-    out = _SECRET_PATTERNS[0].sub("sk-***", text)
-    out = _SECRET_PATTERNS[1].sub(r"\1***", out)
-    out = _SECRET_PATTERNS[2].sub(r"\1***", out)
+    out = text
+    for pattern in _PREFIX_PATTERNS:
+        out = pattern.sub("***", out)
+    out = _BEARER_RE.sub(r"\1***", out)
+    out = _ASSIGN_RE.sub(r"\1***", out)
     return out
 
 

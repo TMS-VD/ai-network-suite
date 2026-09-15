@@ -466,5 +466,159 @@ class TestTemplateBank(unittest.TestCase):
             self.assertIn(t, ("MultiLayerSwitch", "Switch"))
 
 
+class TestSanitizeContract(unittest.TestCase):
+    """sanitize_topology 的契约：不改写入参、端口绝不重复分配。
+
+    对抗式复核 B-1/B-6 的回归防护：端口耗尽时旧实现会静默**复用已占用的端口**
+    （30 台 PC 全挂到 FastEthernet0/1，且零警告），产出物理上不可能、却能写进
+    `.pkt` 的拓扑；`sanitize_topology` 同时还在原地改写入参。
+    """
+
+    @staticmethod
+    def _many_hosts(host_count: int) -> dict:
+        devices = [{"name": "SW1", "type": "switch", "model": "2960-24TT"}]
+        devices += [{"name": f"PC{i}", "type": "pc"} for i in range(1, host_count + 1)]
+        # 所有 PC 都被 LLM 接在核心/路由器上 → 全部需要改接到接入交换机 SW1
+        devices.append({"name": "ISP1", "type": "router"})
+        links = [
+            {
+                "src": f"PC{i}",
+                "src_port": "FastEthernet0",
+                "dst": "ISP1",
+                "dst_port": "FastEthernet0/0",
+            }
+            for i in range(1, host_count + 1)
+        ]
+        return {"devices": devices, "links": links}
+
+    def test_input_spec_is_not_mutated(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "FastEthernet0/24", "dst": "SW2", "dst_port": "F0/24"},
+                {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "F0/1"},
+            ],
+        }
+        snapshot = {
+            "devices": [dict(d) for d in spec["devices"]],
+            "links": [dict(link) for link in spec["links"]],
+        }
+        fixed = tq.sanitize_topology(spec)
+        self.assertEqual(spec, snapshot, "入参被就地修改了")
+        self.assertIsNot(fixed, spec)
+        self.assertIsNot(fixed["links"], spec["links"])
+        self.assertIn("warnings", fixed)
+
+    def test_valid_hosts_are_not_rewired(self):
+        """合法规格不应产生任何改动或告警（避免"修复"误伤正确输入）。"""
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                }
+            ],
+        }
+        fixed = tq.sanitize_topology(spec)
+        self.assertEqual(fixed["links"], spec["links"])
+        self.assertEqual(fixed["warnings"], [])
+
+    def test_port_exhaustion_raises_instead_of_reusing_ports(self):
+        """24 端口用尽后第 25 台主机必须报错，而不是静默复用 FastEthernet0/1。"""
+        spec = self._many_hosts(30)
+        with self.assertRaises(tq.PortsExhaustedError) as ctx:
+            tq.sanitize_topology(spec)
+        message = str(ctx.exception)
+        self.assertIn("端口耗尽", message)
+        self.assertIn("增加接入交换机", message)
+        # 必须是 ValueError 子类，CLI/GUI 的既有兜底才能接住
+        self.assertIsInstance(ctx.exception, ValueError)
+
+    def test_hosts_within_capacity_are_rewired_without_duplicates(self):
+        """容量之内的多台主机全部改接成功，且端口两两不同。"""
+        spec = self._many_hosts(20)
+        fixed = tq.sanitize_topology(spec)
+        ports = [link["dst_port"] for link in fixed["links"]]
+        self.assertEqual(len(ports), 20)
+        self.assertEqual(len(set(ports)), 20, f"出现重复端口: {ports}")
+        self.assertEqual(len(fixed["links"]), len(spec["links"]))
+
+    def test_duplicate_switch_port_is_repaired(self):
+        """同一交换机端口被两条链路占用时，重复的那条改到空闲端口并告警。"""
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+                {"name": "PC2", "type": "pc"},
+            ],
+            "links": [
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC2",
+                    "dst_port": "FastEthernet0",
+                },
+            ],
+        }
+        fixed = tq.sanitize_topology(spec)
+        ports = [link["src_port"] for link in fixed["links"]]
+        self.assertEqual(len(set(ports)), 2, f"重复端口未被修复: {ports}")
+        self.assertTrue(any("被多条链路占用" in w for w in fixed["warnings"]))
+
+    def test_duplicate_host_port_is_not_silently_repaired(self):
+        """PC 只有一个 NIC，不"随便找个空闲端口"：留给 builder 报错。"""
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+                {
+                    "src": "SW2",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+            ],
+        }
+        fixed = tq.sanitize_topology(spec)
+        self.assertEqual(fixed["links"], spec["links"])
+        with self.assertRaises(ValueError):
+            tb.build_pkt(fixed, skeleton_path=str(SKELETON))
+
+    def test_malformed_spec_raises_value_error(self):
+        for bad in (None, [1, 2], {"devices": "abc"}, {"devices": [None]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                tq.sanitize_topology(bad)
+
+    def test_check_topology_quality_rejects_malformed_spec(self):
+        for bad in (None, {"devices": "abc"}, {"devices": [{"type": "switch"}]}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                tq.check_topology_quality(bad)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -28,7 +28,10 @@ dependencies = [
   "requests>=2.28.1",
   "python-dotenv>=1.0.0",
   "pydantic>=2.0.0",
-  "ttkbootstrap>=1.10.0",
+  # 上界 <3.0：主题名在 2.0 被重命名（darkly → bootstrap-dark），3.0 计划删除旧名。
+  # 代码已按主版本自适应（gui_app._resolve_theme）并有备用主题兜底，但仍把上界钉住：
+  # 升级到 3.x 前必须重跑 --gui-smoke 并更新此注释，避免界面静默变形。
+  "ttkbootstrap>=1.10.0,<3.0",
   # XML 解析加固（REQ-D-11 / ADR-04）：消除外部实体与 billion-laughs DoS 面
   "defusedxml>=0.7.1",
 ]
@@ -40,6 +43,9 @@ dev = [
   "ruff>=0.6",
   "mypy>=1.10",
   "pyinstaller>=6.0",
+  # 仅 scripts/screenshot_gui.py 使用（生成 docs/images/gui-main.png），
+  # 不进运行时依赖：交付产物不需要图像库。
+  "pillow>=10.0",
 ]
 
 [project.urls]
@@ -71,11 +77,13 @@ ai_network_suite = ["resources/**/*"]
 [tool.ruff]
 line-length = 100
 target-version = "py310"
-# 第三方 vendored 代码不参与本项目风格约束（其版权声明要求原文保留）。
-# 另排除两类目录：
+# 第三方 vendored 代码与历史版本不参与本项目风格约束（其版权声明要求原文保留）。
+#   * tools/unpacket、legacy/ —— vendored / 历史快照，不得改写；
+#   * build/、dist/ —— 构建产物；
 #   * out/ —— 本地临时产物与外部审查者的冻结副本目录（不是源码，可能含任意内容）；
-#   * Markdown —— 文档里的代码块是说明性示例，不应被格式化器改写；
-#     且 ruff 0.16 在格式化中文长行注释的 Markdown 代码块时会触发渲染器 panic。
+#   * docs/ 与 Markdown —— ruff 0.16 起会把 Markdown 里的 Python 代码块当作格式化目标，
+#     而本项目文档中的代码块是**历史快照引用与说明性示例**（例如 docs/01 引用升级前的
+#     两行布局代码），重新格式化等于篡改被引用的原文，因此整体排除。
 extend-exclude = ["tools/unpacket", "legacy", "build", "dist", "out", "docs", "**/*.md"]
 
 [tool.ruff.lint]
@@ -115,7 +123,10 @@ source = ["ai_network_suite"]
 omit = ["src/ai_network_suite/__main__.py"]
 
 [tool.coverage.report]
-# 当前实测基线；NFR-03 目标为整体 >=80%、cli_generator 与布局引擎 >=90%
+# 覆盖率门禁（NFR-03）：低于阈值即失败，使"覆盖率"成为真正的门禁而不是报告。
+# 阈值取 80（NFR-03 目标）而非当前实测值 85，留出余量以免无关改动引发假红灯。
+# cli_generator / layout 的 >=90% 目标由 tests/test_docs_claims.py 现场断言锁定。
+fail_under = 80
 show_missing = true
 exclude_lines = [
   "pragma: no cover",

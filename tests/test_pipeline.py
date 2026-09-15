@@ -35,11 +35,11 @@ GOOD_SPEC = {
             "dst": "SW1",
             "dst_port": "FastEthernet0/1",
         },
-        {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
+        {"src": "SW1", "src_port": "FastEthernet0/2", "dst": "PC1", "dst_port": "FastEthernet0"},
     ],
 }
 
-#: 含违规布线（接入交换机互连）的规格，用于验证确定性修复确实生效
+#: 含违规布线（接入交换机互连 + 端口重复）的规格，用于验证确定性修复确实生效
 SPEC_NEEDING_REPAIR = {
     "devices": [
         {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
@@ -67,6 +67,7 @@ SPEC_NEEDING_REPAIR = {
             "dst": "SW2",
             "dst_port": "FastEthernet0/23",
         },
+        # 违规：SW1 的 FastEthernet0/1 已被上联占用（同一端口接两台设备）
         {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
     ],
 }
@@ -132,7 +133,7 @@ class TestGenerateTopology(unittest.TestCase):
         )
 
     def test_调用方传入的规格对象不被就地修改(self):
-        """sanitize_topology 会原地改 spec，pipeline 必须先深拷贝。"""
+        """管线不得污染调用方传入的规格（sanitize 已改为返回新字典，深拷贝是双保险）。"""
         original = {
             "devices": list(SPEC_NEEDING_REPAIR["devices"]),
             "links": [dict(link) for link in SPEC_NEEDING_REPAIR["links"]],
@@ -143,6 +144,45 @@ class TestGenerateTopology(unittest.TestCase):
         }
         self._run(original)
         self.assertEqual(original, snapshot, "调用方传入的规格被就地修改了")
+
+    def test_端口重复被确定性修复(self):
+        """SPEC_NEEDING_REPAIR 里 SW1 的 FastEthernet0/1 被两条链路占用，应被改号。"""
+        result, _ = self._run(SPEC_NEEDING_REPAIR)
+        ports = [link["dst_port"] for link in result.spec["links"] if link["dst"] == "SW1"]
+        ports += [link["src_port"] for link in result.spec["links"] if link["src"] == "SW1"]
+        self.assertEqual(len(ports), len(set(ports)), f"端口仍重复: {ports}")
+        self.assertTrue(
+            any("被多条链路占用" in w for w in result.warnings),
+            f"应提示端口已改号: {result.warnings}",
+        )
+
+    def test_畸形规格抛带定位信息的_value_error(self):
+        """LLM 返回畸形 spec 时必须是可读的 ValueError，而不是裸 KeyError/AttributeError。
+
+        对抗式复核 B-3：原先 ``spec["devices"]`` / ``d["type"]`` 直接取键，
+        缺键时抛 ``KeyError: 'devices'``，GUI 只能把它当"未知错误"显示。
+        """
+        cases = [
+            ({"devices": "abc", "links": []}, "devices 必须是列表"),
+            ({"devices": [None], "links": []}, "devices[0] 必须是对象"),
+            ({"devices": [{"name": "SW1"}], "links": []}, "缺少有效的 type"),
+            ({"devices": [{"name": "SW1", "type": "switch"}], "links": "xy"}, "links 必须是列表"),
+            (
+                {"devices": [{"name": "SW1", "type": "switch"}], "links": [{"dst": "SW1"}]},
+                "缺少有效的 src",
+            ),
+        ]
+        for spec, expected in cases:
+            with self.subTest(spec=spec):
+                with self.assertRaises(ValueError) as ctx:
+                    self._run(spec)
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_空拓扑抛可读错误(self):
+        """完全缺 devices 时也不能抛 KeyError。"""
+        with self.assertRaises(ValueError) as ctx:
+            self._run({})
+        self.assertIn("至少需要一个设备", str(ctx.exception))
 
     def test_未知型号回退为同类型默认型号并给出提示(self):
         """请求的型号无模板、但该类型有默认模板时：**保留该设备**并提示已回退。

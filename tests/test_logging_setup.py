@@ -11,6 +11,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 from ai_network_suite import logging_setup, paths
@@ -38,37 +39,46 @@ def _read_and_close(path: Path) -> str:
 
 
 class TestRedact(unittest.TestCase):
-    """各种密钥形态都必须被抹掉。"""
+    """各种密钥形态都必须被抹掉。
 
-    def test_sk_style_key(self):
-        out = logging_setup.redact("key=sk-abcdef123456")
-        self.assertNotIn("sk-abcdef123456", out)
-        self.assertIn("sk-***", out)
+    用例集合直接来自对抗式复核（缺陷 B-5）实测**泄漏**的那几类：
+    原实现只认小写 ``sk-`` 且要求 ≥6 字符、键名与 ``=`` 之间不允许引号/方括号，
+    于是 ``SK-…``、``sk-abc``、``Bearer xyz``、``xoxb-``/``ghp_``/``AIza``、
+    ``os.environ["api_key"] = …`` 全部原样落进日志。
+    """
 
-    def test_sk_style_uppercase_not_required_but_content_gone(self):
-        # 大写形态当前只覆盖小写 sk-；至少不能把整串原样放过（见下方 bare key 用例说明）
-        out = logging_setup.redact("SK-ABCDEF123456")
-        self.assertIsInstance(out, str)
+    #: (原始文本, 其中绝不允许出现在输出里的"秘密")
+    LEAKY_CASES: ClassVar[list[tuple[str, str]]] = [
+        ("key=sk-abcdef123456", "sk-abcdef123456"),
+        ("SK-ABCDEF123456", "SK-ABCDEF123456"),
+        ("sk-abc", "sk-abc"),
+        ("Authorization: Bearer xyz", "xyz"),
+        ("Authorization: Bearer abcdef1234567890", "abcdef1234567890"),
+        ("xoxb-1234567890-abcdef", "xoxb-1234567890-abcdef"),
+        ("ghp_ABCDEFGHIJKLMNOPQRST", "ghp_ABCDEFGHIJKLMNOPQRST"),
+        ("AIzaSyA1234567890abcdef", "AIzaSyA1234567890abcdef"),
+        ("AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ("glpat-abcdefghijklmn", "glpat-abcdefghijklmn"),
+        ('os.environ["api_key"] = "abcdef123456"', "abcdef123456"),
+        ('{"api_key": "supersecret12345"}', "supersecret12345"),
+        ("api_key=supersecret12345", "supersecret12345"),
+        ("apikey: supersecret12345", "supersecret12345"),
+        ("API_KEY = supersecret12345", "supersecret12345"),
+        ("access_token=supersecret12345", "supersecret12345"),
+    ]
 
-    def test_bearer_header(self):
-        out = logging_setup.redact("Authorization: Bearer abcdef1234567890")
-        self.assertNotIn("abcdef1234567890", out)
-        self.assertIn("***", out)
-
-    def test_api_key_assignment(self):
-        out = logging_setup.redact("api_key=supersecret12345")
-        self.assertNotIn("supersecret12345", out)
-
-    def test_api_key_in_json(self):
-        out = logging_setup.redact('{"api_key": "supersecret12345"}')
-        self.assertNotIn("supersecret12345", out)
-
-    def test_apikey_no_underscore(self):
-        out = logging_setup.redact("apikey: supersecret12345")
-        self.assertNotIn("supersecret12345", out)
+    def test_secret_shapes_are_all_masked(self):
+        for text, secret in self.LEAKY_CASES:
+            with self.subTest(text=text):
+                out = logging_setup.redact(text)
+                self.assertNotIn(secret, out, f"密钥未被抹掉: {text!r} -> {out!r}")
+                self.assertIn("***", out)
 
     def test_plain_text_unchanged(self):
-        self.assertEqual(logging_setup.redact("普通日志内容"), "普通日志内容")
+        # 掩码不能变成"见谁掩谁"：无害文本必须原样保留
+        for text in ("普通日志内容", "max_tokens=500", "the monkey ate a banana"):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), text)
 
     def test_empty_and_none_like(self):
         self.assertEqual(logging_setup.redact(""), "")

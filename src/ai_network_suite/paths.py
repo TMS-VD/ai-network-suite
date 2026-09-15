@@ -26,9 +26,12 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 __all__ = [
     "CONFIG_DIR_ENV",
@@ -109,10 +112,26 @@ def app_dir() -> Path:
 
     优先级：环境变量 ``AI_NETWORK_SUITE_CONFIG_DIR`` >
     打包运行（exe 同目录，便携）> 源码检出根目录 > 用户主目录兜底。
+
+    环境变量处理（对抗式复核 B-7 后收紧）：
+
+    * 空串/纯空白**视为未设置**（原实现会被 ``Path("   ")`` 解析成当前工作目录，
+      导致 ``config.json`` 出现在随机目录里）；
+    * 相对路径按**当前工作目录**解析，并记一条 warning 说明解析结果——
+      否则"把 Key 写到了哪儿"完全不可见。
     """
-    override = os.environ.get(CONFIG_DIR_ENV)
+    override = (os.environ.get(CONFIG_DIR_ENV) or "").strip()
     if override:
-        return Path(override).expanduser().resolve()
+        raw = Path(override).expanduser()
+        resolved = raw.resolve()
+        if not raw.is_absolute():
+            _log.warning(
+                "%s=%r 是相对路径，已按当前工作目录解析为 %s；建议改为绝对路径。",
+                CONFIG_DIR_ENV,
+                override,
+                resolved,
+            )
+        return resolved
     if is_frozen():
         return Path(sys.executable).resolve().parent
     root = source_root()

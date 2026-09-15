@@ -13,6 +13,7 @@ import itertools
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from ai_network_suite import layout, pkt_crypto, roles, topology_builder
 from ai_network_suite import topology_quality as tq
@@ -45,38 +46,38 @@ MEDIUM_COMPANY: dict = {
         },
         {
             "src": "CoreSW",
-            "src_port": "FastEthernet0/1",
-            "dst": "SW1",
-            "dst_port": "FastEthernet0/1",
-        },
-        {
-            "src": "CoreSW",
             "src_port": "FastEthernet0/2",
             "dst": "SW1",
-            "dst_port": "FastEthernet0/2",
+            "dst_port": "FastEthernet0/1",
         },
         {
             "src": "CoreSW",
             "src_port": "FastEthernet0/3",
-            "dst": "SW2",
-            "dst_port": "FastEthernet0/1",
+            "dst": "SW1",
+            "dst_port": "FastEthernet0/2",
         },
         {
             "src": "CoreSW",
             "src_port": "FastEthernet0/4",
             "dst": "SW2",
-            "dst_port": "FastEthernet0/2",
+            "dst_port": "FastEthernet0/1",
         },
         {
             "src": "CoreSW",
             "src_port": "FastEthernet0/5",
+            "dst": "SW2",
+            "dst_port": "FastEthernet0/2",
+        },
+        {
+            "src": "CoreSW",
+            "src_port": "FastEthernet0/6",
             "dst": "Server1",
             "dst_port": "FastEthernet0",
         },
-        {"src": "SW1", "src_port": "FastEthernet0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
-        {"src": "SW1", "src_port": "FastEthernet0/2", "dst": "PC2", "dst_port": "FastEthernet0"},
-        {"src": "SW2", "src_port": "FastEthernet0/1", "dst": "PC3", "dst_port": "FastEthernet0"},
-        {"src": "SW2", "src_port": "FastEthernet0/2", "dst": "PC4", "dst_port": "FastEthernet0"},
+        {"src": "SW1", "src_port": "FastEthernet0/3", "dst": "PC1", "dst_port": "FastEthernet0"},
+        {"src": "SW1", "src_port": "FastEthernet0/4", "dst": "PC2", "dst_port": "FastEthernet0"},
+        {"src": "SW2", "src_port": "FastEthernet0/3", "dst": "PC3", "dst_port": "FastEthernet0"},
+        {"src": "SW2", "src_port": "FastEthernet0/4", "dst": "PC4", "dst_port": "FastEthernet0"},
     ],
 }
 
@@ -312,6 +313,164 @@ class TestGridFallback(unittest.TestCase):
     def test_empty_spec_raises(self):
         with self.assertRaises(ValueError):
             layout.compute_layout({"devices": [], "links": []})
+
+    def test_malformed_spec_raises_value_error_not_attribute_error(self):
+        """畸形输入必须是 ValueError（带字段定位），不能是裸 AttributeError。
+
+        对抗式复核 B-2：``compute_layout(None)`` 曾抛
+        ``AttributeError: 'NoneType' object has no attribute 'get'``——
+        docstring 声称的契约是 ValueError，调用方（CLI/GUI）也只兜 ValueError。
+        """
+        cases = [
+            (None, "spec 必须是 dict"),
+            ([1, 2], "spec 必须是 dict"),
+            ({"devices": "abc"}, "devices 必须是列表"),
+            ({"devices": [None]}, "devices[0] 必须是对象"),
+            ({"devices": [{"type": "switch"}]}, "缺少有效的 name"),
+            ({"links": "xy"}, "links 必须是列表"),
+        ]
+        for spec, expected in cases:
+            with self.subTest(spec=spec):
+                with self.assertRaises(ValueError) as ctx:
+                    layout.compute_layout(spec)
+                self.assertIn(expected, str(ctx.exception))
+
+    def test_duplicate_device_names_rejected(self):
+        """重名设备会让"按名查表"的布局静默丢设备，必须报错而不是合并。"""
+        spec = {
+            "devices": [{"name": "PC1", "type": "pc"}, {"name": "PC1", "type": "pc"}],
+            "links": [],
+        }
+        with self.assertRaises(ValueError) as ctx:
+            layout.compute_layout(spec)
+        self.assertIn("重复", str(ctx.exception))
+
+
+class TestCrossingReductionSweepsBearWeight(unittest.TestCase):
+    """证明"重心法多轮扫掠"这一段真的在承重（不是装饰）。
+
+    变异测试（对抗式复核 C 组）曾指出：关掉 ``_barycenter_sweeps`` 时
+    **没有任何断言失败**——整齐树布局"父设备居中于子设备之上"本身就消掉了
+    基准场景里的交叉，于是整个扫掠阶段对断言不承重。
+
+    这里分两层补上防护：
+
+    1. 直接对扫掠函数做单元测试：给它一个**层内次序与邻居相反**的输入，
+       断言它把层内顺序改成按邻居重心排序（关掉函数体这条必然变红）；
+    2. 保留一个"输入顺序被打乱仍能 0 交叉"的场景作为端到端回归。
+
+    覆盖边界（诚实说明）：向上扫掠与向下扫掠在同一次调用内交替执行，而本布局
+    模型下"单纯把上下顺序对调"会收敛到同一结果，因此只能通过向下扫掠的
+    鉴别性断言 + 端到端 0 交叉来覆盖该阶段，不再单列向上扫掠的断言。
+    """
+
+    #: 输入顺序被打乱（SW2 的主机排在 SW1 的主机之前）仍应得到 0 交叉
+    SCRAMBLED: ClassVar[dict] = {
+        "devices": [
+            {"name": "ISP1", "type": "router"},
+            {"name": "FW1", "type": "router"},
+            {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+            {"name": "SW1", "type": "switch", "model": "2960-24TT"},
+            {"name": "SW2", "type": "switch", "model": "2960-24TT"},
+            {"name": "PC3", "type": "pc"},
+            {"name": "PC4", "type": "pc"},
+            {"name": "PC1", "type": "pc"},
+            {"name": "PC2", "type": "pc"},
+        ],
+        "links": [
+            {
+                "src": "ISP1",
+                "src_port": "FastEthernet0/0",
+                "dst": "FW1",
+                "dst_port": "FastEthernet0/0",
+            },
+            {
+                "src": "FW1",
+                "src_port": "FastEthernet0/1",
+                "dst": "CoreSW",
+                "dst_port": "FastEthernet0/1",
+            },
+            {
+                "src": "CoreSW",
+                "src_port": "FastEthernet0/2",
+                "dst": "SW1",
+                "dst_port": "FastEthernet0/1",
+            },
+            {
+                "src": "CoreSW",
+                "src_port": "FastEthernet0/3",
+                "dst": "SW2",
+                "dst_port": "FastEthernet0/1",
+            },
+            {
+                "src": "SW1",
+                "src_port": "FastEthernet0/2",
+                "dst": "PC1",
+                "dst_port": "FastEthernet0",
+            },
+            {
+                "src": "SW1",
+                "src_port": "FastEthernet0/3",
+                "dst": "PC2",
+                "dst_port": "FastEthernet0",
+            },
+            {
+                "src": "SW2",
+                "src_port": "FastEthernet0/2",
+                "dst": "PC3",
+                "dst_port": "FastEthernet0",
+            },
+            {
+                "src": "SW2",
+                "src_port": "FastEthernet0/3",
+                "dst": "PC4",
+                "dst_port": "FastEthernet0",
+            },
+        ],
+    }
+
+    def test_scrambled_input_still_has_zero_crossings(self):
+        pos = layout.compute_layout(self.SCRAMBLED)
+        self.assertEqual(layout.count_link_crossings(self.SCRAMBLED, pos), 0)
+        self.assertEqual(len(pos), len(self.SCRAMBLED["devices"]))
+
+    # ------------------------------------------------------------------
+    # 扫掠函数的单元测试（鉴别力：函数体被去掉时必须失败）
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _tiers():
+        # 层 1 的次序（C2, C1）与层 0 的邻居关系相反：C1 属于 P1，C2 属于 P2
+        tiers = {0: ["P1", "P2"], 1: ["C2", "C1"]}
+        adj = {"P1": ["C1"], "P2": ["C2"], "C1": ["P1"], "C2": ["P2"]}
+        tier = {"P1": 0, "P2": 0, "C1": 1, "C2": 1}
+        return tiers, adj, tier
+
+    def test_downward_sweep_sorts_tier_by_parent_order(self):
+        """鉴别性断言：函数体被去掉（或 sweeps 被强制为 0）时这条必然失败。"""
+        tiers, adj, tier = self._tiers()
+        layout._barycenter_sweeps(tiers, adj, tier, layout._initial_order(tiers), sweeps=1)
+        self.assertEqual(tiers[1], ["C1", "C2"], "层 1 未按父节点重心重排")
+
+    def test_sweeps_are_idempotent_after_first_pass(self):
+        """再扫一轮不应改变结果（收敛性：避免"越扫越乱"）。"""
+        tiers, adj, tier = self._tiers()
+        order = layout._initial_order(tiers)
+        layout._barycenter_sweeps(tiers, adj, tier, order, sweeps=4)
+        once = list(tiers[1])
+        layout._barycenter_sweeps(tiers, adj, tier, order, sweeps=4)
+        self.assertEqual(tiers[1], once)
+
+    def test_zero_sweeps_is_a_noop(self):
+        """``sweeps=0`` 明确表示"不扫掠"，便于对照实验。"""
+        tiers, adj, tier = self._tiers()
+        before = list(tiers[1])
+        layout._barycenter_sweeps(tiers, adj, tier, layout._initial_order(tiers), sweeps=0)
+        self.assertEqual(tiers[1], before)
+
+    def test_default_sweeps_is_at_least_one(self):
+        """默认配置必须真的扫掠（否则上面的能力在默认路径上被关掉）。"""
+        self.assertGreaterEqual(layout.LayoutOptions().sweeps, 1)
 
 
 class TestEdgeCases(unittest.TestCase):

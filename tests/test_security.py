@@ -65,6 +65,29 @@ class TestXmlHardening(unittest.TestCase):
                 topology_reader.load_topology(str(p))
             self.assertIn("解析失败", str(ctx.exception))
 
+    def test_parse_file_entry_is_hardened_too(self):
+        """**文件**入口同样必须走 defusedxml。
+
+        为什么单列一条：变异测试（对抗式复核 C 组）显示——把 ``xml_safe.parse``
+        换回标准库 ``xml.etree.ElementTree.parse`` 时**没有任何测试失败**，
+        而模板银行读文件走的正是 ``parse``。也就是说"加固存在"这件事
+        之前只被 ``fromstring`` 的用例覆盖，"文件入口"完全没有防线。
+        标准库 ``ET.parse`` 会成功展开实体，因此"抛 DefusedXmlException"就是
+        "确实走了 defusedxml"的行为证据。
+        """
+        with tempfile.TemporaryDirectory(prefix="ans_test_sec_") as d:
+            p = Path(d) / "evil.xml"
+            p.write_text(XXE, encoding="utf-8")
+            with self.assertRaises(DefusedXmlException):
+                xml_safe.parse(str(p))
+
+    def test_parse_file_entry_parses_normal_file(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_sec_") as d:
+            p = Path(d) / "ok.xml"
+            p.write_text("<a><b>1</b></a>", encoding="utf-8")
+            tree = xml_safe.parse(str(p))
+            self.assertEqual(tree.getroot().findtext("b"), "1")
+
 
 class TestSecretRedaction(unittest.TestCase):
     """日志脱敏：任何日志出口都不得出现完整 API Key。"""

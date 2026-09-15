@@ -36,7 +36,7 @@ python -m venv .venv
 ```powershell
 # 1) 静态检查
 .\.venv\Scripts\ruff check .
-.\.venv\Scripts\ruff format --check src tests
+.\.venv\Scripts\ruff format --check .
 
 # 2) 类型检查
 .\.venv\Scripts\mypy src/ai_network_suite

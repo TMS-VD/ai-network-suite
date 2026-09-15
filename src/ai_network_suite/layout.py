@@ -41,7 +41,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import roles
+from . import roles, spec_contract
 
 __all__ = [
     "DEFAULT_LINK_COLOR",
@@ -351,8 +351,12 @@ def compute_layout(
         ``{设备名: (x, y)}``，坐标已归一化为非负的一位数小数。
 
     Raises:
-        ValueError: ``spec`` 中没有任何设备。
+        ValueError: ``spec`` 不是规格结构，或其中没有任何设备。
     """
+    # 结构契约先于算法：把 None / list / devices 是字符串这类畸形输入
+    # 收敛成带定位信息的 SpecValidationError（ValueError 子类），
+    # 而不是让 `spec.get` 抛 AttributeError（对抗式复核 B-2）。
+    spec_contract.validate_spec(spec)
     opts = options or LayoutOptions()
     devices = list(spec.get("devices") or [])
     if not devices:

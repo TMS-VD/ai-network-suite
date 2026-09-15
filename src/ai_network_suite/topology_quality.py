@@ -10,16 +10,30 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import roles
+from . import roles, spec_contract
 
 # 关键词与判定统一由 roles 模块提供（原先本文件自持一份 _FW_RE/_CORE_RE 与内联
 # 的边界设备元组，与 nlp_parser / topology_builder 三处重复；REQ-D-09）。
 _FW_RE = roles.FIREWALL_KEYWORDS
 _CORE_RE = roles.CORE_KEYWORDS
 
+#: 接入交换机可分配的端口（2960-24TT 的 24 个百兆口）。
+#: 集中成常量是为了让"端口耗尽"判定有唯一来源，不再散落在魔术数字 25 里。
+_ACCESS_PORTS: tuple[str, ...] = tuple(f"FastEthernet0/{n}" for n in range(1, 25))
+
+
+class PortsExhaustedError(spec_contract.SpecValidationError):
+    """接入层（或核心）端口已用尽，无法为不合规主机找到空闲端口。
+
+    继承 :class:`SpecValidationError`（``ValueError`` 子类），因此 CLI/GUI 既有的
+    ``except ValueError`` 仍能兜住；抛出而非复用已占用端口是**有意**的：
+    复用会生成物理上不存在的拓扑并写进 `.pkt`（对抗式复核 B-1）。
+    """
+
 
 def check_topology_quality(spec: dict[str, Any]) -> list[str]:
     """返回质量建议列表（无则返回空列表）。"""
+    spec_contract.validate_spec(spec)
     devices = spec.get("devices") or []
     links = spec.get("links") or []
     if not devices:
@@ -144,12 +158,22 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
       2) 主机（pc/server）若连到核心交换机或路由器（非接入交换机），
          自动改接到第一台接入交换机的空闲端口。
 
+    契约（对抗式复核 B-1/B-6 后收紧）：
+      * **不改写入参**：返回新字典（`devices`/`links` 均为新列表），
+        调用方传入的 spec 保持原样；
+      * 端口**绝不重复分配**：候选交换机端口全部用尽时抛
+        :class:`PortsExhaustedError`，而不是复用已占用的端口
+        （复用会产出物理上不可能、却能被写进 `.pkt` 的拓扑）；
+      * 结构非法（None/字符串/缺 name 等）抛
+        :class:`~ai_network_suite.spec_contract.SpecValidationError`。
+
     Returns:
-        修复后的 spec（warnings 合并进 spec["warnings"]）。
+        修复后的新 spec（warnings 合并进 ``spec["warnings"]``）。
     """
-    devices = spec.get("devices") or []
-    links = spec.get("links") or []
-    warnings = list(spec.get("warnings") or [])
+    spec_contract.validate_spec(spec)
+    devices = list(spec.get("devices") or [])
+    links = [dict(link) for link in (spec.get("links") or [])]
+    warnings: list[str] = [str(w) for w in (spec.get("warnings") or [])]
     names = [str(d.get("name", "")).strip() for d in devices]
     type_of = {n: str(d.get("type", "")).lower() for n, d in zip(names, devices, strict=False)}
     core_name = next((n for n in names if any(k in n.lower() for k in _CORE_RE)), None)
@@ -158,7 +182,7 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
         key=lambda n: (len(n), n),
     )
 
-    used_ports: dict[str, set] = {sw: set() for sw in access_switches}
+    used_ports: dict[str, set[str]] = {sw: set() for sw in access_switches}
     if core_name:
         used_ports[core_name] = set()
     for link in links:
@@ -166,16 +190,26 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
             (link.get("src"), link.get("src_port")),
             (link.get("dst"), link.get("dst_port")),
         ):
-            if end in used_ports:
-                used_ports[end].add(port)
+            if end in used_ports and isinstance(port, str) and port.strip():
+                used_ports[end].add(port.strip())
 
-    def next_free_port(sw: str) -> str:
-        for n in range(1, 25):
-            p = f"FastEthernet0/{n}"
-            if p not in used_ports[sw]:
-                used_ports[sw].add(p)
-                return p
-        return "FastEthernet0/1"
+    def allocate(candidates: list[str], host: str) -> tuple[str, str]:
+        """在候选交换机里找一台有空闲端口的，返回 ``(交换机, 端口)``。
+
+        绝不返回已被占用的端口：候选全部用尽时抛 :class:`PortsExhaustedError`，
+        并把"哪几台满了"写进消息，便于用户据此增加接入交换机（对抗式复核 B-1）。
+        """
+        for sw in candidates:
+            for port in _ACCESS_PORTS:
+                if port not in used_ports[sw]:
+                    used_ports[sw].add(port)
+                    return sw, port
+        detail = "、".join(f"{sw} 已用 {len(used_ports[sw])} 个端口" for sw in candidates)
+        raise PortsExhaustedError(
+            f"拓扑规格非法：接入层端口耗尽，无法为 {host} 分配空闲端口（{detail}）。"
+            f"请增加接入交换机（或减少主机数量）后重试；每台交换机可提供 "
+            f"{len(_ACCESS_PORTS)} 个端口。"
+        )
 
     clean: list[dict[str, str]] = []
     for link in links:
@@ -207,23 +241,57 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
                 target = access_switches[0] if access_switches else None
             elif ht == "server" and peer_is_router:
                 host, host_port, peer = h, p or "", other
-                target = core_name or (access_switches[0] if access_switches else None)
+                # 目标必须是**交换机**：核心若被命名为路由器（CoreR1），
+                # 往它上面分配 FastEthernet0/N 会写出该型号不存在的端口。
+                if core_name and type_of.get(core_name) == "switch":
+                    target = core_name
+                else:
+                    target = access_switches[0] if access_switches else None
             if host is not None:
                 break
         if host is not None:
             if target is None:
                 warnings.append(f"{host} 连接到 {peer} 不合规且无处可改接，已保留。")
-                clean.append(link)
+                clean.append(dict(link))
             else:
-                new_port = next_free_port(target)
+                # 首选目标满了就退到其它同层交换机（而不是复用已占端口）
+                candidates = [target] + [sw for sw in access_switches if sw != target]
+                new_switch, new_port = allocate(candidates, host)
                 warnings.append(
-                    f"{host}（{type_of[host]}）原连接 {peer} 不合规，已改接到 {target} 的 {new_port}。"
+                    f"{host}（{type_of[host]}）原连接 {peer} 不合规，"
+                    f"已改接到 {new_switch} 的 {new_port}。"
                 )
                 clean.append(
-                    {"src": host, "src_port": host_port, "dst": target, "dst_port": new_port}
+                    {"src": host, "src_port": host_port, "dst": new_switch, "dst_port": new_port}
                 )
             continue
-        clean.append(link)
-    spec["links"] = clean
-    spec["warnings"] = warnings
-    return spec
+        clean.append(dict(link))
+
+    # 3) 端口去重：同一端口被多条链路占用时保留第一条，其余改到该交换机的空闲端口。
+    #    放在最后做，避免为"马上要被移除的链路"做无谓改号（也就不会多打无关警告）。
+    #    只对**交换机**改号：交换机的端口池是 24 个 FastEthernet0/N，而 2811 路由器
+    #    只有 FE0/0-0/1、PC 只有一个 NIC——对它们"随便找个空闲端口"会写出不存在的端口，
+    #    因此这类重复留给 build_topology_xml 报错（宁可报错，也不写错）。
+    switch_pool = {n for n in names if type_of.get(n) == "switch"}
+    claimed: dict[str, set[str]] = {dev: set() for dev in used_ports}
+    deduped: list[dict[str, str]] = []
+    for link in clean:
+        fixed = dict(link)
+        for end, port_key in (("src", "src_port"), ("dst", "dst_port")):
+            dev = fixed.get(end)
+            port = fixed.get(port_key)
+            if dev not in claimed or not isinstance(port, str) or not port:
+                continue
+            if port in claimed[dev] and dev in switch_pool:
+                _switch, new_port = allocate([dev], dev)
+                warnings.append(
+                    f"{dev} 的端口 {port} 被多条链路占用（一个端口不能接两台设备），"
+                    f"已把重复的那条改到 {new_port}。"
+                )
+                fixed[port_key] = new_port
+            claimed[dev].add(fixed[port_key])
+        deduped.append(fixed)
+    clean = deduped
+
+    # 返回新字典：不改写调用方的 spec（对抗式复核 B-6）
+    return {**spec, "devices": devices, "links": clean, "warnings": warnings}

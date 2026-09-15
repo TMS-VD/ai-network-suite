@@ -18,14 +18,28 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-import ttkbootstrap as tb
+# 导入阶段就要能容错：如果 runner 的 Python 没有编入 tkinter（部分 Linux 环境如此），
+# `import ttkbootstrap` 会在**收集阶段**直接 ImportError，而"无图形则跳过"的逻辑在
+# setUpClass 里——那样整份测试文件会变成 error 而不是 skip（对抗式复核"未能确认"项 ①）。
+try:
+    import ttkbootstrap as tb
 
-from ai_network_suite import gui_app
+    from ai_network_suite import gui_app
+except ImportError as _exc:  # pragma: no cover - 取决于运行环境
+    tb = None  # type: ignore[assignment]
+    gui_app = None  # type: ignore[assignment]
+    _IMPORT_ERROR: Exception | None = _exc
+else:
+    _IMPORT_ERROR = None
 
-THEME = "darkly"
+#: 主题名不再硬编码：与产品代码共用同一解析结果（否则测试会用旧别名，
+#: 顺带把上游的 DeprecationWarning 引进测试输出）。
+THEME = gui_app.THEME if gui_app is not None else "bootstrap-dark"
 
 # ---------------------------------------------------------------------------
 # 整个测试模块共用**唯一**一个 Tk 根窗口
@@ -41,6 +55,8 @@ _app: gui_app.NetConfigGenApp | None = None
 def _shared_app() -> gui_app.NetConfigGenApp:
     """返回模块级共享的 App 实例；首次调用时创建 Tk 根窗口。"""
     global _root, _app
+    if gui_app is None or tb is None:
+        raise unittest.SkipTest(f"环境缺少 tkinter/ttkbootstrap: {_IMPORT_ERROR}")
     if _app is None:
         _root = tb.Window(themename=THEME)
         _app = gui_app.NetConfigGenApp(_root)
@@ -166,6 +182,137 @@ class TestGuiSafety(_AppTestCase):
         self.assertEqual(self.app._current_layout_options().strategy, "grid")
         self.app.layout_var.set(gui_app._LAYOUT_LABELS["hierarchical"])
         self.assertEqual(self.app._current_layout_options().strategy, "hierarchical")
+
+    def test_configured_theme_really_exists(self):
+        """选用/兜底的主题名必须是当前 ttkbootstrap 真的提供的。
+
+        对抗式复核 A-5：产品曾硬编码 ``darkly``——它在 2.x 只是"迁移别名"，
+        每次选用都会发 DeprecationWarning，并计划在 3.0 移除。这里把"主题名可用"
+        变成可验证断言，避免界面在某次依赖升级后直接起不来。
+        """
+        names = set(self.root.style.theme_names())
+        self.assertIn(gui_app.THEME, names, f"主题 {gui_app.THEME} 不在可用主题列表里")
+        # 备用主题**不**要求出现在 theme_names() 里：ttkbootstrap 2.x 把 darkly 这类
+        # 1.x 名字保留为隐藏别名（theme_use 能用，但列举时不出现），
+        # 这正是它被判为"待移除"的原因，因此它只做兜底、不做首选。
+        self.assertTrue(gui_app.FALLBACK_THEME)
+        self.assertNotEqual(gui_app.FALLBACK_THEME, gui_app.THEME)
+
+    def test_main_action_buttons_do_not_overlap_other_widgets(self):
+        """主操作按钮不得压住别的控件（Tk 的 grid 不会阻止跨格重叠）。
+
+        这是截图视觉核对发现的真实界面缺陷：``生成拓扑`` 曾与跨列的说明标签
+        抢用同一单元格（提示文字被压在按钮下），``生成配置`` 更是直接盖住了
+        "打开"按钮——该按钮**完全点不到**。修复方式是把主按钮挪到独占的最后一列，
+        这里用几何矩形把"不许重叠"钉成断言。
+        """
+        pairs = [
+            (self.app.gen_topo_btn, self.app.topo_layout_hint, "生成拓扑按钮与布局提示"),
+            (self.app.gen_cfg_btn, self.app.cfg_open_btn, "生成配置按钮与打开按钮"),
+        ]
+        for first, second, label in pairs:
+            with self.subTest(label=label):
+                self.root.update_idletasks()
+                self.assertFalse(
+                    self._overlaps(first, second),
+                    f"{label} 重叠: {self._rect(first)} vs {self._rect(second)}",
+                )
+
+    @staticmethod
+    def _rect(widget) -> tuple[int, int, int, int]:
+        x, y = widget.winfo_rootx(), widget.winfo_rooty()
+        return (x, y, x + widget.winfo_width(), y + widget.winfo_height())
+
+    def _overlaps(self, first, second) -> bool:
+        a, b = self._rect(first), self._rect(second)
+        return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
+
+
+class TestThemeResolution(unittest.TestCase):
+    """主题名按 ttkbootstrap 主版本解析（不建窗口，纯函数）。"""
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_major_version_selects_theme(self):
+        cases = {
+            "1.10.1": "darkly",
+            "2.0.0": "bootstrap-dark",
+            "2.2.2": "bootstrap-dark",
+            "3.0.0": "bootstrap-dark",
+            "": "darkly",
+            "not-a-version": "darkly",
+        }
+        for version, expected in cases.items():
+            with (
+                self.subTest(version=version),
+                mock.patch.object(tb, "__version__", version),
+            ):
+                self.assertEqual(gui_app._resolve_theme(), expected)
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_fallback_is_different_from_primary(self):
+        self.assertNotEqual(gui_app.THEME, gui_app.FALLBACK_THEME)
+
+
+class TestHeadlessGuards(unittest.TestCase):
+    """无界面子模式必须把异常转成退出码，绝不把未处理异常留给 windowed 引导器。
+
+    对抗式复核 D-1：打包产物在只读目录下写报告失败时弹**模态**错误框且永不退出，
+    而 build_exe.ps1 用 `Start-Process -Wait` 等待 → 构建脚本无限挂死。
+    """
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_run_headless_returns_func_result(self):
+        self.assertEqual(gui_app._run_headless("--selftest", lambda: 0), 0)
+        self.assertEqual(gui_app._run_headless("--selftest", lambda: 1), 1)
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_run_headless_converts_exception_to_failure(self):
+        def boom() -> int:
+            raise RuntimeError("模拟运行时崩溃")
+
+        with mock.patch.object(gui_app._log, "exception") as logged:
+            self.assertEqual(gui_app._run_headless("--gui-smoke", boom), 1)
+        logged.assert_called_once()
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_smoke_report_write_failure_is_reported_not_raised(self):
+        """写报告失败必须返回 False（调用方据此判失败），而不是抛异常挂死。"""
+        with (
+            tempfile.TemporaryDirectory(prefix="ans_test_smoke_") as d,
+            mock.patch.object(gui_app.app_config, "get_app_dir", return_value=Path(d)),
+        ):
+            self.assertTrue(gui_app._write_smoke_report("gui_smoke ok=True"))
+            self.assertIn("gui_smoke ok=True", (Path(d) / "gui_smoke.txt").read_text("utf-8"))
+            with mock.patch("builtins.open", side_effect=PermissionError("只读目录")):
+                self.assertFalse(gui_app._write_smoke_report("gui_smoke ok=True"))
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_gui_smoke_destroys_window_even_on_failure(self):
+        """无论成败都必须销毁窗口并返回退出码，不能把异常抛给引导器。"""
+        fake_root = mock.MagicMock()
+        with (
+            mock.patch.object(gui_app, "_create_root", return_value=fake_root),
+            mock.patch.object(gui_app, "NetConfigGenApp", side_effect=RuntimeError("构造失败")),
+            self.assertRaises(RuntimeError),
+        ):
+            gui_app.gui_smoke()
+        fake_root.destroy.assert_called_once()
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_gui_smoke_reports_failure_when_root_not_mapped(self):
+        fake_root = mock.MagicMock()
+        fake_root.winfo_ismapped.return_value = False
+        fake_app = mock.MagicMock()
+        fake_app.out_text.winfo_width.return_value = 500
+        with (
+            tempfile.TemporaryDirectory(prefix="ans_test_smoke2_") as d,
+            mock.patch.object(gui_app, "_create_root", return_value=fake_root),
+            mock.patch.object(gui_app, "NetConfigGenApp", return_value=fake_app),
+            mock.patch.object(gui_app.app_config, "get_app_dir", return_value=Path(d)),
+        ):
+            self.assertEqual(gui_app.gui_smoke(), 1)
+            self.assertIn("ok=False", (Path(d) / "gui_smoke.txt").read_text("utf-8"))
+        fake_root.destroy.assert_called_once()
 
 
 if __name__ == "__main__":

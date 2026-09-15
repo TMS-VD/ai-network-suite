@@ -17,8 +17,10 @@
 * **进度回调**：通过 ``progress`` 回调上报阶段（GUI 用它更新状态文本，
   CLI 用它打印），管线自身不关心如何展示。
 * **异常交给调用方**：不吞异常，由 CLI/GUI 各自决定如何呈现（GUI 需要把异常
-  投回主线程队列，CLI 需要打印中文提示）。
-* **入参不被修改**：``sanitize_topology`` 会原地修改 spec，因此这里先深拷贝。
+  投回主线程队列，CLI 需要打印中文提示）——因此畸形 spec 也一律抛
+  ``SpecValidationError``（``ValueError`` 子类），消息带 ``devices[i]`` 定位。
+* **入参不被修改**：入口先做结构契约校验，再对 spec 深拷贝后交给
+  ``sanitize_topology``（该函数本身也已改为不改写入参，深拷贝是双保险）。
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import layout, nlp_parser, topology_builder, topology_quality, topology_reader
+from . import layout, nlp_parser, spec_contract, topology_builder, topology_quality, topology_reader
 
 __all__ = ["ConfigsResult", "TopologyResult", "generate_configs", "generate_topology"]
 
@@ -121,7 +123,13 @@ def generate_topology(
 
     report("调用 LLM 生成拓扑规格…")
     spec = nlp_parser.generate_topology_spec(user_text, config=cfg)
-    # sanitize_topology 会原地修改入参，拷贝一份避免副作用外溢
+    # 不信任上游返回值：即使 nlp_parser 自己已校验，也在此再校验一次结构契约。
+    # 目的不是"防 nlp_parser"，而是保证**管线入口**对畸形 spec 的失败方式是
+    # 带定位信息的 ValueError，而不是裸 KeyError/AttributeError（对抗式复核 B-3），
+    # 这样 GUI/CLI 才能把可读信息直接展示给用户。
+    spec_contract.validate_spec(spec, require_type=True)
+    # sanitize_topology 现在返回新字典（不再原地改写入参）；这里的深拷贝保留为
+    # 双保险，使管线对"上游是否共享对象"完全不敏感。
     spec = topology_quality.sanitize_topology(copy.deepcopy(spec))
 
     # 无模板设备类型优雅降级：跳过并向用户说明如何补齐模板。

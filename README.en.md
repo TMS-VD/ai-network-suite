@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-288-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-338-brightgreen.svg)](tests/)
 
 **Version**: 0.2.0 · see [CHANGELOG](CHANGELOG.md)
 
@@ -81,12 +81,21 @@ Standard three-tier scenario (10 devices / 11 links, dual uplink):
 | Metric | Old grid | Hierarchical |
 | --- | --- | --- |
 | Straight-line link crossings | **5** | **0** |
-| Parent-centring deviation<sup>①</sup> | 466.7 px | **0.0 px** |
+| Parent-centring deviation<sup>①</sup> | 466.7 px | **≤0.05 px** |
 | Same-tier Y spread<sup>②</sup> | 440 px | **0 px** |
 | Device overlaps | 0 | 0 |
 
 > ① Maximum difference between a parent's X and the centroid of its children's X.
+> The grid never had this property; 466.7 px is the old coordinates evaluated against the
+> same metric. Under the hierarchical layout the residual is **rounding only** — positions
+> are computed exactly and then rounded to one decimal, giving ~0.03 px, i.e. visually
+> "exactly centred".
 > ② Y range within one tier; 0 means each tier is exactly one row.
+>
+> **What is not claimed**: the layout does not guarantee that every child sits directly
+> below its parent — a parent with many children spreads them outwards. "How many devices
+> you would still drag by hand" is a subjective impression and is deliberately **not** used
+> as a metric here.
 
 Links are also **colour-coded by meaning**: WAN (red), firewall (orange), server access
 (purple), core-to-access uplink (blue), access-to-host (green).
@@ -97,7 +106,9 @@ Links are also **colour-coded by meaning**: WAN (red), firewall (orange), server
 
 ![Desktop GUI](docs/images/gui-main.png)
 
-*Captured from the current code (`docs/images/gui-main.png`, 2026-09).*
+*Captured from the current code (`docs/images/gui-main.png`, 2026-09); reproducible via
+`python scripts/screenshot_gui.py` (builds the window through the product entry point and
+captures only that window with Win32 `PrintWindow`).*
 
 ---
 
@@ -309,12 +320,13 @@ non-passing report makes the script abort the build.
 ```powershell
 .\.venv\Scripts\python -m pytest --cov          # tests + coverage
 .\.venv\Scripts\ruff check .                    # lint
-.\.venv\Scripts\ruff format --check src tests  # formatting
+.\.venv\Scripts\ruff format --check .          # formatting
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 288 tests pass · ruff clean · ruff format clean · mypy clean
-(22 source files) · coverage 83%.
+**Current status**: 338 tests pass · coverage 86% (gate: 80%) · ruff clean · ruff format clean ·
+mypy clean
+(23 source files).
 
 CI runs the same four checks on **ubuntu-latest and windows-latest × Python 3.10/3.11/3.12**.
 GUI tests skip automatically in headless environments.
@@ -363,7 +375,7 @@ Log lines are redacted, but please still review before pasting into a public iss
 - [x] `src/` layout installable package + `pyproject.toml`
 - [x] Hierarchical layout engine (crossings 5 → 0, parents centred)
 - [x] Single source of truth for packaging (`.spec` tracked) + real build gate
-- [x] CI (2 OS × 3 Python) + ruff + mypy + coverage
+- [x] CI (2 OS × 3 Python) + ruff + mypy + coverage gate (`fail_under = 80`)
 - [x] XML hardening / log redaction / path sanitisation / LLM retry
 - [x] Open-source governance files (Apache-2.0, NOTICE, third-party notices, …)
 
@@ -373,8 +385,8 @@ Log lines are redacted, but please still review before pasting into a public iss
       Deliberately not enabled — the real 8.2 skeleton only ever contains
       `eStraightThrough`, and writing an unverified enum value could make the file
       unopenable. To be enabled after verification in Packet Tracer.
-- [ ] Enforce coverage thresholds in CI (currently 83% overall, `cli_generator` 100%,
-      layout engine 98%)
+- [x] Coverage thresholds enforced in config (`fail_under = 80`; currently 86% overall,
+      `cli_generator` 100%, layout engine 98%)
 - [ ] More device templates (ASA, wireless controllers, …)
 - [ ] Additional layout strategies (orthogonal routing, layer compaction)
 

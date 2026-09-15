@@ -281,7 +281,25 @@ class TestCiMatrixClaim(unittest.TestCase):
     def test_ci_os_count_is_two(self):
         self.assertEqual(len(self.os_list), 2, f"ci.yml 的实际 OS 列表: {self.os_list}")
 
+    #: 出现这些词的行是在"记录曾经的错误/修复过程"，其中的旧说法属正常引用
+    HISTORICAL_MARKERS: ClassVar[tuple[str, ...]] = (
+        "曾",
+        "此前",
+        "原先",
+        "改为",
+        "修正",
+        "统一为",
+        "历史",
+        "复核",
+    )
+
     def test_docs_say_two_os(self):
+        """文档不得**肯定地**把 CI 矩阵描述成 2 个以外的操作系统数。
+
+        只扫描"肯定句"：修复记录里引用旧说法（"README 一处曾写 3 OS"）不应被判红，
+        否则记录历史的文档会与"不得说谎"的测试互相打架。
+        """
+        patterns = (re.compile(r"CI（(\d+) OS"), re.compile(r"(\d+) 个操作系统"))
         for rel in (
             "README.md",
             "CHANGELOG.md",
@@ -289,10 +307,17 @@ class TestCiMatrixClaim(unittest.TestCase):
             "docs/02-企业级升级需求分析.md",
         ):
             text = (REPO / rel).read_text(encoding="utf-8")
-            for pattern in (re.compile(r"CI（3 OS"), re.compile(r"3 个操作系统")):
-                hit = pattern.search(text)
-                if hit is not None:
-                    self.fail(f"{rel} 仍把 CI 矩阵描述为 {hit.group(0)!r}（实际应为 2 个操作系统）")
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if any(marker in line for marker in self.HISTORICAL_MARKERS):
+                    continue
+                for pattern in patterns:
+                    hit = pattern.search(line)
+                    if hit is not None:
+                        self.assertEqual(
+                            hit.group(1),
+                            "2",
+                            f"{rel}:{lineno} 把 CI 矩阵写成 {hit.group(0)!r}（实际为 2 个操作系统）",
+                        )
 
     def test_docs_name_the_actual_runners(self):
         self.assertIn("ubuntu-latest", self.os_list)
@@ -306,6 +331,72 @@ class TestCiMatrixClaim(unittest.TestCase):
         readme = (REPO / "README.md").read_text(encoding="utf-8")
         for v in self.py_list:
             self.assertIn(v.strip('"'), readme, f"README 未提及 CI 覆盖的 Python {v}")
+
+
+class TestSelfTestClaims(unittest.TestCase):
+    """README 对 `--selftest` 的描述必须与它实际做的事一致。
+
+    这条把「自检宣称检查 X」变成可验证断言：如果以后从自检里删掉某项，
+    或 README 多写了一项，测试都会失败。同时也顺带把自检本身纳入回归保护。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from ai_network_suite import gui_app
+
+        cls.report, cls.ok = gui_app.run_selftest()
+        cls.check_lines = [
+            line
+            for line in cls.report.splitlines()
+            # 检查行形如 `name=PASS`；注意并非所有名字都以 _ok 结尾
+            # （例如 config_roundtrip），因此按 `=<结果>` 判定而不是按名字后缀。
+            # 末尾的汇总行 `RESULT=PASS (...)` 也是 name=PASS 形状，但它统计的是
+            # 整体结论而非某一项检查，必须排除，否则被当成第 10 项检查。
+            if re.match(r"^(?!RESULT=)\w+=(PASS|FAIL|SKIP)", line.strip())
+        ]
+        cls.readme = (REPO / "README.md").read_text(encoding="utf-8")
+
+    def test_selftest_passes(self):
+        self.assertTrue(self.ok, f"自检未通过:\n{self.report}")
+
+    def test_declared_check_count_matches_actual(self):
+        m = re.search(r"共 (\d+) 项检查", self.readme)
+        self.assertIsNotNone(m, "README 未声明 --selftest 的检查项数")
+        self.assertEqual(
+            int(m.group(1)),
+            len(self.check_lines),
+            f"README 声明 {m.group(1)} 项自检，实际 {len(self.check_lines)} 项——请同步更新",
+        )
+
+    def test_declared_checks_really_exist(self):
+        """README 点名的检查项都必须真实存在于自检输出中。"""
+        for name in (
+            "providers_ok",
+            "deepseek_models_ok",
+            "topo_gen_ok",
+            "templates_ok",
+            "server_3560_ok",
+            "layout_ok",
+            "offline_cli_ok",
+            "topo_read_ok",
+            "config_roundtrip",
+        ):
+            self.assertTrue(
+                any(line.startswith(name) for line in self.check_lines),
+                f"自检输出缺少 {name}（而 README 声称包含）",
+            )
+
+    def test_layout_check_is_real_not_decorative(self):
+        """布局检查必须真的能失败：所有设备叠在一点时应被判定为重叠。"""
+        from unittest import mock
+
+        from ai_network_suite import gui_app, layout
+
+        degenerate = {d["name"]: (100.0, 100.0) for d in MEDIUM_COMPANY["devices"]}
+        with mock.patch.object(layout, "compute_layout", return_value=degenerate):
+            report, ok = gui_app.run_selftest()
+        self.assertFalse(ok, "布局退化时自检必须失败")
+        self.assertIn("layout_ok=FAIL", report)
 
 
 class TestVersionConsistency(unittest.TestCase):

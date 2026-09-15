@@ -33,8 +33,28 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # 清掉上一次构建的报告，避免把陈旧报告误读成本次结果
 Remove-Item ".\dist\selftest.txt",".\dist\gui_smoke.txt" -Force -ErrorAction SilentlyContinue
 
+# 带超时地运行产物。为什么要超时：
+#   打包后的 windowed 引导器遇到未处理异常会弹**模态**错误框且永不退出，而
+#   `Start-Process -Wait` 会一直等下去 → 构建脚本无限挂起（对抗式复核 D-1 实测）。
+#   exe 内部已加兜底（_run_headless / gui_smoke 的 try-finally），这里是第二道防线。
+function Invoke-ProductWithTimeout {
+    param(
+        [Parameter(Mandatory = $true)][string]$ArgumentList,
+        [Parameter(Mandatory = $true)][string]$Tag,
+        [int]$TimeoutSec = 300
+    )
+    $proc = Start-Process -FilePath ".\dist\NetConfigSuite.exe" -ArgumentList $ArgumentList -PassThru
+    if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+        Write-Host "[错误] $Tag 超过 $TimeoutSec 秒仍未退出（疑似模态错误框挂死），已强制结束进程。" -ForegroundColor Red
+        try { $proc.Kill() } catch { }
+        return $null
+    }
+    return $proc
+}
+
 Write-Host "==> 自检（无界面验证核心链路）..." -ForegroundColor Cyan
-$p = Start-Process -FilePath ".\dist\NetConfigSuite.exe" -ArgumentList "--selftest" -PassThru -Wait
+$p = Invoke-ProductWithTimeout -ArgumentList "--selftest" -Tag "自检"
+if ($null -eq $p) { exit 1 }
 if (Test-Path ".\dist\selftest.txt") {
     Get-Content ".\dist\selftest.txt"
 } else {
@@ -54,7 +74,8 @@ if (-not (Select-String -Path ".\dist\selftest.txt" -Pattern "RESULT=PASS" -Quie
 }
 
 Write-Host "==> GUI 冒烟（验证窗口与主题资源）..." -ForegroundColor Cyan
-$p2 = Start-Process -FilePath ".\dist\NetConfigSuite.exe" -ArgumentList "--gui-smoke" -PassThru -Wait
+$p2 = Invoke-ProductWithTimeout -ArgumentList "--gui-smoke" -Tag "GUI 冒烟"
+if ($null -eq $p2) { exit 1 }
 if (Test-Path ".\dist\gui_smoke.txt") {
     Get-Content ".\dist\gui_smoke.txt"
 } else {

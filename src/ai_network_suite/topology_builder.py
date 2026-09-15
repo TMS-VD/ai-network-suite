@@ -35,7 +35,7 @@ import uuid as _uuid_mod
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from . import layout, paths, roles, xml_safe
+from . import layout, paths, roles, spec_contract, xml_safe
 from .pkt_crypto import decrypt_pkt_bytes, encrypt_xml_bytes
 
 # 路径统一由 paths 模块解析：源码运行与打包运行行为一致。
@@ -99,11 +99,15 @@ def _next_addr() -> int:
 
 
 def _bank_templates() -> dict[str, ET.Element]:
-    """加载模板银行 resources/templates/*.xml（每个文件为一个 DEVICE 元素，按型号小写索引）。"""
+    """加载模板银行 resources/templates/*.xml（每个文件为一个 DEVICE 元素，按型号小写索引）。
+
+    用 ``sorted(os.listdir(...))`` 保证跨文件系统/机器的一致性：目录列举顺序在不同
+    平台上是未定义的，若存在多个键匹配同一 hint，未排序会导致选到不同模板。
+    """
     bank: dict[str, ET.Element] = {}
     if not os.path.isdir(_TEMPLATES_DIR):
         return bank
-    for fn in os.listdir(_TEMPLATES_DIR):
+    for fn in sorted(os.listdir(_TEMPLATES_DIR)):
         if not fn.lower().endswith(".xml"):
             continue
         try:
@@ -420,17 +424,24 @@ def build_topology_xml(
 ) -> ET.Element:
     """按 spec 生成拓扑 XML（在骨架基础上克隆/重建）。
 
+    先做结构契约校验（``require_type`` / ``require_ports``），因此缺 ``name``、
+    缺 ``type``、缺端口都会得到**带定位信息**的 ``SpecValidationError``，
+    而不是 ``KeyError: 'name'`` 这类裸异常（对抗式复核 B-2）。
+
     Args:
         layout_options: 布局参数（策略/间距）；缺省使用分层布局默认值。
     """
+    spec_contract.validate_spec(spec, require_type=True, require_ports=True)
     devices = spec.get("devices") or []
     links = spec.get("links") or []
     if not devices:
         raise ValueError("spec 至少需要一个设备")
 
-    names = [d.get("name", "").strip() for d in devices]
-    if len(names) != len(set(names)):
-        raise ValueError("设备名不能重复")
+    names = [str(d["name"]).strip() for d in devices]
+    # 端口重复：同一交换机端口接两台设备物理上不可能，此前会被原样写进 .pkt（B-4）
+    duplicated_ports = spec_contract.find_duplicate_ports(spec)
+    if duplicated_ports:
+        raise ValueError("同一端口被多条链路占用（物理上不可能）: " + "、".join(duplicated_ports))
     for d in devices:
         if d.get("type") not in SUPPORTED_TYPES:
             raise ValueError(

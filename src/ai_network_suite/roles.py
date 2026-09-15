@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import re
 from enum import Enum
+from typing import Any
 
 __all__ = [
     "AGGREGATION_KEYWORDS",
@@ -95,18 +96,38 @@ class Role(str, Enum):
 
 
 # ---------------------------------------------------------------------------
+# 输入归一
+# ---------------------------------------------------------------------------
+
+
+def _text(value: Any, field: str) -> str:
+    """把设备名 / 类型 / 型号归一为字符串。
+
+    ``None`` 视为空串（既有语义：调用方大量传 ``model=None``）；其余非字符串
+    一律抛**说明哪个字段、实际是什么类型**的 ``TypeError``——原实现会抛
+    ``expected string or bytes-like object`` 这类看不出字段名的正则内部错误
+    （对抗式复核 B-2）。
+    """
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    raise TypeError(f"{field} 必须是字符串，实际是 {type(value).__name__}: {value!r}")
+
+
+# ---------------------------------------------------------------------------
 # 关键词判定（保持既有语义）
 # ---------------------------------------------------------------------------
 
 
 def is_edge(name: str) -> bool:
     """是否为互联网/出口/边界设备（原三处重复逻辑的统一实现）。"""
-    return bool(_EDGE_RE.search(name or ""))
+    return bool(_EDGE_RE.search(_text(name, "name")))
 
 
 def is_firewall(name: str) -> bool:
     """是否为防火墙设备。"""
-    return bool(_FIREWALL_RE.search(name or ""))
+    return bool(_FIREWALL_RE.search(_text(name, "name")))
 
 
 def is_core(name: str) -> bool:
@@ -115,18 +136,20 @@ def is_core(name: str) -> bool:
     质量检查依赖这一宽口径来判定"是否存在核心层"，因此不在此区分核心与汇聚；
     需要区分时用 :func:`is_aggregation` / :func:`classify`。
     """
-    return bool(_CORE_RE.search(name or ""))
+    return bool(_CORE_RE.search(_text(name, "name")))
 
 
 def is_aggregation(name: str) -> bool:
     """是否为**汇聚层**设备（agg / 汇聚），且不同时是纯核心设备。"""
-    text = name or ""
+    text = _text(name, "name")
     return bool(_AGG_RE.search(text)) and not _CORE_ONLY_RE.search(text)
 
 
 def is_l3_switch(model: str | None) -> bool:
     """型号是否表明这是三层交换机（如 3560-24PS）。"""
-    return bool(model and _L3_MODEL_RE.search(model))
+    if model is None:
+        return False
+    return bool(_L3_MODEL_RE.search(_text(model, "model")))
 
 
 def l3_switch_models() -> str:
@@ -161,9 +184,13 @@ def classify(name: str, device_type: str = "", model: str | None = None) -> Role
 
     判定顺序即优先级：名称线索（ISP/防火墙/核心/汇聚）优先于设备类型——
     因为生成器约定的命名（ISP1 / FW1 / CoreSW / AggSW1）比 ``type=router`` 更具语义。
+
+    Raises:
+        TypeError: ``name`` / ``device_type`` / ``model`` 不是字符串（``None`` 视为空）。
     """
-    name = name or ""
-    dtype = (device_type or "").strip().lower()
+    name = _text(name, "name")
+    dtype = _text(device_type, "device_type").strip().lower()
+    model_text = _text(model, "model") or None
 
     if is_edge(name):
         return Role.INTERNET
@@ -171,7 +198,7 @@ def classify(name: str, device_type: str = "", model: str | None = None) -> Role
         return Role.FIREWALL
     if is_aggregation(name):
         return Role.AGGREGATION
-    if is_core(name) or (dtype == "switch" and is_l3_switch(model)):
+    if is_core(name) or (dtype == "switch" and is_l3_switch(model_text)):
         return Role.CORE
     if dtype == "router":
         return Role.CORE

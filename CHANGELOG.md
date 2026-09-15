@@ -12,7 +12,70 @@
 
 ## [Unreleased]
 
-### Fixed（交付前对抗式复核发现的缺陷）
+### Fixed（交付前第二轮对抗式复核发现的缺陷）
+
+- **端口耗尽后静默复用已占用端口**（高）：`sanitize_topology` 在 24 个
+  `FastEthernet0/N` 用尽后直接返回 `FastEthernet0/1`，于是该端口被多条链路占用、
+  零警告，产出物理上不可能却能被写进 `.pkt` 的拓扑。现改为：首选交换机满则尝试
+  其它接入交换机，全部用尽即抛 `PortsExhaustedError`（`ValueError` 子类）并说明
+  "每台 24 口、请增加接入交换机"。另新增 `build_topology_xml` 的端口重复校验
+  （`spec_contract.find_duplicate_ports`），并对**交换机**端口做确定性改号修复。
+- **密钥脱敏有 6 类真实泄漏**（中）：`redact()` 只认小写 `sk-` 且要求 ≥6 字符、
+  键名与 `=` 之间不允许引号/方括号，于是 `SK-…`、`Bearer xyz`、`sk-abc`、
+  `xoxb-…`、`ghp_…`/`AIza…`、`os.environ["api_key"] = "…"` 全部原样落进日志
+  （日志里还出现"无害单词被掩码、真 token 保留"）。现按三组模式重写：
+  厂商前缀（`sk-`/`rk-`/`xoxb-`/`ghp_`/`AIza`/`AKIA`/`glpat-`，全部大小写不敏感）、
+  `Bearer \S{3,}`、赋值形态（允许引号/方括号）。
+- **畸形输入抛裸异常**（中）：`compute_layout(None)` / `sanitize_topology(None)` /
+  `build_pkt` 缺 `name`、缺 `src_port` / `roles.classify(123)` 分别抛
+  `AttributeError`/`KeyError`/正则内部 `TypeError`，而契约与调用方兜的都是 `ValueError`。
+  新增 `spec_contract`（唯一结构校验入口，消息带 `devices[i]` 定位）并在
+  `layout`/`topology_quality`/`topology_builder`/`pipeline` 入口统一调用；
+  `roles` 对非字符串字段抛出说明字段名与类型的 `TypeError`。
+- **`sanitize_topology` 原地改写入参**（中）：现在返回新字典，调用方传入的 spec 不再被改写。
+- **`layout` 静默合并重名设备**（低）：两台同名设备此前只得到一个坐标；现由
+  `spec_contract` 直接报错。
+- **`paths.app_dir()` 对环境变量几乎不校验**（低）：空串/纯空白曾被解析成当前工作目录
+  （`config.json` 出现在用户没指定的目录），相对路径静默按 CWD 解析。
+  现空白值视为未设置，相对路径解析为绝对路径并记 warning。
+- **CI 的格式门禁其实是红的**（中）：`ci.yml` 执行 `ruff format --check .`，而根启动脚本
+  `gui_app.py` 是全仓库唯一带 UTF-8 BOM 的受控文件（工作区那份 BOM+CRLF 还会让 ruff
+  panic，exit 101）。文档记录的是更窄的 `src tests`，于是"文档全绿、CI 红"。
+  现已去掉 BOM、统一 LF，CI 与 README/CONTRIBUTING **逐字一致**地用
+  `ruff format --check .`，并新增 `tests/test_repo_hygiene.py` 防止复发。
+- **"覆盖率门禁"并不存在**（中）：仓库没有任何 `fail_under`。现加入
+  `[tool.coverage.report] fail_under = 80`，覆盖率低于阈值即令 `pytest` 非零退出。
+- **exe 目录不可写时 `--gui-smoke` 永久挂死**（中）：`gui_smoke()` 写报告无 try/except，
+  windowed 引导器把未处理异常弹成**模态框**且永不退出，而 `build_exe.ps1` 用
+  `Start-Process -Wait` 等待 → 构建脚本无限挂起。现改为：写报告失败即返回非零码并
+  `finally` 销毁窗口；`main()` 新增 `_run_headless()` 把子模式任何未预期异常转成非零码；
+  构建脚本改为 `WaitForExit(300s)` + 超时 `Kill()`。
+- **`--selftest` 不覆盖 XML 实体防御**：自检新增 `xml_hardening_ok`（正常 XML 必须可解析、
+  XXE 文件必须被拒绝），使交付产物可自证冻结态下 `defusedxml` 生效。
+- **界面控件重叠**（截图视觉核对发现）："生成配置"主按钮与"打开"按钮抢用同一 grid 单元格，
+  "打开"被完全盖住、点不到；"生成拓扑"按钮压住布局说明文字，跨列说明还把输入列挤到
+  249px。现主按钮独占最后一列、删除冗余副标题，输入列恢复到 486px；新增几何断言
+  （主按钮与相邻控件不得矩形相交）与下拉框宽度修正（中文按两格计）。
+
+### Changed
+
+- **ttkbootstrap 主题名按依赖主版本自适应**：`darkly` 在 2.x 只是迁移别名，每次建窗
+  都会发 `DeprecationWarning` 并计划在 3.0 移除。现按主版本选择（1.x → `darkly`，
+  2.x+ → `bootstrap-dark`），并保留"备用主题兜底 + 告警"；依赖加上界 `,<3.0`。
+- 界面截图改为**可复现生成**：新增 `scripts/screenshot_gui.py`（用产品入口建窗 +
+  Win32 `PrintWindow` 只抓本窗口），`docs/images/gui-main.png` 随新主题重新生成。
+- dev 依赖新增 `pillow>=10`（仅截图脚本使用，不进运行时依赖）。
+
+### Added
+
+- **`src/ai_network_suite/spec_contract.py`**：拓扑规格的结构契约（结构性校验 +
+  重复端口检测），全项目唯一入口。
+- **测试**：`tests/test_spec_contract.py`、`tests/test_repo_hygiene.py`，并补齐
+  变异测试暴露的"零防线"处（XML **文件入口** `xml_safe.parse` 的恶意文件用例、
+  日志出口端到端脱敏、扫掠阶段的鉴别性断言）、端口耗尽/端口去重/入参不被修改/
+  畸形规格/主题解析/无界面子模式退出码等回归用例。
+
+### Fixed（交付前第一轮对抗式复核发现的缺陷）
 
 - **模板解析缺陷**：`has_template()` 完全忽略 `model` 字段。当 spec 指定了模板银行中
   不存在的型号时，它仍返回 True，导致设备不被跳过，随后取模板抛 `ValueError`——
@@ -23,9 +86,11 @@
   现补上真实的 `layout_ok` 检查（交叉数 = 0 且无重叠），声明与实现一致。
 - **构建门禁不完整**：`build_exe.ps1` 此前只在退出码非零时中止，报告缺失仅打印红字。
   现在报告缺失、或未包含 `RESULT=PASS` / `ok=True` 都会**中止构建**。
-- **ruff 格式检查会崩溃**：ruff 0.16 在处理含长中文注释的 Markdown 代码块时触发
-  渲染器 panic，使 `ruff format --check .` 直接以 101 退出。CI 与文档统一为
-  `ruff format --check src tests`（只检查源码），并在配置中排除 Markdown 与 `out/`。
+- **格式检查曾"看起来全绿"**：根启动脚本 `gui_app.py` 带 UTF-8 BOM（工作区那份还是
+  BOM+CRLF，会让 ruff panic），而文档记的是比 CI 更窄的 `ruff format --check src tests`。
+  第一轮的处置是"把 CI 门禁收窄到源码"，那只是把红门禁藏起来；第二轮已改为**修根因**：
+  去掉 BOM + 统一 LF，CI 与文档都用 `ruff format --check .`（Markdown 代码块因是
+  历史快照引用而整体排除，见 `pyproject.toml` 注释）。
 
 ### Changed
 
@@ -53,7 +118,8 @@
 - 需在 CPT 中实测后启用的改进：路由器↔路由器链路使用交叉线（`eCrossOver`）。
   当前刻意不写入该枚举值——真实 CPT 8.2 骨架文件中只出现过 `eStraightThrough`，
   未经实证的枚举值可能导致文件无法打开（详见 `topology_builder._make_link` 注释）。
-- 把覆盖率阈值写入 CI 强制（当前实测：整体 83%、`cli_generator` 100%、布局引擎 98%）。
+- 超大拓扑（同层数百台设备）的层次压缩 / 层内换行：当前布局按层次横向铺开，
+  设备极多时画布会拉得很宽（属能力边界，不影响正确性）。
 
 ---
 
@@ -104,7 +170,7 @@
   `SECURITY.md`、`CODE_OF_CONDUCT.md`、`.github/` 模板。
 - **文档**：`docs/01-完成度评估报告.md`、`docs/02-企业级升级需求分析.md`、
   `docs/ARCHITECTURE.md`、`docs/FILES.md`。
-- **测试**：89 → **288** 项，新增布局引擎（含 3 个基准场景与边界场景）、
+- **测试**：89 → **338** 项，新增布局引擎（含 3 个基准场景与边界场景）、
   XML 加固与密钥脱敏、HTTP 重试与截断检测、GUI 安全与布局选择等。
 
 ### Changed

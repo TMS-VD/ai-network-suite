@@ -110,6 +110,40 @@ class TestAppDirContract(unittest.TestCase):
         ):
             self.assertEqual(paths.app_dir(), fake_exe.parent)
 
+    def test_blank_override_is_treated_as_unset(self):
+        """空白值不能被当成路径。
+
+        旧行为：``Path("   ")`` 在 Win32 上会被去掉尾空格 → 解析成**当前工作目录**，
+        于是 config.json（含 API Key）会出现在一个用户完全没指定的目录里
+        （对抗式复核 B-7）。
+        """
+        for blank in ("", "   ", "\t"):
+            with (
+                self.subTest(blank=repr(blank)),
+                mock.patch.dict(os.environ, {paths.CONFIG_DIR_ENV: blank}),
+            ):
+                self.assertEqual(paths.app_dir(), paths.source_root())
+
+    def test_relative_override_resolves_against_cwd_and_warns(self):
+        """相对路径可用，但必须解析成绝对路径并留下 warning（否则"Key 写到哪了"不可见）。"""
+        with (
+            mock.patch.dict(os.environ, {paths.CONFIG_DIR_ENV: "ans-rel-config"}),
+            self.assertLogs("ai_network_suite.paths", level="WARNING") as logs,
+        ):
+            resolved = paths.app_dir()
+        self.assertTrue(resolved.is_absolute())
+        self.assertEqual(resolved, (Path.cwd() / "ans-rel-config").resolve())
+        self.assertIn(paths.CONFIG_DIR_ENV, "\n".join(logs.output))
+
+    def test_absolute_override_does_not_warn(self):
+        with (
+            tempfile.TemporaryDirectory(prefix="ans_test_paths_") as d,
+            mock.patch.dict(os.environ, {paths.CONFIG_DIR_ENV: d}),
+            mock.patch.object(paths._log, "warning") as warn,
+        ):
+            self.assertEqual(paths.app_dir(), Path(d).resolve())
+        warn.assert_not_called()
+
 
 class TestDefaultConfig(unittest.TestCase):
     def test_defaults_without_env(self):

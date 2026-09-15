@@ -6,7 +6,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-288-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-338-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -113,7 +113,9 @@ Cisco Packet Tracer 里摆出来、再把每台设备的配置敲进去"。
 
 ![可视化面板](docs/images/gui-main.png)
 
-*由当前代码实际渲染后截图（`docs/images/gui-main.png`，2026-09）。*
+*由当前代码实际渲染后截图（`docs/images/gui-main.png`，2026-09），可复现生成：
+`python scripts/screenshot_gui.py`（用产品入口建窗，并以 Win32 `PrintWindow` 只抓本窗口，
+不会把使用者的其它窗口拍进去）。*
 
 界面分两个相互独立的区域（各自有独立的忙碌状态与进度，一个在跑时另一个仍可操作）：
 
@@ -347,7 +349,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 真实 CPT 格式兼容性夹具（自检用）
-├── tests/                         # 288 项测试
+├── tests/                         # 338 项测试
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
 ├── samples/                       # 示例规格
@@ -385,13 +387,14 @@ cd ai-network-suite
 1. 缺少 `.venv` 时**自动创建**虚拟环境
 2. `pip install -e . pyinstaller` 安装依赖与打包工具
 3. 按 `NetConfigSuite.spec` 打包（**该文件是打包参数的唯一来源**）
-4. **两级自检**（`--selftest` 共 9 项检查）：
-   - `--selftest`：无界面验证核心链路——配置读写、API 提供商、模型列表、拓扑生成、
+4. **两级自检**（`--selftest` 共 10 项检查）：
+   - `--selftest`：无界面验证核心链路，共 10 项——API 提供商、模型列表、拓扑生成、
      模板银行完整性、Server 与三层交换机、**分层布局（交叉数=0 且无重叠）**、
-     离线 CLI 生成、拓扑解密、配置往返
+     离线 CLI 生成、拓扑解密、**XML 实体防御（XXE 必须被拒绝）**、配置读写往返
    - `--gui-smoke`：验证窗口与主题资源（窗口可映射、输出区已渲染）
    - 自检报告中出现任一 `FAIL` 时，exe 以**非零退出码**结束；
-     报告缺失或未包含 `RESULT=PASS` 时，脚本同样红字报错并**中止构建**
+     报告缺失或未包含 `RESULT=PASS` 时，脚本同样红字报错并**中止构建**；
+     自检/冒烟进程超过 300 秒未退出（例如模态错误框挂死）时被强制结束并判失败
 
 **等价手动命令**（不包含两级自检；`NetConfigSuite.spec` 才是参数的单一来源）：
 
@@ -430,11 +433,12 @@ cd ai-network-suite
 .\.venv\Scripts\python -m unittest discover tests   # 等价的 unittest 入口
 
 .\.venv\Scripts\ruff check .                    # 静态检查
-.\.venv\Scripts\ruff format --check src tests  # 格式检查
+.\.venv\Scripts\ruff format --check .           # 格式检查
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：288 项测试通过 · ruff 全绿 · ruff format 全绿 · mypy 22 个源文件零错误。
+**当前状态**：338 项测试通过 · 覆盖率 86%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
 8.2 格式连接解析、模板银行、物理槽唯一性、**布局引擎（3 个基准场景 + 边界场景）**、
@@ -524,7 +528,7 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
 - [x] 迁移为 `src/` 布局可安装包 + `pyproject.toml`
 - [x] 分层拓扑布局引擎（连线交叉 5 → 0，父子严格对齐）
 - [x] 打包参数单一来源（`.spec` 入库）+ 自检门禁真实生效
-- [x] CI（2 OS × 3 Python）+ ruff + mypy + 覆盖率
+- [x] CI（2 OS × 3 Python）+ ruff + mypy + 覆盖率门禁（`fail_under = 80`）
 - [x] XML 加固 / 日志脱敏 / 路径消毒 / LLM 重试
 - [x] 开源治理文件（Apache-2.0、NOTICE、第三方声明、贡献指南等）
 
@@ -534,8 +538,8 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
       当前刻意未启用——真实 8.2 骨架中只出现过 `eStraightThrough`，
       凭空写入未经实证的枚举值可能导致文件无法打开。
       需在 CPT 中实测确认后再启用（这是本项目的既定原则：不写入未验证的格式取值）。
-- [ ] 把覆盖率阈值写入 CI 强制（当前实测：整体 83%、`cli_generator` 100%、布局引擎 98%）
-- [ ] 界面截图与英文文档（`README.en.md`）
+- [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前实测：整体 86%、`cli_generator` 100%、布局引擎 98%）
+- [x] 界面截图可复现生成（`scripts/screenshot_gui.py`）与英文文档（`README.en.md`）
 - [ ] 更多设备型号模板（ASA、无线控制器等）
 - [ ] 布局策略扩展（正交连线、层次压缩）
 

@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+from collections.abc import Callable
 from tkinter import filedialog, messagebox
 
 import ttkbootstrap as tb
@@ -43,6 +44,7 @@ from . import (
     topology_builder,
     topology_reader,
     topology_scenarios,
+    xml_safe,
 )
 
 _log = logging_setup.get_logger(__name__)
@@ -61,7 +63,34 @@ def _safe_filename(name: str, fallback: str = "device") -> str:
 
 APP_TITLE = "AI 网络拓扑一体化工具"
 APP_SUBTITLE = "NetConfigSuite · ① 生成拓扑(.pkt)  ② 读取拓扑生成配置指令"
-THEME = "darkly"
+
+
+def _resolve_theme() -> str:
+    """按已安装的 ttkbootstrap 主版本选择主题名。
+
+    上游 2.0 把主题重命名为 ``<名>-dark`` / ``<名>-light``：``darkly`` 仍作为
+    **迁移别名**保留，但每次选用都会发 ``DeprecationWarning``，并计划在 3.0 移除
+    （对抗式复核 A-5 就是这条警告）。这里按主版本取正式名字，1.x 与 2.x 均可用，
+    既不产生弃用警告，也不依赖随时可能消失的别名。
+    """
+    raw = str(getattr(tb, "__version__", "") or "").split(".")[0]
+    try:
+        major = int(raw)
+    except ValueError:
+        return _LEGACY_THEME
+    return _MODERN_DARK_THEME if major >= 2 else _LEGACY_THEME
+
+
+#: ttkbootstrap 2.0+ 的暗色主题名
+_MODERN_DARK_THEME = "bootstrap-dark"
+#: ttkbootstrap 1.x 的暗色主题名。
+#: 注意：2.x 仍把它保留为**隐藏别名**（`theme_use` 能用，但不出现在
+#: `theme_names()` 里）并计划在 3.0 删除，因此它只作为兜底，不作首选。
+_LEGACY_THEME = "darkly"
+THEME = _resolve_theme()
+#: 备用主题名：主主题名在将来被上游删除时仍能把界面开起来，而不是直接起不来
+FALLBACK_THEME = _LEGACY_THEME if THEME != _LEGACY_THEME else _MODERN_DARK_THEME
+
 OUT_FONT = ("Consolas", 10)
 UI_FONT = "Microsoft YaHei UI"
 DEFAULT_TOPO_OUT = os.path.join("out", "topology.pkt")
@@ -195,16 +224,18 @@ class NetConfigGenApp:
             textvariable=self.scenario_var,
             values=[s[0] for s in topology_scenarios.SCENARIOS],
             state="readonly",
-            width=30,
+            # 中文按"两个字符宽"计，场景标题约 17 个汉字 → 需要 ~36 才不截断
+            width=38,
         )
         scenario_box.grid(row=0, column=1, sticky="w", padx=8)
         scenario_box.bind("<<ComboboxSelected>>", self._on_scenario_selected)
-        tb.Label(frame, text="选择后自动填充高质量需求描述，可修改", bootstyle="secondary").grid(
-            row=0, column=2, columnspan=2, sticky="w", padx=8
-        )
+        # 原先这里还有一句 19 字的副标题（"选择后自动填充高质量需求描述，可修改"）。
+        # 它跨占 column 2-3，把可伸缩的输入列挤到 249px（截图核对时发现），
+        # 而信息本身在"场景模板 + 自动填充"的交互里已经不言自明，故删除。
 
         tb.Label(frame, text="需求描述").grid(row=1, column=0, sticky="nw", pady=(8, 0))
-        self.topo_req_text = tb.Text(frame, width=70, height=3, font=(UI_FONT, 10))
+        # 宽度按"实际需要"给（文本域会随列权重自动变宽），避免把提示标签挤到换行/截断
+        self.topo_req_text = tb.Text(frame, width=46, height=3, font=(UI_FONT, 10))
         self.topo_req_text.grid(row=1, column=1, sticky="we", padx=8, pady=(8, 0))
         self._on_scenario_selected()  # 默认填充推荐场景
 
@@ -231,14 +262,19 @@ class NetConfigGenApp:
             width=30,
         )
         layout_box.grid(row=3, column=1, sticky="w", padx=8, pady=(6, 0))
-        tb.Label(
-            frame, text="分层=按 ISP→防火墙→核心→接入→主机 自动排布（推荐）", bootstyle="secondary"
-        ).grid(row=3, column=2, columnspan=2, sticky="w", padx=8, pady=(6, 0))
+        # 保留引用：界面回归测试用它断言"提示文字没有被主操作按钮压住"
+        self.topo_layout_hint = tb.Label(
+            frame, text="按网络层次自上而下排布（推荐）", bootstyle="secondary"
+        )
+        self.topo_layout_hint.grid(row=3, column=2, columnspan=2, sticky="w", padx=8, pady=(6, 0))
 
+        # 主操作按钮独占**最后一列**（column=4）：放在 column=3 会与
+        # "浏览/打开"按钮及跨列的提示标签争用同一单元格，Tk 不会阻止重叠，
+        # 结果提示文字被压在大按钮下面（截图与视觉核对发现的界面缺陷）。
         self.gen_topo_btn = tb.Button(
             frame, text="生成拓扑", bootstyle="success", width=14, command=self.on_gen_topo
         )
-        self.gen_topo_btn.grid(row=1, column=3, rowspan=3, padx=(12, 0), sticky="ns")
+        self.gen_topo_btn.grid(row=1, column=4, rowspan=3, padx=(12, 0), sticky="ns")
         self.topo_progress = tb.Progressbar(
             frame, mode="indeterminate", bootstyle="success-striped"
         )
@@ -270,9 +306,10 @@ class NetConfigGenApp:
         tb.Button(
             frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo
         ).grid(row=0, column=2, padx=2)
-        tb.Button(
+        self.cfg_open_btn = tb.Button(
             frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_with_system
-        ).grid(row=0, column=3, padx=2)
+        )
+        self.cfg_open_btn.grid(row=0, column=3, padx=2)
         self.topo_info_var = tk.StringVar(
             value="支持 .pkt / .xml（不选则进入快速模式：本地离线演示）"
         )
@@ -281,14 +318,15 @@ class NetConfigGenApp:
         )
 
         tb.Label(frame, text="配置需求").grid(row=2, column=0, sticky="nw", pady=(8, 0))
-        self.req_text = tb.Text(frame, width=70, height=2, font=(UI_FONT, 10))
+        self.req_text = tb.Text(frame, width=46, height=2, font=(UI_FONT, 10))
         self.req_text.grid(row=2, column=1, sticky="we", padx=8, pady=(8, 0))
         self.req_text.insert("1.0", "例如：为所有交换机划分VLAN 10，把PC划入，配置路由器使全网互通")
 
         self.gen_cfg_btn = tb.Button(
             frame, text="生成配置", bootstyle="primary", width=14, command=self.on_gen_cfg
         )
-        self.gen_cfg_btn.grid(row=0, column=3, rowspan=3, padx=(12, 0), sticky="ns")
+        # 同 ①：独占最后一列，否则会盖住 row=0 的"打开"按钮（该按钮曾不可点击）
+        self.gen_cfg_btn.grid(row=0, column=4, rowspan=3, padx=(12, 0), sticky="ns")
         self.cfg_progress = tb.Progressbar(frame, mode="indeterminate", bootstyle="info-striped")
         self.cfg_progress.grid(row=3, column=1, sticky="we", padx=8, pady=(6, 0))
         self.cfg_progress.grid_remove()
@@ -916,6 +954,34 @@ def run_selftest() -> tuple[str, bool]:
         else:
             rep.check("topo_read_ok", False, f"缺少内置兼容性夹具: {fx}")
 
+        # --- XML 实体防御（打包自证：冻结态下 defusedxml 必须真的生效）---
+        # 只"间接读到包内夹具"不足以证明加固存在——它只能证明解析器能工作。
+        # 这里写入一个真实的外部实体（XXE）文件，走 topology_reader 的正式入口：
+        # 必须被拒绝，且同一进程里的正常 XML 仍能解析（避免"解析器坏了也算通过"）。
+        valid_parsed = False
+        try:
+            xml_safe.fromstring("<a>ok</a>")
+            valid_parsed = True
+        except Exception:
+            valid_parsed = False
+        evil_file = os.path.join(scratch, "evil.xml")
+        with open(evil_file, "w", encoding="utf-8") as f:
+            f.write(
+                '<?xml version="1.0"?>\n'
+                '<!DOCTYPE a [<!ENTITY xxe SYSTEM "file:///C:/Windows/win.ini">]>\n'
+                "<a>&xxe;</a>\n"
+            )
+        xxe_blocked = False
+        try:
+            topology_reader.load_topology(evil_file)
+        except Exception as exc:  # 预期 ValueError（包装自 DefusedXmlException）
+            xxe_blocked = "实体" in str(exc)
+        rep.check(
+            "xml_hardening_ok",
+            valid_parsed and xxe_blocked,
+            f"valid_parsed={valid_parsed} xxe_blocked={xxe_blocked}",
+        )
+
         # --- 配置读写往返 ---
         tmp_cfg = os.path.join(scratch, "_selftest_config.json")
         app_config.save_app_config({"api_key": "sk-test", "provider": "deepseek"}, tmp_cfg)
@@ -927,23 +993,57 @@ def run_selftest() -> tuple[str, bool]:
     return rep.render(), rep.ok
 
 
+def _create_root() -> tb.Window:
+    """创建主窗口；主主题名不可用时退回备用主题。
+
+    ttkbootstrap 对未知主题名会抛 ``TclError``。宁可换一个暗色主题也要把界面
+    开起来，但必须留下日志——否则"界面风格悄悄变了却没人知道"。
+    """
+    try:
+        return tb.Window(themename=THEME, title=APP_TITLE)
+    except tk.TclError:
+        _log.warning("主题 %s 不可用，已退回 %s", THEME, FALLBACK_THEME)
+        return tb.Window(themename=FALLBACK_THEME, title=APP_TITLE)
+
+
+def _write_smoke_report(report: str) -> bool:
+    """写出 GUI 冒烟报告，返回是否成功。
+
+    报告是构建门禁的输入：写不出去就等于门禁失效，调用方必须据此判失败
+    （只读目录下若抛未处理异常，windowed 引导器会弹**模态**框并永不退出，
+    而 build_exe.ps1 在等它 —— 对抗式复核 D-1）。
+    """
+    out = os.path.join(app_config.get_app_dir(), "gui_smoke.txt")
+    try:
+        with open(out, "w", encoding="utf-8") as f:
+            f.write(report + "\n")
+    except OSError as exc:
+        _log.warning("无法写入 GUI 冒烟报告 %s: %s", out, exc)
+        print(f"[警告] 无法写入 GUI 冒烟报告 {out}: {exc}", file=sys.stderr)
+        return False
+    return True
+
+
 def gui_smoke() -> int:
-    """GUI 冒烟：创建窗口并验证渲染。"""
+    """GUI 冒烟：创建窗口、验证渲染，并写出可被构建脚本检查的报告。"""
     _enable_dpi_awareness()
-    root = tb.Window(themename=THEME, title=APP_TITLE)
-    app = NetConfigGenApp(root)
-    root.update_idletasks()
-    root.update()
-    ok = root.winfo_ismapped() and app.out_text.winfo_width() > 50
-    report = (
-        f"gui_smoke window={root.winfo_width()}x{root.winfo_height()} "
-        f"theme={root.style.theme.name} out_text={app.out_text.winfo_width()}x{app.out_text.winfo_height()} "
-        f"ok={ok}"
-    )
-    with open(os.path.join(app_config.get_app_dir(), "gui_smoke.txt"), "w", encoding="utf-8") as f:
-        f.write(report + "\n")
-    root.destroy()
-    return 0 if ok else 1
+    root = _create_root()
+    try:
+        app = NetConfigGenApp(root)
+        root.update_idletasks()
+        root.update()
+        ok = root.winfo_ismapped() and app.out_text.winfo_width() > 50
+        report = (
+            f"gui_smoke window={root.winfo_width()}x{root.winfo_height()} "
+            f"theme={root.style.theme.name} "
+            f"out_text={app.out_text.winfo_width()}x{app.out_text.winfo_height()} ok={ok}"
+        )
+        if not _write_smoke_report(report):
+            return 1
+        return 0 if ok else 1
+    finally:
+        with contextlib.suppress(tk.TclError):
+            root.destroy()
 
 
 def _enable_dpi_awareness() -> None:
@@ -954,6 +1054,21 @@ def _enable_dpi_awareness() -> None:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
+
+
+def _run_headless(mode: str, func: Callable[[], int]) -> int:
+    """执行无界面子模式，并把任何未预期异常转成非零退出码。
+
+    打包后的 windowed 引导器遇到未处理异常会弹出**模态**错误框并且永不退出，
+    而 ``build_exe.ps1`` 用 ``Start-Process -Wait`` 等待 → 构建脚本无限挂起
+    （对抗式复核 D-1）。因此这里兜住一切，只返回退出码。
+    """
+    try:
+        return func()
+    except Exception:
+        _log.exception("%s 执行失败", mode)
+        print(f"[错误] {mode} 执行失败，详见日志", file=sys.stderr)
+        return 1
 
 
 def main() -> None:
@@ -967,7 +1082,13 @@ def main() -> None:
         log_file,
     )
     if "--selftest" in sys.argv:
-        report, ok = run_selftest()
+        try:
+            report, ok = run_selftest()
+        except Exception:
+            # 自检自身崩溃也算失败：绝不能以 0 退出并把坏包放进 dist/
+            _log.exception("自检执行失败")
+            print("[错误] 自检执行失败，详见日志", file=sys.stderr)
+            sys.exit(1)
         out = os.path.join(app_config.get_app_dir(), "selftest.txt")
         try:
             with open(out, "w", encoding="utf-8") as f:
@@ -979,10 +1100,10 @@ def main() -> None:
         # 关键：失败必须以非零退出码结束，否则 build_exe.ps1 无法拦截坏包。
         sys.exit(0 if ok else 1)
     if "--gui-smoke" in sys.argv:
-        sys.exit(gui_smoke())
-    root = tb.Window(themename=THEME, title=APP_TITLE)
-    root.geometry("1080x980")
-    root.minsize(1000, 800)
+        sys.exit(_run_headless("--gui-smoke", gui_smoke))
+    root = _create_root()
+    root.geometry("1180x1000")
+    root.minsize(1040, 820)
     NetConfigGenApp(root)
     root.mainloop()
 

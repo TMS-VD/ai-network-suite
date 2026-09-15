@@ -1,4 +1,4 @@
-﻿"""兼容启动入口：等价于 ``python -m ai_network_suite``。
+"""兼容启动入口：等价于 ``python -m ai_network_suite``。
 
 真实实现位于 ``src/ai_network_suite/gui_app.py``。保留本文件是为了让既有的
 ``python gui_app.py`` 用法继续可用（ADR-02 的"根目录薄启动脚本"决定），
