@@ -514,6 +514,8 @@ class TestSecretRedaction(unittest.TestCase):
             "remark-only",
             "risk- assessment",
             "task- runner",
+            "risk- Administration",
+            "risk- administration",
         )
         for text in ambiguous:
             with self.subTest(text=text):
@@ -857,6 +859,12 @@ class TestSecretRedaction(unittest.TestCase):
             "DISTRIBUTION-ACCESS-SWITCH-01-X": True,  # 末段是字母
             "x" * 40: False,  # 单段 40 字母、无编号 → 不是设备名
             "x" * 40 + "-01": False,  # 分段超过 32 → 更像长本体
+            # 第九轮 Q-8（N04）边界：单段 = "≤6 字母 + 1–4 位编号"
+            "ABCDE1234": True,  # 5 字母 + 4 位编号 → 设备名
+            "ABCDE12345": False,  # 5 位编号 → 超出
+            "ABCDEF1": True,  # 6 字母 + 1 位编号 → 设备名
+            "ABCDEFG1": False,  # 7 字母 → 超出
+            "abcdefghijklmno1": False,  # 15 字母 + 1 位编号 → 令牌形态
         }
         for body, expected in hostname_cases.items():
             with self.subTest(body=body):
@@ -874,6 +882,9 @@ class TestSecretRedaction(unittest.TestCase):
             "runner": False,
             "abc123": False,  # 6 字符太短
             "": False,
+            # 第九轮 Q-8（N07）边界：非全小写的"长分段"门槛恰好是 13
+            "ABCDEFGHIJKL": False,  # 12 个字母 → 未达门槛
+            "ABCDEFGHIJKLM": True,  # 13 个字母 → 达门槛
         }
         for body, expected in secret_cases.items():
             with self.subTest(body=body):
@@ -980,6 +991,44 @@ class TestSecretRedaction(unittest.TestCase):
             self.assertEqual(len(seen_urls), 1, "应发出一次请求（非重试型错误）")
             self.assertNotIn(forbidden, seen_urls[0], f"发出的 URL 里含凭据: {seen_urls[0]}")
 
+    def test_separated_and_tail_thresholds_are_pinned(self):
+        """钉住"分离形态"与"尾巴形态"的阈值边界（第九轮 Q-8：N14/N19 零防线）。
+
+        * N14：``_looks_like_secret_tail`` 的 ``len(tail) >= 20`` 分支——``***`` 后面
+          跟一个**不含数字、非全大写**的 ≥20 字符长串时一并掩掉；
+        * N19：``_SECRETISH_SEGMENT_RE`` 的"无前缀高熵分段"门槛 ``\\d[A-Za-z0-9_\\-]{19,}``
+          ——20 字符（含数字）的分段整段删除，19 字符的保留；
+        * 顺带钉住第九轮 F-2 残留：``risk- Administration``（Title 式单词）不再被掩。
+        """
+        from ai_network_suite import nlp_parser
+
+        # N14：≥20 字符的长尾巴被掩；短一些的普通单词不被掩
+        self.assertIn("***", logging_setup.redact("api_key=SECRET abcdefghijklmnopqrst"))
+        self.assertEqual(
+            logging_setup.redact("api_key=SECRET authentication"),
+            "api_key=*** authentication",
+            "普通英文单词的尾巴不应被掩",
+        )
+        # N19：路径分段 "含数字且总长 ≥20" 整段删除；19 字符的保留
+        self.assertEqual(
+            nlp_parser._sanitize_api_base("https://host/1abcdefghijklmnopqrs/v1"),
+            "https://host/v1",
+            "无前缀高熵分段（≥20 字符、含数字）应被整段删除",
+        )
+        self.assertEqual(
+            nlp_parser._sanitize_api_base("https://host/1abcdefghijklmnopqr/v1"),
+            "https://host/1abcdefghijklmnopqr/v1",
+            "19 字符的分段属于边界内，应保留",
+        )
+        # 第九轮 F-2 残留：Title 式英文单词（首字母大写）不再被掩
+        for text in ("risk- Administration", "risk- administration", "Host- Administration"):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), text, "Title 式英文单词被误掩")
+        # 但真正像密钥的长串（全大写/混合大小写）仍要掩
+        for text in ("sk- ABCDEFGHIJKLMNOPQRSTUV", "sk-AbCdEfGhIjKlMnOpQrSt"):
+            with self.subTest(text=text):
+                self.assertIn("***", logging_setup.redact(text), "像密钥的长串未被掩")
+
     def test_netloc_glued_secret_masking_is_pinned(self):
         """**主机名里的**粘连密钥，挡住靠的是出口 ``redact``——两侧都要钉住。
 
@@ -1020,10 +1069,14 @@ class TestSecretRedaction(unittest.TestCase):
         # ① 真实形态：发出的 URL 里有完整 Key（L1 不管 netloc），但错误文本被出口掩掉
         for secret in (
             "sk-live-0123456789abcdef",
+            "sk-live-abcdef0123456789",  # 第九轮 Q-1 的回归形态（字母在前）
+            "sk-proj-abcdefg1234567",
             "sk-abc123",
             "sk_live_0123456789abcdef",
             "sk-ABCDEFGHIJKLMNOP",
             "xsk-live-0123456789abcdef",
+            "sk-ant-api03-" + "A" * 40,
+            "sk_test_51H8xYzAbCdEfGhIjKlMnOpQr",
         ):
             with self.subTest(secret=secret):
                 url, message = _probe(secret)

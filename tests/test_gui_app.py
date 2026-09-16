@@ -320,30 +320,54 @@ class TestGuiSafety(_AppTestCase):
         self.assertNotIn(secret, gui_app._redact_out(f"k={secret}"))
 
     def test_selftest_report_does_not_leak_api_base_credentials(self):
-        """自检报告是唯一不经 `_redact_out` 的明文落盘口（第五轮复核 B6）。
+        """自检报告是唯一不经 `_redact_out` 的明文落盘口（第五轮 B6 / 第九轮 Q-1②）。
 
         报告会写进 exe 同目录的 `selftest.txt` 并 print 到 stdout，因此 `api_base`
         里的凭据必须先脱敏。（这里打桩"已保存的配置"来注入凭据。）
+
+        第九轮 Q-1 实测过一条**真实泄漏**：交付 exe 的 `--selftest` 把
+        `api_base=https://sk-live-abcdef0123456789.host.example/v1`（字母在前、
+        每段都"像词"的形态）**原样**写进了 `dist\\selftest.txt`——因为当时的判据
+        把这种形态当成了设备名。这里把该形态与另外几种一起钉住。
         """
-        secret = "sk-live-9f3a2b7c8d1e4f5a6b0c"
+        for secret in (
+            "sk-live-9f3a2b7c8d1e4f5a6b0c",
+            "sk-live-abcdef0123456789",
+            "sk-proj-abcdefg1234567",
+            "sk_test_51H8xYzAbCdEfGhIjKlMnOpQr",
+            "sk-ant-api03-" + "A" * 40,
+        ):
+            with self.subTest(secret=secret[:30]):
+                with mock.patch.object(
+                    gui_app.app_config,
+                    "load_app_config",
+                    return_value={
+                        "api_base": f"https://h/v1?api_key={secret}",
+                        "api_key": "",
+                        "provider": "deepseek",
+                    },
+                ):
+                    report, _ok = gui_app.run_selftest()
+                self.assertIn("api_base=", report, "报告里应仍有一行 api_base")
+                self.assertNotIn(secret, report, "自检报告里出现了凭据原文")
+                # 更强的判据（第七轮验收 B-11）：那一行必须**确实被掩码**，而不是因为
+                # 其它检查失败、报告提前结束才恰好没出现。
+                api_lines = [ln for ln in report.splitlines() if ln.startswith("api_base=")]
+                self.assertEqual(len(api_lines), 1, f"api_base 行异常: {api_lines}")
+                self.assertIn("***", api_lines[0], f"api_base 未被脱敏: {api_lines[0]}")
+        # 主机名里的 Key（netloc 形态）同样不能落盘
+        netloc_secret = "sk-live-abcdef0123456789"
         with mock.patch.object(
             gui_app.app_config,
             "load_app_config",
             return_value={
-                "api_base": f"https://h/v1?api_key={secret}",
+                "api_base": f"https://{netloc_secret}.host.example/v1",
                 "api_key": "",
                 "provider": "deepseek",
             },
         ):
             report, _ok = gui_app.run_selftest()
-        self.assertIn("api_base=", report, "报告里应仍有一行 api_base")
-        self.assertNotIn(secret, report, "自检报告里出现了凭据原文")
-        # 更强的判据（第七轮验收 B-11）：那一行必须**确实被掩码**，而不是因为其它
-        # 检查失败、报告提前结束才恰好没出现——原先只断言 isinstance(ok, bool)，
-        # 在 mock 下 ok 恒为 False，等于什么都没验证。
-        api_lines = [ln for ln in report.splitlines() if ln.startswith("api_base=")]
-        self.assertEqual(len(api_lines), 1, f"api_base 行异常: {api_lines}")
-        self.assertIn("***", api_lines[0], f"api_base 未被脱敏: {api_lines[0]}")
+        self.assertNotIn(netloc_secret, report, "自检报告把主机名里的 Key 原样落盘了")
 
     def test_every_user_visible_sink_redacts(self):
         """写进界面的文本必须过脱敏（第三轮复核 G1：``_redact_out`` 零测试）。"""

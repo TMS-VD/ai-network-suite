@@ -168,8 +168,26 @@
   但已全部改为 `\Z`，消除这一潜在陷阱。
 - **第九轮复核（主机名前导标签）**：`https://sk-live-…host.example/v1` 这种"Key 作为主机名
   第一个标签"的写法，`_sanitize_api_base` **不剥 netloc**（设计如此：剥标签会改变目标主机）。
-  实测出口 `redact()` 对 5 种真 Key 形态（含 `sk-ant-api03-`、`sk_test_…`）**全部掩住**，
-  且 `api.task-runner.example` 这类含 `sk-`/`rk-` 词根的**合法主机名**不会被吃掉。
+  实测出口 `redact()` 对 9 种真 Key 形态（含 `sk-ant-api03-`、`sk_test_…`、
+  字母在前的 `sk-live-abcdef0123456789`）**全部掩住**，且 `api.task-runner.example`
+  这类含 `sk-`/`rk-` 词根的**合法主机名**不会被吃掉。
+- **第九轮 Q-1 的第二条泄漏通道：交付 exe 的 `--selftest` → `dist\selftest.txt`**。
+  自检报告是唯一不经 `_redact_out` 的明文落盘口（第五轮 B6 的防线），但当时用例只覆盖
+  "数字在前"的形态（`sk-live-9f3a2b…`），字母在前的回归形态会原样落盘。现在用例覆盖
+  5 种形态 + netloc 形态。
+- **第九轮 F-2 残留**：`risk- Administration`（Title 式单词）被掩成 `risk-*** note`，
+  连空格一起吃掉了。`_is_secret_shaped` 的第 2 条判据除"全小写字母"外再排除 **Title 式
+  单词**——`administration`/`Administration` 都不掩，`ABCDEFGHIJKLMNOP`/`AbCdEf…` 仍掩。
+- **第九轮 Q-5/Q-6/Q-7/Q-8 的订正**：`THIRD-PARTY-NOTICES §5(4)` 删掉"本文件不会被
+  自己的规则命中"那句（按其自带命令实测命中自身）；`_PREFIX_PATTERNS` 的规则 2 注释
+  改为"除**设备名形态**外一律掩"（原文只写"多段"，与实现不符）；端口族名别名补 `Se`
+  （`Se0/0/0` 与 `Serial0/0/0` 现在等价）；补 4 条真值表边界用例（单段总长、长分段门槛
+  13、尾巴 `≥20`、路径高熵 `{19,}`），并把 X11/X12/X13 三个新变异补进清单
+  → **40 项 40 KILLED**。
+- **第九轮 Q-10（冻结可复现性）**：本机 `core.autocrlf=true` 时 `git archive` 会把
+  `text=auto` 的 8 个根文件写成 CRLF（工作区是 LF，而仓库 LF 卫生用例的扩展名白名单
+  不含这些后缀 → 门禁看不见）。冻结命令改为 `git -c core.autocrlf=false archive`，
+  并在交付前逐字节核对快照受控文件与提交 blob 一致。
 
 ### Security
 

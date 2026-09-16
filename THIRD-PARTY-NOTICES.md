@@ -177,21 +177,25 @@ Test-Path .\tools\unpacket\LICENSE
 Select-String -Path .\tools\unpacket\Decipher\twofish.py -Pattern "must not be removed"
 
 # 4) 确认仓库全历史中没有**真实**密钥
-#    注意：这条扫描**必然**有命中——测试夹具里有若干合成的假密钥
-#    （形如 `sk-live-9f3a…`，用于验证脱敏与 401 处理；本文件按脱敏写法引用，
-#    因此不会被自己的规则命中），"输出为空"不是正确判据。
+#    注意：这条扫描**必然**有命中——测试夹具与脱敏规则的说明里都有合成的假密钥
+#    （形如 `sk-live-9f3a…`，用于验证脱敏与 401 处理），"输出为空"不是正确判据。
+#    **本文件自己也会被命中**（下面第 188 行解释里引用了打码示例），因此判据里必须
+#    把它算进去——第九轮复核 Q-5 指出早先那句"本文件按脱敏写法引用，因此不会被自己的
+#    规则命中"当场不成立，已删除。
 #    下面这条命令把**文件路径**打在每条命中前面：
 git rev-list --all | ForEach-Object { git grep -n -E "sk-[A-Za-z0-9_-]{16,}" $_ }
-#    预期：命中**允许出现在** "测试模块" 与 "脱敏规则的注释/示例" 两类位置。当前实测：
+#    预期：命中**允许出现在**任何"引用合成示例"的位置；这份清单**会随提交增长**，
+#    不要当作封闭集合（当前实测包括但不限于）：
 #    · tests/ 下的测试模块（tests/test_main.py、test_nlp_parser.py、
 #      test_gui_app.py、test_security.py）；
-#    · src/ai_network_suite/logging_setup.py（`redact()` 里 `_looks_like_prefixed_secret`
-#      的说明注释引用 `sk-live-0123456789abcdef` 这种**合成**示例）；
-#    · scripts/verify_no_key_leak.py（B-1 回归脚本里的合成示例）。
+#    · src/ai_network_suite/logging_setup.py（`redact()` 的判据说明里引用合成示例）；
+#    · scripts/verify_no_key_leak.py（B-1 回归脚本里的合成示例）；
+#    · CHANGELOG.md 与 docs/02（复核记录里引用同一批示例，用于说明"哪些形态要掩"）；
+#    · 本文件（THIRD-PARTY-NOTICES.md）——它必须**描述**这些示例，因此无法同时不被命中。
 #    因此判据**不是**"文件是否都在 tests/"（第八轮复核 D-3 指出这条件当场不成立），
-#    而是"命中的都是仓库自造的合成串，没有任何真实密钥"。核对方式：逐条命中都应是
-#    `sk-live-`/`sk-AAAA` 之类的示例常量或注释，且不存在于 `.env`/`config.json` 里；
-#    条数随"命中处数 × 含该路径的提交数"增长，**不要写死行数**。
+#    也不是"本文件不受影响"，而是"命中的都是仓库自造的合成串，没有任何真实密钥"。
+#    核对方式：逐条命中都应是 `sk-live-`/`sk-AAAA` 之类的示例常量或注释，且不存在于
+#    `.env`/`config.json` 里；条数随"命中处数 × 含该路径的提交数"增长，**不要写死行数**。
 #    另注：`.env.example` 在 0.2.0 之前含占位符 `sk-你的密钥`（非真实密钥，已置空）。
 #    真实密钥的完整判据见 SECURITY.md：`sk-*` 不得出现在 `.env`/`config.json`/
 #    日志/CLI 或 GUI 输出中（后两者由 tests/test_main.py 的脱敏用例断言）。

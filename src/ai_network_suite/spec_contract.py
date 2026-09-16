@@ -313,7 +313,9 @@ _PORT_FAMILY_FOLD = (
         re.compile(r"^(?:fastethernet|fasteth|fast|fa|f)\s*(?=\d)", re.IGNORECASE),
         "fastethernet",
     ),
-    (re.compile(r"^(?:serial|ser|s)\s*(?=\d)", re.IGNORECASE), "serial"),
+    # 第九轮 Q-7：补上 `Se`（`Se0/0/0` 原先是 `se0/0/0`，与 `Serial0/0/0`/`S0/0/0`
+    # 不等价 → 同一个物理口能被写成两条电缆，和第七轮 B-8 同类）
+    (re.compile(r"^(?:serial|ser|se|s)\s*(?=\d)", re.IGNORECASE), "serial"),
     (re.compile(r"^(?:management|mgmt|ma)\s*(?=\d)", re.IGNORECASE), "management"),
 )
 

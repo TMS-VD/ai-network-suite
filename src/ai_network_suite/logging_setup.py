@@ -71,17 +71,20 @@ _SK_RK_SEP = rf"(?:[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]|%2[dD]|%5[fF])"
 #: 的配置与导出的 ``.txt`` 不一致），而 ``/v1sk-live-0123456789abcdef``、
 #: ``xsk-abc123`` 这些**粘连的密钥**必须掩。
 #:
-#: 判据拆成三条互不重叠的规则（第八轮 F-1/F-2 之后）：
+#: 判据拆成三条互不重叠的规则（第八轮 F-1/F-2、第九轮 Q-1/Q-2 之后）：
 #:
-#: 1. **本体像密钥**（:func:`_is_secret_shaped`：存在长分段或"≥8 字符且含数字"的分段）
-#:    → 掩。这条与粘连无关，``sk-live-0123456789abcdef`` 走的就是它。
-#: 2. **前缀独立出现**（前面是串首/空白/标点）→ 除"多段设备名"外一律掩：
-#:    ``sk-abc``、``Sk-abcdefghij``、``SK-ABCDEF123456`` 都算。
-#: 3. **前缀粘在字母/数字后**（``v1sk-live-…``、``xsk-abc123``）→ 只在**连字符/``%2D``**
-#:    分隔**且本体含数字**时才掩。下划线分隔的粘连（``task_runner``/``risk_assessment``）
-#:    以及**纯字母**的粘连本体（``network-attached``/``work-in-progress``）一律放过——
-#:    后者与 ``xsk-abcdefghijkl`` 这种短密钥同形，**不可区分**，取舍见 :func:`redact`
-#:    的能力边界说明。
+#: 1. **小写前缀 + 厂商二级前缀**（``sk-proj-…``/``sk_live_…``/``sk-ant-api03-…``）
+#:    → 掩（见 :data:`_VENDOR_SUBPREFIX_RE`；大写 ``SK-`` 设备名不受影响）。
+#: 2. **前缀独立出现**（前面是串首/空白/标点）→ 除"设备名形态"外一律掩：
+#:    多段设备名（``SK-Core-Switch``/``SK-Distribution-Access-Switch-01``）与单段设备名
+#:    （``SK-SW100``/``sk-switch1``）都放过；其余一律掩——``sk-abc``、
+#:    ``Sk-abcdefghij``、``SK-ABCDEF123456``、``sk-live-abcdef0123456789`` 都算。
+#:    （第九轮 Q-6：早先这里只写"除**多段**设备名外一律掩"，与实现不符。）
+#: 3. **前缀粘在字母/数字后**（``v1sk-live-…``、``xsk-abc123``）→ 只在**连字符族/``%2D``**
+#:    分隔**且（本体含数字 或 像密钥）**时才掩。下划线分隔的粘连
+#:    （``task_runner``/``risk_assessment``）以及**纯字母**的粘连本体
+#:    （``network-attached``/``work-in-progress``）一律放过——后者与 ``xsk-abcdefghijkl``
+#:    这种短密钥同形，**不可区分**，取舍见 :func:`redact` 的能力边界说明。
 _HOSTNAME_MAX_SEGMENT = 32
 #: 主机名分段的形态：字母（可带尾随数字，如 ``SW1``）或纯数字（如 ``01``）。
 _HOSTNAME_SEGMENT_RE = re.compile(r"^(?:[A-Za-z]+\d*|\d+)\Z")
@@ -165,16 +168,21 @@ def _is_secret_shaped(body: str) -> bool:
     两条判据：
 
     1. 某分段"**含数字**且 ≥8 字符"（``0123456789abcdef``、``abc12345``）；
-    2. 某分段 ≥13 字符且**不是全小写字母**（``ABCDEFGHIJKLMNOP``）。
+    2. 某分段 ≥13 字符，且既**不是全小写字母**、也**不是 Title 式单词**
+       （``ABCDEFGHIJKLMNOP``/``AbCdEfGhIjKlMnOp`` 命中；``administration`` 与
+       ``Administration`` 不命中）。
 
-    第 2 条的"排除全小写字母"与 :data:`_MASK_TAIL_RE` 的全大写规则同源：真密钥
-    不会是一长串纯小写字母——那个形态与英文单词/复合词不可区分（第八轮 F-2 的
-    ``network-administration`` 正是反例）。全大写或大小写混排的长串仍按密钥处理。
+    第 2 条的排除项与 :data:`_MASK_TAIL_RE` 的全大写规则同源：真密钥不会是一长串
+    普通英文单词——那个形态与复合词不可区分（第八轮 F-2 的 ``network-administration``、
+    第九轮 F-2 残留的 ``risk- Administration`` 都是反例；后者还曾被误吃掉一个空格）。
+    全大写或大小写混排的长串仍按密钥处理。
     """
     for segment in re.split(r"[-_]", body):
         if len(segment) >= 8 and any(ch.isdigit() for ch in segment):
             return True
-        if len(segment) >= 13 and not (segment.isalpha() and segment.islower()):
+        if len(segment) >= 13 and not (
+            segment.isalpha() and (segment.islower() or segment.istitle())
+        ):
             return True
     return False
 

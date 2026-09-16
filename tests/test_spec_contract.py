@@ -253,7 +253,7 @@ class TestPortNormalisation(unittest.TestCase):
                 "GigabitEthernet0//1",
                 "GigabitEthernet0\\1",
             ),
-            "serial0/0/0": ("Serial0/0/0", "S0/0/0", "Ser 0/0/0"),
+            "serial0/0/0": ("Serial0/0/0", "S0/0/0", "Ser 0/0/0", "Se0/0/0", "se 0/0/0"),
             "management0": ("Management0", "Mgmt0", "Ma0"),
         }
         for expected, variants in groups.items():
