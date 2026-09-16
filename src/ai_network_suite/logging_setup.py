@@ -23,6 +23,14 @@
 （厂商前缀令牌、``Bearer``/``Basic`` 头、``键名=值`` 赋值），它保证的是"应用自己
 打印密钥"这条路被堵住，而不是"从任意文本里识别高熵字符串"。因此准确的表述是
 **"已知形态的密钥不会进日志出口"**，而不是"日志里永远不会出现密钥"。
+
+**第八轮复核 S-1 又收窄了一档**：连字符**粘连**在字母/数字之后的短形态，只有
+"本体含数字（≥6 字符）或本身像密钥（≥8 含数字的分段、≥13 且非全小写字母的分段）"
+才被掩。``xsk-abcdefghijkl``（连字符 + 全小写纯字母）与英文复合词
+``network-attached`` 在字符层面**不可区分**，本模块选择**不掩**——因为误掩会改坏
+用户可见的配置文本（第八轮 F-1/F-2 正是这类缺陷），而这两种形态都不是真实 Key 的
+形态。真实长度的 Key 在 ``api_base`` 通道上由 :func:`nlp_parser._sanitize_api_base`
+在源头剥掉（它只认 ``sk-``/``rk-`` 前缀本身，不看本体长度）。
 """
 
 from __future__ import annotations
@@ -43,54 +51,122 @@ LOG_LEVEL_ENV = "AI_NETWORK_SUITE_LOG_LEVEL"
 LOG_FILE_ENV = "AI_NETWORK_SUITE_LOG_FILE"
 
 
-#: 带厂商前缀的密钥形态（前缀本身就是强信号，因此长度阈值取 3）。
-#: 对抗式复核（B-5 / A15）实测：原实现只认小写 ``sk-`` 且要求 ≥6 字符，于是
-#: ``SK-ABCDEF123456``、``sk-abc``、``xoxb-…``、``ghp_…``、``AIza…``、
-#: ``hf_…``、``npm_…``、``pypi-…`` 全部原样泄漏。
+#: ``sk``/``rk`` 前缀的各种书写形态：全角字母（NFKC 会折成 ASCII，但脱敏是在
+#: 原文上做的）与 ``%2D`` 这种 URL 编码的连字符都要认（第八轮复核 A21–A23）。
+_SK_RK_PREFIX = r"(?:[sｓ][kｋ]|[rｒ][kｋ])"
+_SK_RK_SEP = r"(?:[-_－―]|%2[dD])"
+
+#: 第八轮复核（probe_redact）给出的**误伤**清单成了判据的来源：
+#: ``SK-DISTRIBUTION-ACCESS-SWITCH-01``、``sk-core-sw1``、``sk-switch1`` 这些
+#: **主机名形态**不能被掩（本项目生成的配置里到处都是这种名字，被掩就会让界面显示
+#: 的配置与导出的 ``.txt`` 不一致），而 ``/v1sk-live-0123456789abcdef``、
+#: ``xsk-abc123`` 这些**粘连的密钥**必须掩。
 #:
-#: 第五轮复核（B2）补了一条**误伤**约束：``sk-``/``rk-`` 是大小写不敏感的，于是
-#: **生成的 IOS 配置**里 ``hostname SK-CORE-SW1`` 会被掩成 ``hostname ***``——
-#: 界面显示与导出的 .txt 内容不一致，用户看到的配置是错的。
+#: 判据拆成三条互不重叠的规则（第八轮 F-1/F-2 之后）：
 #:
-#: 第七轮验收（B-1/B-3）又改了两处：
-#:
-#: * **去掉 ``\b`` 词边界**。密钥与前面的字符粘连时（``/v1sk-live-0123456789abcdef``、
-#:   ``\t``/``\n`` 被 ``urlsplit`` 吃掉后粘连）没有词边界 → 原先整段原样泄漏，
-#:   而这个字符串会经 ``requests`` 的 URL 回显进 CLI/GUI/日志。
-#: * 误伤判据改为**按前缀大小写分流**：小写 ``sk-``/``rk-`` 几乎是密钥（主机名极少
-#:   用小写前缀），直接掩码；大写 ``SK-``/``RK-`` 常见于配置里的主机名
-#:   （``SK-Core-SW1``/``SK-Distribution-SW1``），只在"本体确实像密钥"时掩码——
-#:   即某个 ``-``/``_`` 分段 ≥16 字符，或 ≥8 字符且含数字（``ABCDEF123456``），
-#:   或整体 ≥24 字符。
+#: 1. **本体像密钥**（:func:`_is_secret_shaped`：存在长分段或"≥8 字符且含数字"的分段）
+#:    → 掩。这条与粘连无关，``sk-live-0123456789abcdef`` 走的就是它。
+#: 2. **前缀独立出现**（前面是串首/空白/标点）→ 除"多段设备名"外一律掩：
+#:    ``sk-abc``、``Sk-abcdefghij``、``SK-ABCDEF123456`` 都算。
+#: 3. **前缀粘在字母/数字后**（``v1sk-live-…``、``xsk-abc123``）→ 只在**连字符/``%2D``**
+#:    分隔**且本体含数字**时才掩。下划线分隔的粘连（``task_runner``/``risk_assessment``）
+#:    以及**纯字母**的粘连本体（``network-attached``/``work-in-progress``）一律放过——
+#:    后者与 ``xsk-abcdefghijkl`` 这种短密钥同形，**不可区分**，取舍见 :func:`redact`
+#:    的能力边界说明。
+_HOSTNAME_MAX_SEGMENT = 24
+#: 主机名分段的形态：字母（可带尾随数字，如 ``SW1``）或纯数字（如 ``01``）。
+_HOSTNAME_SEGMENT_RE = re.compile(r"^(?:[A-Za-z]+\d*|\d+)$")
+#: **单段**设备名：``Switch1``/``SW01`` 这种"词 + 至多两位编号"。
+#: 单段不设这条约束的话，``SK-ABCDEF123456`` 这种十六进制令牌会被当成设备名放过。
+_HOSTNAME_SINGLE_SEGMENT_RE = re.compile(r"^[A-Za-z]+\d{1,2}$")
+#: 单段设备名的总长上限（``ABCDEF123456`` 也是"字母 + 数字"，靠位数/长度区分）。
+_HOSTNAME_SINGLE_MAX_LEN = 12
+
+
+def _is_hostname_shaped(body: str) -> bool:
+    """本体是否像"设备名/主机名"（``core-sw1``、``DISTRIBUTION-ACCESS-SWITCH-01``）。
+
+    * 每段都是"字母（可带尾随数字）"或纯数字，长度 ≤ :data:`_HOSTNAME_MAX_SEGMENT`；
+    * **多段**（≥2）：整体至少含一个数字——设备名几乎总带编号；
+    * **单段**：必须严格匹配 :data:`_HOSTNAME_SINGLE_SEGMENT_RE`（至多两位编号）
+      且总长 ≤ :data:`_HOSTNAME_SINGLE_MAX_LEN`——``Switch1`` 是设备名，
+      ``ABCDEF123456``（6 位数字）是十六进制令牌。
+
+    **长度上限 24**（第八轮 F-1）：早期版本的判断落在"本体总长 ≥24"，于是
+    ``SK-Distribution-Access-Switch-01``（本体 29 字符、最长分段只有 12）被整段掩成
+    ``***``，界面显示的配置与导出的 ``.txt`` 不一致。改成**按分段**判断后，
+    ``SK-INFRASTRUCTURE-SW-01`` 这类长分段名也不会被误掩。
+    """
+    segments = [seg for seg in re.split(r"[-_]", body) if seg]
+    if not segments:
+        return False
+    if any(
+        len(seg) > _HOSTNAME_MAX_SEGMENT or not _HOSTNAME_SEGMENT_RE.match(seg) for seg in segments
+    ):
+        return False
+    if len(segments) == 1:
+        return (
+            bool(_HOSTNAME_SINGLE_SEGMENT_RE.match(body)) and len(body) <= _HOSTNAME_SINGLE_MAX_LEN
+        )
+    return any(ch.isdigit() for ch in body)
+
+
+def _is_secret_shaped(body: str) -> bool:
+    """本体是否像密钥。
+
+    两条判据：
+
+    1. 某分段"**含数字**且 ≥8 字符"（``0123456789abcdef``、``abc12345``）；
+    2. 某分段 ≥13 字符且**不是全小写字母**（``ABCDEFGHIJKLMNOP``）。
+
+    第 2 条的"排除全小写字母"与 :data:`_MASK_TAIL_RE` 的全大写规则同源：真密钥
+    不会是一长串纯小写字母——那个形态与英文单词/复合词不可区分（第八轮 F-2 的
+    ``network-administration`` 正是反例）。全大写或大小写混排的长串仍按密钥处理。
+    """
+    for segment in re.split(r"[-_]", body):
+        if len(segment) >= 8 and any(ch.isdigit() for ch in segment):
+            return True
+        if len(segment) >= 13 and not (segment.isalpha() and segment.islower()):
+            return True
+    return False
+
+
+#: 粘连形态下"含数字即掩"所需的最短本体长度：``xsk-abc123``（6）要掩，
+#: 而 ``benchmark-v2``/``network-2fa`` 这类"复合词 + 短编号"的分段只有 2-5 字符。
+_GLUED_DIGIT_MIN_LEN = 6
+
+
 def _looks_like_prefixed_secret(match: re.Match[str]) -> bool:
-    """``(sk|rk)[-_]`` 匹配到的整串是否该被掩码（见上面的分流规则）。"""
-    text = match.group(0)
-    separator = min(
-        (i for i in (text.find("-"), text.find("_")) if i >= 0),
-        default=len(text),
-    )
-    prefix, body = text[:separator], text[separator + 1 :]
-    # 紧贴在字母/数字/下划线后面的形态（``/v1sk-live-…``、``netwo|rk_suite``）：
-    # 既可能是粘连的密钥，也可能只是普通标识符（``ai_network_suite``、
-    # ``task_runner``），因此**不能**因为"小写前缀"就一律掩码——那会把日志里的
-    # logger 名字改成 ``ai_netwo***``。此时一律走"本体必须像密钥"的判据。
+    """``(sk|rk)<sep><body>`` 是否该被掩码（判据见上面的三条规则）。"""
+    prefix_and_sep, body = match.group(1), match.group(2)
     glued = match.start() > 0 and (
         match.string[match.start() - 1].isalnum() or match.string[match.start() - 1] == "_"
     )
-    if prefix.islower() and not glued:
-        return True  # 独立的 sk-/rk-：几乎必然是密钥
-    if len(body) >= 24:
-        return True
-    return any(
-        len(segment) >= 16 or (len(segment) >= 8 and any(ch.isdigit() for ch in segment))
-        for segment in re.split(r"[-_]", body)
+    if not glued:
+        # 独立出现（token 边界）：设备名放过，其余**一律**掩——
+        # `sk-abc`、`Sk-abcdefghij`、`SK-ABCDEF123456`、`sk-live-0123…` 都算。
+        # （设备名判据优先于"像密钥"判据，否则长分段设备名 `SK-INFRASTRUCTURE-SW-01`
+        #   会先被"分段 ≥13"吃掉——这正是第八轮 F-1。）
+        return not _is_hostname_shaped(body)
+    is_hyphen = prefix_and_sep.endswith(("-", "－", "―", "%2d", "%2D"))
+    if not is_hyphen:
+        # 下划线分隔的粘连多半是标识符（`task_runner`/`risk_assessment`/`ai_network_suite`）；
+        # 但 `v1sk_live_0123456789abcdef` 这类**像密钥**的仍要掩。
+        return _is_secret_shaped(body)
+    # 连字符分隔：``xsk-abc123``（含数字）掩；纯字母的 `network-attached`
+    # 与短密钥同形，选择放过（见 :func:`redact` 的能力边界）。
+    return _is_secret_shaped(body) or (
+        len(body) >= _GLUED_DIGIT_MIN_LEN and any(ch.isdigit() for ch in body)
     )
 
 
 _PREFIX_PATTERNS = (
-    # OpenAI / Anthropic 风格：sk-、sk_live_、rk-（带大小写分流约束，见上面的说明）
+    # OpenAI / Anthropic 风格：sk-、sk_live_、rk-（含全角前缀与 %2D 分隔）
     (
-        re.compile(r"(?:sk|rk)[-_][A-Za-z0-9_\-]{3,}", re.IGNORECASE),
+        re.compile(
+            rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\-]|%2[dD]){{3,}})",
+            re.IGNORECASE,
+        ),
         _looks_like_prefixed_secret,
     ),
     # 其余形态：前缀本身即强信号，无附加约束（同样不加 \b：粘连时也必须掩）
@@ -112,7 +188,9 @@ _PREFIX_PATTERNS = (
 #: token 的字符集要**排除**引号/逗号/右括号等结构字符：早期版本用 ``\S{3,}``
 #: 会把结尾的 ``'}`` 一起吃掉，导致结构化日志被破坏（对抗式复核 A15）。
 _TOKEN_CHARS = r"[^\s\"',;)\]}]{3,}"
-_BEARER_RE = re.compile(r"(Bearer\s+)" + _TOKEN_CHARS, re.IGNORECASE)
+#: 第八轮复核 A20：``Authorization: Bearersk-abc123``（冒号后粘连、没有空格）也要掩，
+#: 因此把 ``\s+`` 放宽成 ``\s*``。
+_BEARER_RE = re.compile(r"(Bearer\s*)" + _TOKEN_CHARS, re.IGNORECASE)
 
 #: ``Authorization: Basic <base64>``（HTTP 基本认证同样是凭据）
 _BASIC_RE = re.compile(r"(Basic\s+)" + _TOKEN_CHARS, re.IGNORECASE)
@@ -133,8 +211,14 @@ _ASSIGN_RE = re.compile(
 #: ``sk- ABCDEF123456``）。紧邻的形态由 :data:`_PREFIX_PATTERNS` 覆盖，这里补
 #: "被拆开"的情况——粘贴密钥时混进换行/空格很常见，而原正则要求前缀后**紧跟**
 #: 3 个以上 token 字符，于是整段原样泄漏（第三轮复核 A1 实测）。
-#: 第七轮验收同样去掉了 ``\b``（粘连形态也要掩）。
-_SEPARATED_SECRET_RE = re.compile(r"(?:sk|rk)[-_]\s+[A-Za-z0-9_\-]{6,}", re.IGNORECASE)
+#: 第七轮验收同样去掉了 ``\b``（粘连形态也要掩）；第八轮复核又补了两类分隔符：
+#: **控制字符**（``sk-\x00123…``）与 URL 编码的连字符（``sk%2Dlive%2D…``）。
+#: 同时加了"本体必须像密钥"的谓词——否则 ``risk- assessment``（``sk-`` 藏在
+#: ``risk-`` 里）会被误掩成 ``ri*** failed``（第八轮误伤清单 B19/B20）。
+_SEPARATED_SECRET_RE = re.compile(
+    rf"({_SK_RK_PREFIX}{_SK_RK_SEP})[\s\x00-\x1f]+([A-Za-z0-9_\-]{{6,}})",
+    re.IGNORECASE,
+)
 
 #: 掩码**后面**还跟着一段"像密钥继续写下去"的内容
 #: （``Bearer *** SUPERSECRETKEYMATERIAL9876``）。token 字符集必须排除空白，
@@ -170,6 +254,13 @@ def _looks_like_secret_tail(match: re.Match[str]) -> str:
     return match.group(0)
 
 
+def _mask_separated_secret(match: re.Match[str]) -> str:
+    """``sk- <换行/NUL> <本体>`` 形态：只有本体像密钥时才掩（否则误伤 ``risk- x``）。"""
+    if _is_secret_shaped(match.group(2)):
+        return f"{match.group(1)}***"
+    return match.group(0)
+
+
 _configured = False
 
 
@@ -199,22 +290,30 @@ def redact(text: str) -> str:
     宁可多掩码（把可疑串变成 ``***``），也不放真密钥进日志/界面。
 
     **但掩码不能改坏正常内容**（第五轮复核 B2）：`redact()` 会被用在"展示生成的
-    IOS 配置"的出口上，而配置里合法地存在 ``hostname SK-CORE-SW1`` 这类名字——
-    它曾被 ``sk-`` 前缀规则误掩成 ``hostname ***``，导致界面显示的配置与导出的
-    ``.txt`` 不一致。因此带前缀的规则按"前缀大小写 + 本体形态"分流
-    （见 :func:`_looks_like_prefixed_secret`），并有 ``test_config_text_is_not_corrupted``
-    把这条约束钉住。
+    IOS 配置"的出口上，而配置里合法地存在 ``hostname SK-Distribution-Access-Switch-01``
+    这类名字——它曾被前缀规则误掩成 ``hostname ***``，导致界面显示的配置与导出的
+    ``.txt`` 不一致。因此带前缀的规则按"本体形态 + 是否粘连"分流
+    （见 :func:`_looks_like_prefixed_secret` 与 :func:`_is_hostname_shaped`），
+    并有 ``test_realistic_device_names_with_sk_prefix_are_not_masked`` 把这条约束钉住。
 
-    **能力边界（如实说明，第七轮验收 B-4）**：本函数只认**已知形态**——
+    **能力边界（如实说明，第七轮验收 B-4 / 第八轮 S-1）**：本函数只认**已知形态**——
     厂商前缀令牌、``Bearer``/``Basic`` 头、``键名=值`` 赋值。**没有任何前缀、
     也没有键名的裸 token 不保证被掩掉**；它针对的是"应用自己把 Key 打印出来"，
     而不是"从任意文本里识别高熵字符串"。因此对外声明只能说
     "已知形态的密钥不会进日志"，不能说"永不出现在日志里"。
 
-    另一条更细的边界：前缀**紧贴在字母/数字后面**且本体很短时
-    （``xsk-abc123``），与普通标识符（``task_runner2``、``disk_usage2``）
-    在字符层面**不可区分**——掩前者必然误伤后者。此处选择"不掩"，
-    并由 ``test_short_glued_forms_are_a_documented_boundary`` 把这个取舍钉住。
+    两条更细的边界（取舍，不是遗漏）：
+
+    1. 前缀**紧贴在字母/数字后面**、以连字符分隔、且本体**不含数字**时
+       （``xsk-abcdefghijkl``），与英文复合词（``network-attached``、
+       ``work-in-progress``）在字符层面**不可区分**——掩前者必然误伤后者。
+       此处选择"不掩"。
+    2. 下划线分隔的粘连形态（``task_runner``、``risk_assessment``）同理放过。
+
+    这两条由 ``test_short_glued_forms_are_a_documented_boundary`` 钉住。
+    真正长度的 Key（``xsk-abc123`` 含数字、``v1sk-live-0123…`` 像密钥）仍会被掩；
+    而 ``api_base`` 这条路线上还有更粗的一层兜底：
+    :func:`nlp_parser._sanitize_api_base` 只认 ``sk-``/``rk-`` 前缀本身、不看本体长度。
 
     另外它只保证**它被调用的出口**（本模块安装的 handler、CLI 打印、GUI 输出区）
     已脱敏；若调用方自己先用 ``logging.basicConfig`` 装了别的 handler，那个 handler
@@ -228,7 +327,7 @@ def redact(text: str) -> str:
             out = pattern.sub("***", out)
         else:
             out = _sub_with_predicate(pattern, out, predicate)
-    out = _SEPARATED_SECRET_RE.sub("***", out)
+    out = _SEPARATED_SECRET_RE.sub(_mask_separated_secret, out)
     out = _BEARER_RE.sub(r"\1***", out)
     out = _BASIC_RE.sub(r"\1***", out)
     out = _ASSIGN_RE.sub(r"\1***", out)

@@ -299,14 +299,22 @@ def _clean_port_text(port: str) -> str:
 #: ``Gi0/1``、``GigE0/1``、``GE0/1``、``GigabitEthernet0/1`` 指的是同一个物理口，
 #: 而兜底分支只做小写归一 → 它们会被判成不同端口，让 ``build_pkt`` 写出"同口两条电缆"。
 #: 这里把族名折叠成规范拼写；顺序敏感（长前缀在前，``ge`` 必须放在 ``gi``/``gig`` 之后）。
+#: **别名后面必须紧跟数字**（``\s*(?=\d)``，第八轮 F-3）：早期实现是无边界前缀替换，
+#: ``GEthernet0/1`` 会先被 ``ge`` 吃掉再拼上 ``gigabitethernet``，得到
+#: ``gigabitethernetthernet0/1``（凭空造出 ``thernet``）；``switch0`` 同理会变成
+#: ``serialwitch0``。加一条"后面必须是数字"的断言后，非标准拼写只落到兜底的
+#: 小写归一，不再被拼坏。
 _PORT_FAMILY_FOLD = (
     (
-        re.compile(r"^(?:gigabitethernet|gigabite|gigabit|gige|gig|gi|ge)\s*", re.IGNORECASE),
+        re.compile(r"^(?:gigabitethernet|gigabite|gigabit|gige|gig|gi|ge)\s*(?=\d)", re.IGNORECASE),
         "gigabitethernet",
     ),
-    (re.compile(r"^(?:fastethernet|fasteth|fast|fa|f)\s*", re.IGNORECASE), "fastethernet"),
-    (re.compile(r"^(?:serial|ser|s)\s*", re.IGNORECASE), "serial"),
-    (re.compile(r"^(?:management|mgmt|ma)\s*", re.IGNORECASE), "management"),
+    (
+        re.compile(r"^(?:fastethernet|fasteth|fast|fa|f)\s*(?=\d)", re.IGNORECASE),
+        "fastethernet",
+    ),
+    (re.compile(r"^(?:serial|ser|s)\s*(?=\d)", re.IGNORECASE), "serial"),
+    (re.compile(r"^(?:management|mgmt|ma)\s*(?=\d)", re.IGNORECASE), "management"),
 )
 
 

@@ -100,9 +100,13 @@ def _released_sections_with_current_count(text: str, current: int) -> list[str]:
     已发布小节（`## [x.y.z]`）是**冻结历史**，`## [Unreleased]` 不属于此列。
     第三轮复核 A7：`[0.2.0]` 段的测试数被从 401 改成 402（当前值），而该版本
     实测只有 148——典型的"全局替换把历史条目一起改掉"。
+
+    第八轮复核附带发现：`[0.2.x]` 里有一处 UI 尺寸 `486px`，当测试总数恰好走到
+    486 时这条守卫会**假红**。因此把"后面紧跟 `px` 的数字"排除——像素值不是测试数。
+    判据仍只看已发布小节，`[Unreleased]` 可以写当前总数（那条由别的用例钉）。
     """
     headings = list(re.finditer(r"^## \[(\d+\.\d+\.\d+)\]", text, re.MULTILINE))
-    pattern = re.compile(rf"(?<!\d){current}(?!\d)")
+    pattern = re.compile(rf"(?<!\d){current}(?!\d)(?!\s*px)")
     offenders: list[str] = []
     for index, match in enumerate(headings):
         end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
@@ -854,6 +858,17 @@ class TestStaleNumberGuardsItself(unittest.TestCase):
     def test_changelog_guard_does_not_match_inside_longer_numbers(self):
         text = "## [0.2.0]\n\n- 共 1402 个断言 / 4120 字节\n"
         self.assertEqual(_released_sections_with_current_count(text, 412), [])
+
+    def test_changelog_guard_ignores_pixel_values(self):
+        """像素尺寸不是测试数（第八轮附带的假红：`[0.2.x]` 里有 `486px`）。
+
+        测试总数每轮都在涨，涨到 486 那天这条守卫会对着 UI 尺寸报红；把
+        "紧跟 `px`" 的数字排除，判据仍然只看已发布小节里的**实际计数**。
+        """
+        text = "## [0.2.2]\n\n- 输入列恢复到 412px；另加 412 项断言\n"
+        self.assertEqual(_released_sections_with_current_count(text, 412), ["0.2.2"])
+        text_only_px = "## [0.2.2]\n\n- 输入列恢复到 412px\n"
+        self.assertEqual(_released_sections_with_current_count(text_only_px, 412), [])
 
 
 if __name__ == "__main__":

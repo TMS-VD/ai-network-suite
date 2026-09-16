@@ -40,8 +40,9 @@
   管线写盘后回读自校验必须删产物、超长行（E501）棘轮、
   分模块覆盖率用例不得被 `skipTest` 静默放行。
 - **可复核的变异复验脚本** `scripts/mutation_check.py`：对指定目录取临时副本，逐个施加
-  36 个单行变异（第二轮复核的 12 个存活变异 + 第六、七轮独立复核的 10 个 + 本轮新增）
-  并跑对应用例，**当前 36/36 KILLED**。为什么入库：`"每条防线都有用例保护"`这句声明
+  37 个单行变异（含第二轮复核的 12 个存活变异，以及第六、七轮独立复核点名的防线）
+  并跑对应用例，**当前 37/37 KILLED**（条数本身由 `tests/test_repo_hygiene.py` 与
+  文档数字交叉校验）。为什么入库：`"每条防线都有用例保护"`这句声明
   此前**没有防线**——第六轮独立复核者删掉 `__main__` 的位置参数守卫、网关重试码、
   `_PERMANENT_TRANSPORT`、`_mask_to_prefix` 位数预检、XML 非法字符检测、`used_ports`
   归一化等 8 处后全量测试仍然全绿，正是这句话被证伪。
@@ -121,6 +122,30 @@
 - `README.en.md` / `docs/02` 的覆盖率漏改处（一个 87%、一个 86% 并存）。
 - `tests/test_gui_app.py` 的 `import tkinter` 原本在 `try` 之外：没有 tkinter 的环境
   会在**收集阶段** error 而不是按文档所说"整体跳过"。
+- **第八轮复核 F-2：去 `\b` 时漏给 `_SEPARATED_SECRET_RE` 加判据**（本轮修复自己
+  引入的回归，与它自己发现的 W10 同类）。于是"以 `sk`/`rk` 结尾的英文单词 + `- ` +
+  至少 6 个 token 字符"被误掩：`risk- assessment` → `ri***`、`network- attached` /
+  `framework- generated` / `benchmark- results` / `work- in-progress` 同类；复核者
+  构造的真实 48 行 IOS 配置里 `banner motd #… risk- assessment required#` 被改坏。
+  同类问题也存在于 `_PREFIX_PATTERNS` 的**粘连**分支（`network-attached`、`mask-aligned`）。
+  两条规则现在都只在"本体像密钥"时才掩，并补了 7 类误掩的回归用例。
+- **第八轮复核 F-1：`redact()` 误掩长设备名**，根因是"本体总长 ≥24 即掩"——
+  `hostname SK-Distribution-Access-Switch-01` → `hostname ***`。而导出 `.txt` 写的是
+  原样 `dev["config"]`、界面显示过 `_redact_out`，于是**界面显示与导出文件不一致**，
+  用户复制到 CPT 里的内容是错的。判据改为按**分段**判断（每段 ≤24；单段必须是
+  "词 + 至多两位编号"），`SK-Distribution-Access-Switch-01`、
+  `SK-INFRASTRUCTURE-SW-01`、`sk-switch1` 都不再被掩；`SK-ABCDEF123456` 这类
+  单段十六进制令牌仍被掩。新增"走真实 `cli_generator.generate_cli()` 路径、
+  界面显示 == 导出内容"的用例（原先只钉住 `SK-CORE-SW1` 一种短拼写）。
+- **第八轮复核 F-3：`normalize_port` 的族名前缀是无边界替换**：
+  `GEthernet0/1` → `gigabitethernetthernet0/1`（凭空造出 `thernet`）、
+  `switch0` → `serialwitch0`。现在族名别名后面**必须紧跟数字**，非标准拼写只落到
+  兜底的小写归一。
+- **第八轮复核 R5/R6/R10：三处"零防线"补用例**。① 全部 9 条厂商前缀规则都去掉了
+  `\b`，但仓库只覆盖 `sk-`；把 `\b` 加回 `ghp_`/`pypi-` 时全量测试仍全绿——现在
+  逐一钉住 9 条规则的粘连形态。② `_post_with_retry` 的源头 `redact()` 是唯一挡住
+  "Key 粘进主机名"（`_sanitize_api_base` 不剥 netloc）的防线，此前删掉仍全绿——现在
+  直接断言错误文本不含原 Key。
 
 ### Security
 
@@ -140,6 +165,19 @@
   覆盖 `verify_pkt` 与 `export_device_templates`（`collect_templates.py` CLI 可达）；
   有界解压补 `eof`/`unconsumed_tail`/长度一致性校验，截断流不再静默返回部分数据
   （第三轮复核 A3/A13）。
+- **密钥与 `api_base` 粘连时原样泄漏**（第七轮 B-1，本轮唯一被**证伪**的安全声明）：
+  厂商前缀规则要求 `\b` 词边界，于是"少写一个 `/`"的 `/v1sk-live-0123…` 不匹配；
+  而 `requests` 会把整条 URL 回显进异常 → CLI stdout / GUI 输出区 / 日志文件同时出现
+  完整 Key（无桩真实网络复现）。现在三层一起改：① 前缀与分隔规则去掉 `\b`；
+  ② `_sanitize_api_base` 增加"路径里像密钥的分段整段删除"；③ `_post_with_retry` 在
+  **源头**对原始异常文本过一遍 `redact()`。三层都补了端到端用例（断言**发出的 URL**
+  里不含秘密，不依赖出口脱敏），并用 `scripts/verify_no_key_leak.py` 走真实 `main.py`
+  复现。
+- **"粘连形态已修"这一声明曾被表述过宽**（第八轮 S-1 如实收窄）：实际被掩的是
+  "粘连 **且本体像密钥**"（含数字、或非全小写字母的长分段）。`xsk-abcdefghijkl`
+  （连字符 + 全小写纯字母）与英文复合词 `network-attached` 在字符层面**不可区分**，
+  本模块选择不掩（误掩会改坏用户可见的配置文本）；能力边界已写进 `redact()` 与模块
+  docstring，并有 `test_short_glued_forms_are_a_documented_boundary` 把取舍钉住。
 
 ### Docs
 
@@ -155,6 +193,15 @@
   新鲜度用例随之把排除的右侧 30px 收回到 **0**，判据比之前更严。
 - 截图新鲜度用例保留"出现差异时再渲染一次确认"：两次渲染互不相同时明确报告是环境竞争，
   而不是误判成"界面已改动"。
+- **第八轮复核 D-2/D-3/D-4 的文档订正**：`docs/02` 的变异清单基数"从 **15** 项扩到 36 项"
+  不实（实测上一提交是 **28** 项）；`THIRD-PARTY-NOTICES §5(4)` 的自检判据"命中只可能
+  出自 `tests/`"当场不成立（`src/ai_network_suite/logging_setup.py` 的注释里含合成示例
+  Key，另有一个未列出的 `tests/test_security.py`），改为如实描述；本节补上第七轮
+  B-1 修复与第八轮订正的条目（此前 `[Unreleased]` 完全没有记录这次安全修复）。
+- `docs/02` 新增 §0.7"第八轮复核：交付快照自身跑门禁会红 + 修复自引入的新误掩回归"，
+  逐条记录 D-1/F-1/F-2/F-3 与三条零防线（R5/R6/R10）的发现与处置，并写明
+  **冻结流程的修正**：构建证据（`selftest.txt`/`gui_smoke.txt`）留在被卫生测试跳过的
+  `dist/` 目录，不得摊平复制到快照根目录。
 
 ## [0.2.2] — 2026-09-15
 

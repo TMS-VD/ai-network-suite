@@ -288,14 +288,20 @@ _CREDENTIAL_NAME = (
 #: ``api_key=…`` / ``api_key%3D…``（URL 编码的等号）
 _CREDENTIAL_PAIR_RE = re.compile(rf"(?i){_CREDENTIAL_NAME}\s*(?:=|%3d)[^&#;\s]*")
 
-#: "像密钥"的路径分段：含厂商前缀令牌（``sk-…``/``xoxb-…``/``ghp_…``/``AIza…``…）
-#: 或长的高熵字母数字串（≥20 字符且含数字）。第七轮验收 B-1 实测：把 Key 与地址
-#: **粘连**（少写一个 ``/``，``https://host/v1sk-live-0123…``）时，路径里既没有
-#: 键名也没有分隔符，仅靠 ``键名=值`` 规则剥不掉，而 ``requests`` 会把整条 URL
-#: 回显进异常文本 → CLI/GUI/日志全部泄漏。
+#: "像密钥"的路径分段：厂商前缀令牌（``sk-…``/``xoxb-…``/``ghp_…``/``AIza…``…）、
+#: ``键名=值``（键名后必须紧跟 ``=``/``:``/``%3D``）、或长的高熵字母数字串
+#: （≥20 字符且含数字）。第七轮验收 B-1 实测：把 Key 与地址**粘连**（少写一个
+#: ``/``，``https://host/v1sk-live-0123…``）时，路径里既没有键名也没有分隔符，
+#: 仅靠 ``键名=值`` 规则剥不掉，而 ``requests`` 会把整条 URL 回显进异常文本。
+#:
+#: 注意键名**必须**带分隔符（第八轮复核 C7/C8）：写成裸子串会把
+#: ``https://api.example.com/tokenizer/v1``（含 ``token``）与
+#: ``.../password-reset/v1`` 整段误删，把合法地址改成 ``https://api.example.com/v1``。
 _SECRETISH_SEGMENT_RE = re.compile(
-    rf"(?:{_CREDENTIAL_NAME}|(?:sk|rk)[-_]|xox[abposr]-|gh[pousr]_|AIza|AKIA"
-    r"|glpat-|hf_|npm_|pypi-|[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]{{19,}})",
+    rf"(?:{_CREDENTIAL_NAME}\s*(?:=|:|%3[dD])"
+    rf"|(?:{logging_setup._SK_RK_PREFIX}{logging_setup._SK_RK_SEP})"
+    rf"|xox[abposr]-|gh[pousr]_|AIza|AKIA|glpat-|hf_|npm_|pypi-"
+    rf"|[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]{{19,}})",
     re.IGNORECASE,
 )
 

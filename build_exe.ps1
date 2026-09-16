@@ -92,3 +92,8 @@ if (-not (Select-String -Path ".\dist\gui_smoke.txt" -Pattern "ok=True" -Quiet))
 }
 
 Write-Host "==> 完成！产物: dist\NetConfigSuite.exe" -ForegroundColor Green
+
+# 显式给出成功退出码（第八轮附带发现）：`powershell -File build_exe.ps1` 的进程退出码
+# 取的是脚本结束时残留的 `$LASTEXITCODE`，而 -File 调用方 / CI 会把它当成构建结果——
+# 明明"RESULT=PASS + 完成"，外层却可能读到 1（本轮实测）。成功路径显式 `exit 0`。
+exit 0

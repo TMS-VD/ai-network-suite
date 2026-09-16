@@ -472,15 +472,44 @@ class TestSecretRedaction(unittest.TestCase):
                 self.assertEqual(logging_setup.redact(text), text, "普通标识符被误掩")
 
     def test_short_glued_forms_are_a_documented_boundary(self):
-        """粘连且本体很短的形态**不可区分**，此处选择不掩（刻意取舍，非回归）。
+        """两类"粘连后不可区分"的形态，此处选择不掩（刻意取舍，非回归）。
 
-        ``xsk-abc123``（粘连的短密钥）与 ``task_runner2``（带数字的标识符）在字符
-        层面同形：掩前者必然误伤后者，反之亦然。本模块选择"不掩"，理由是普通标识符
-        在日志里极其常见（logger 名、函数名、路径），而"短密钥且紧贴字母"极罕见；
-        真密钥在``api_base`` 里会被 `_sanitize_api_base` 从源头剥掉。
+        第七轮曾把整类"粘连且本体短"的形态都放过（含 ``xsk-abc123``）；第八轮复核
+        指出那是**泄漏**。第八轮收紧后的判据是：
+
+        * **含数字**（连字符分隔，本体 ≥6 字符）→ 掩，``xsk-abc123`` 由此被堵住；
+        * **像密钥**（≥8 字符且含数字的分段，或 ≥13 字符且非全小写字母的分段）→ 掩。
+
+        仍然**不可区分**的只剩两类，本模块选择"不掩"：
+
+        1. 下划线分隔的粘连：``task_runner2``（标识符）与 ``xsk_abc123``（短密钥）同形；
+        2. 连字符分隔 + **全小写纯字母**本体：``network-attached``（复合词）与
+           ``xsk-abcdefghijkl``（短密钥）同形。
+
+        取舍理由：下划线标识符（logger 名、函数名、路径）和英文复合词在本项目的
+        日志/配置出口里极其常见，误掩会**改坏用户可见的配置文本**（第八轮 F-1/F-2
+        正是这类缺陷）；而这两种形态都不是真实 Key 的形态（真 Key 至少含数字）。
+        真正长度的 Key 与 ``api_base`` 通道由 ``_sanitize_api_base`` 在源头剥掉。
         这条用例把两侧行为都钉住：取舍一旦被翻转，就必须显式改这里。
         """
-        ambiguous = ("xsk-abc123", "task_runner2", "disk_usage2")
+        ambiguous = (
+            "task_runner2",
+            "disk_usage2",
+            "xsk_abc123",
+            "xsk-abcdefghijkl",
+            "xsk-abcdefghijklmno",
+            "network-attached",
+            "network-administration",
+            "work-in-progress",
+            "framework-generated",
+            "benchmark-results",
+            "asterisk-based",
+            "bookmark-sync",
+            "desk-lamp",
+            "remark-only",
+            "risk- assessment",
+            "task- runner",
+        )
         for text in ambiguous:
             with self.subTest(text=text):
                 self.assertEqual(
@@ -488,11 +517,203 @@ class TestSecretRedaction(unittest.TestCase):
                     text,
                     "该形态的处理方式被改动了——请同步更新 docstring 里的边界说明",
                 )
+        # 含数字 / 非全小写字母的形态**必须**掩（第八轮复核 A1-A21 的泄漏项）
+        for text in (
+            "xsk-abc123",
+            "xrk-abc123",
+            "xsk-abcd123",
+            "xsk-ABCDEFGHIJKLMNOP",
+            "Sk-abcdefghij",
+            "sK-abcdefghij",
+            "Bearersk-abc123",
+            "v1sk_live_0123456789abcdef",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(
+                    "***",
+                    logging_setup.redact(text),
+                    "粘连的短密钥未被掩（第八轮复核 A1-A21）",
+                )
         # 而"长本体"的粘连形态必须掩（第七轮 B-1 的修复目标）
         strong = ("v1sk-live-0123456789abcdef", "xSK-ABCDEF123456", "prefix-rk-abcdef123456")
         for text in strong:
             with self.subTest(text=text):
                 self.assertIn("***", logging_setup.redact(text), "粘连的长密钥未被掩")
+
+    def test_all_vendor_prefixes_are_masked_when_glued(self):
+        """**每一条**厂商前缀规则都不能有词边界（第八轮存活变异 R5/R6）。
+
+        本轮把 ``\\b`` 从全部 9 条前缀规则上摘掉，但仓库用例只覆盖了
+        ``sk-``（``v1sk-live-…``）与"有边界"的 ``prefix-xoxb-…``。于是把 ``\\b``
+        加回 ``ghp_``/``pypi-`` 时**全量测试仍然全绿**——而"少写一个 ``/`` 把 Key
+        粘在路径后面"恰恰是最常见的粘贴事故，加回 ``\\b`` 就会整段泄漏。
+        这里逐一钉住 9 条规则的**粘连**形态。
+        """
+        for text in (
+            "v1ghp_abcdefghij1234",
+            "v1gho_abcdefghij1234",
+            "v1ghs_abcdefghij1234",
+            "v1ghu_abcdefghij1234",
+            "v1ghr_abcdefghij1234",
+            "v1xoxb-1234567890-abcdef",
+            "v1xoxp-1234567890-abcdef",
+            "v1AIzaSyABCDEFGHIJKLMNOPQRSTUVWXYZ123456",
+            "xAKIAIOSFODNN7EXAMPLE",
+            "v1glpat-abcdefghij1234",
+            "v1hf_abcdefghij1234",
+            "v1npm_abcdefghij1234",
+            "xpypi-abcdefghij1234",
+        ):
+            with self.subTest(text=text):
+                self.assertIn(
+                    "***",
+                    logging_setup.redact(text),
+                    "粘连的厂商前缀令牌未被掩（第八轮存活变异 R5/R6）",
+                )
+
+    def test_api_error_text_is_redacted_at_the_source(self):
+        """``_post_with_retry`` 必须对**原始异常文本**做一次 ``redact``（R10）。
+
+        为什么单列一条：``_sanitize_api_base`` 只剥 scheme/userinfo/路径，**不剥 netloc**，
+        所以 ``https://1sk-live-0123456789abcdef.example/v1`` 这种"Key 粘进主机名"的
+        写法会把完整 Key 放进 ``requests`` 的异常消息里；而那条消息会写进日志与 GUI。
+        唯一挡住它的是 ``detail = redact(str(last_exc))`` 这一行——删掉它时全量测试
+        仍然全绿（第八轮存活变异 R10），因此必须有用例直接断言。
+        """
+        import requests
+
+        from ai_network_suite import nlp_parser
+
+        secret = "sk-live-0123456789abcdef"
+        echoed = f"Invalid URL 'https://1{secret}.example/v1': No host supplied"
+
+        def _raise(*_args, **_kwargs):
+            raise requests.exceptions.ConnectionError(echoed)
+
+        cfg = {"api_base": "https://h/v1", "api_key": secret, "model": "m"}
+        with (
+            mock.patch.object(nlp_parser.requests, "post", side_effect=_raise),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            nlp_parser._chat([{"role": "user", "content": "hi"}], cfg, 5)
+        message = str(ctx.exception)
+        self.assertNotIn(secret, message, "原始异常文本未经 redact 就进了错误消息")
+        self.assertIn("***", message)
+
+    def test_url_encoded_and_fullwidth_sk_forms_are_masked(self):
+        """``%2D`` 分隔与全角前缀也要认（第八轮复核 A22/A23）。
+
+        这两类都是"同一把 Key 的另一种写法"：URL 编码出现在被回显的地址里，
+        全角出现在中文输入法下粘贴的文本里。只认 ASCII 的 ``-`` 会整段放过。
+        """
+        for text in (
+            "sk%2Dlive%2D0123456789abcdef",
+            "https://h/v1sk%2Dlive%2D0123456789abcdef",
+            "SK%2DABCDEF123456",
+            "ｓｋ-live-0123456789abcdef",
+            "ｒｋ-abcdef123456",
+        ):
+            with self.subTest(text=text):
+                self.assertIn("***", logging_setup.redact(text), "非 ASCII 分隔/前缀形态未掩")
+
+    def test_control_characters_between_prefix_and_body_are_masked(self):
+        """前缀与本体之间夹 NUL/控制字符时也要掩（第八轮复核 A22）。
+
+        ``urlsplit``/``http.client`` 会把制表符、NUL 这类字符从首部里吃掉或当分隔，
+        于是 Key 在**异常回显**里可能以 ``sk-\\x001234…`` 的面貌出现；只认紧邻
+        字符的规则会放过它。
+        """
+        for text in ("sk-\x000123456789abcdef", "sk-\x0b0123456789abcdef"):
+            with self.subTest(text=repr(text)):
+                self.assertIn("***", logging_setup.redact(text), "控制字符分隔的密钥未掩")
+
+    def test_realistic_device_names_with_sk_prefix_are_not_masked(self):
+        """本项目自己生成的设备名不能被误掩（第八轮复核 F-1 误伤清单）。
+
+        ``SK-DISTRIBUTION-ACCESS-SWITCH-01`` 是真实会出现在配置与界面里的名字：
+        本体 29 字符、4 个分段、最长分段 12、只有最后一段带数字。早期判据落在
+        "本体总长 ≥24"，于是整个名字被掩成 ``***``，而 GUI 输出区过 ``redact``、
+        导出的 ``.txt`` 不过——**界面显示与导出文件不一致**（第八轮 F-1）。
+        判据改成"按分段 + 每段 ≤24"之后，长分段名（``SK-INFRASTRUCTURE-SW-01``）
+        也不该被误掩。
+        """
+        for text in (
+            "SK-DISTRIBUTION-ACCESS-SWITCH-01",
+            "SK-Distribution-Access-Switch-01",
+            "hostname SK-ACCESS-SW-01",
+            "hostname SK-Distribution-Switch-Floor1",
+            "hostname SK-CORE-SWITCH-FLOOR2-ACCESS-01",
+            "hostname SK-INFRASTRUCTURE-SW-01",
+            "hostname SK-ADMINISTRATION-ACCESS-01",
+            " description Uplink-to-SK-Distribution-Switch-01",
+            "sk-core-sw1",
+            "sk-switch1",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    logging_setup.redact(text),
+                    text,
+                    "设备名被误掩（第八轮复核 F-1 误伤清单）",
+                )
+        # 对照：单段的十六进制样式令牌仍必须掩（它没有"词 + 编号"的设备名结构）
+        for text in ("SK-ABCDEF123456", "hostname SK-ABCDEF123456", "SK-DEADBEEF1234"):
+            with self.subTest(text=text):
+                self.assertIn("***", logging_setup.redact(text), "十六进制样式令牌未被掩")
+
+    def test_prefix_judgement_helpers_pin_the_boundary(self):
+        """直接钉住两个判据函数的真值表（第八轮 F-1/R3/R4 的根因就在这两行）。
+
+        为什么直接调私有函数：``redact()`` 只能覆盖"经正则匹配到"的形态，而
+        :func:`_is_hostname_shaped` 的"分段过长/非词形段"分支与
+        :func:`_is_secret_shaped` 的全小写分支会被外层条件遮住。第八轮复核者
+        正是靠"改这两行、全量测试仍全绿"证明它们**零防线**。
+        """
+        hostname_cases = {
+            "": False,  # 空本体（正则匹配不到，但函数自身要成立）
+            "01": False,  # 纯数字单段不是设备名
+            "sw1": True,  # 词 + 至多两位编号
+            "switch1": True,
+            "SW01": True,
+            "ABCDEF123456": False,  # 6 位编号 → 更像十六进制令牌
+            "a" * 25: False,  # 单段超长
+            "core-sw1": True,
+            "DISTRIBUTION-ACCESS-SWITCH-01": True,
+            "INFRASTRUCTURE-SW-01": True,  # 分段 14 字符（F-1 修复点）
+            "ADMINISTRATION-ACCESS-01": True,
+            "aaaa-bbbb": False,  # 多段但无数字
+            "live-0123456789abcdef": False,  # 分段非"词"形态
+            "ethernet0/1": False,  # 含结构字符
+            "DISTRIBUTION-ACCESS-SWITCH-01-X": True,  # 末段是字母
+            "x" * 25 + "-01": False,  # 有分段超过 24
+        }
+        for body, expected in hostname_cases.items():
+            with self.subTest(body=body):
+                self.assertIs(
+                    logging_setup._is_hostname_shaped(body),
+                    expected,
+                    f"_is_hostname_shaped({body!r}) 判据被改动了",
+                )
+        secret_cases = {
+            "abc12345": True,  # ≥8 且含数字
+            "0123456789abcdef": True,
+            "ABCDEFGHIJKLMNOP": True,  # ≥13 且非全小写字母
+            "abcdefghijklmno": False,  # ≥13 但全小写字母（与英文单词不可区分）
+            "live-0123456789abcdef": True,
+            "runner": False,
+            "abc123": False,  # 6 字符太短
+            "": False,
+        }
+        for body, expected in secret_cases.items():
+            with self.subTest(body=body):
+                self.assertIs(
+                    logging_setup._is_secret_shaped(body),
+                    expected,
+                    f"_is_secret_shaped({body!r}) 判据被改动了",
+                )
+        # 粘连形态的"含数字即掩"还有一个最短长度门槛：
+        # `xsk-switch12`（8）掩，而 `xsk-sw12`（4）不掩——后者更像被截断的名字。
+        self.assertIn("***", logging_setup.redact("xsk-switch12"))
+        self.assertEqual(logging_setup.redact("xsk-sw12"), "xsk-sw12")
 
     def test_rejects_keys_that_would_raise_unicode_encode_error(self):
         """控制字符/空白/非 latin-1 的 Key 必须**提前**拦下（第三轮复核 A2）。
@@ -586,6 +807,24 @@ class TestSecretRedaction(unittest.TestCase):
                 nlp_parser._chat([{"role": "user", "content": "hi"}], cfg, 5)
             self.assertEqual(len(seen_urls), 1, "应发出一次请求（非重试型错误）")
             self.assertNotIn(forbidden, seen_urls[0], f"发出的 URL 里含凭据: {seen_urls[0]}")
+
+    def test_ordinary_paths_that_merely_look_like_key_names_survive(self):
+        """路径里**只是含键名词根**的普通地址不能被吃掉（第八轮复核 C7/C8）。
+
+        ``/tokenizer/v1``、``/password-reset/v1`` 这类地址里含 ``token``/``password``，
+        判据若写成"键名子串命中即删"，路径会被截成 ``/v1`` —— 请求打到错误的路由上，
+        且这种 bug 在本地自建 LLM 服务（Ollama/vLLM/LM Studio）上极难察觉。
+        """
+        from ai_network_suite import nlp_parser
+
+        for base in (
+            "https://host/tokenizer/v1",
+            "https://host/password-reset/v1",
+            "https://host/keys/v1",
+            "https://host/apikey-notes/v1",
+        ):
+            with self.subTest(api_base=base):
+                self.assertEqual(nlp_parser._sanitize_api_base(base), base, "普通路径被误删")
 
 
 class TestRoleKeywordsExtended(unittest.TestCase):

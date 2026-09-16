@@ -203,8 +203,8 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "B2 redact 误伤配置文本（放开 sk- 本体约束）",
         "src/ai_network_suite/logging_setup.py",
-        "    if len(body) >= 24:\n        return True",
-        "    return True",
+        "        return not _is_hostname_shaped(body)",
+        "        return True",
         ["tests/test_gui_app.py", "tests/test_security.py"],
     ),
     # ---- 第六轮（docs 复核者独立跑的 8 个存活变异）----
@@ -272,15 +272,16 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "X4 前缀规则加回词边界（粘连形态漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        're.compile(r"(?:sk|rk)[-_][A-Za-z0-9_\\-]{3,}", re.IGNORECASE),',
-        're.compile(r"\\b(?:sk|rk)[-_][A-Za-z0-9_\\-]{3,}", re.IGNORECASE),',
+        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\\-]|%2[dD]){{3,}})",',
+        'rf"(\\b{_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\\-]|%2[dD]){{3,}})",',
         ["tests/test_security.py"],
     ),
     (
-        "X5 主机名误伤判据放开（大写前缀一律掩）",
+        "X5 主机名判据失效（设备名一律被掩 → 显示与导出不一致）",
         "src/ai_network_suite/logging_setup.py",
-        "    if prefix.islower() and not glued:\n        return True  # 独立的 sk-/rk-：几乎必然是密钥",
-        "    return True",
+        "        len(seg) > _HOSTNAME_MAX_SEGMENT or not _HOSTNAME_SEGMENT_RE."
+        "match(seg) for seg in segments",
+        "        len(seg) > 0 or not _HOSTNAME_SEGMENT_RE.match(seg) for seg in segments",
         ["tests/test_security.py", "tests/test_gui_app.py"],
     ),
     (
@@ -310,6 +311,14 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         'compact = re.sub(r"\\s+", "", text).replace("\\\\", "/")',
         "compact = text",
         ["tests/test_spec_contract.py"],
+    ),
+    (
+        "X10 主机名分段上限退回 12（第八轮 F-1 的长分段误掩）",
+        "src/ai_network_suite/logging_setup.py",
+        "        len(seg) > _HOSTNAME_MAX_SEGMENT or not _HOSTNAME_SEGMENT_RE."
+        "match(seg) for seg in segments",
+        "        len(seg) > 12 or not _HOSTNAME_SEGMENT_RE.match(seg) for seg in segments",
+        ["tests/test_security.py"],
     ),
 ]
 

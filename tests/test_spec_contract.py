@@ -265,6 +265,26 @@ class TestPortNormalisation(unittest.TestCase):
                         f"{variant!r} 未折叠成 {expected!r}",
                     )
 
+    def test_port_family_prefix_is_not_replaced_without_a_following_digit(self):
+        """族名折叠必须"别名后面紧跟数字"，不能凭空拼出族名（第八轮 F-3）。
+
+        早期实现是**无边界**前缀替换：``GEthernet0/1`` 先被 ``ge`` 吃掉，再拼上
+        ``gigabitethernet``，得到 ``gigabitethernetthernet0/1``（凭空造出
+        ``thernet``）；``switch0`` 同理变成 ``serialwitch0``。这类拼坏的名字会被
+        写进 ``.pkt`` 与配置，比"没折叠"更糟。
+        """
+        for text, forbidden in (
+            ("GEthernet0/1", "thernetthernet"),
+            ("GEthernet0/1", "gigabitethernetthernet"),
+            ("switch0", "serialwitch"),
+            ("serialize0", "serialialize"),
+            ("managementx0", "managementx0management"),
+            ("giggle0", "gigabitethernetgle"),
+        ):
+            with self.subTest(text=text):
+                got = spec_contract.normalize_port(text)
+                self.assertNotIn(forbidden, got, f"{text!r} 被拼坏了: {got!r}")
+
     def test_duplicate_detection_sees_family_abbreviations(self):
         """查重必须把族名缩写视为同一端口（与上一条配套的端到端判据）。"""
         spec = {

@@ -35,7 +35,7 @@ try:
 
     import ttkbootstrap as tb
 
-    from ai_network_suite import gui_app
+    from ai_network_suite import cli_generator, gui_app
 except ImportError as _exc:  # pragma: no cover - 取决于运行环境
     tk = None  # type: ignore[assignment]
     tb = None  # type: ignore[assignment]
@@ -260,19 +260,58 @@ class TestGuiSafety(_AppTestCase):
         self.assertLessEqual(gui_app._MIN_OUT_TEXT_H, 400, "阈值过大反而会误判正常窗口")
 
     def test_config_text_is_not_corrupted_by_redaction(self):
-        """脱敏不能改坏生成的 IOS 配置（第五轮复核 B2）。
+        """脱敏不能改坏生成的 IOS 配置（第五轮 B2 / 第八轮 F-1）。
 
-        界面输出区与"复制"按钮都会过 ``_redact_out``，而配置里合法地存在
-        ``hostname SK-CORE-SW1`` 这类名字——``sk-`` 前缀规则曾是大小写不敏感的，
-        于是它被掩成 ``hostname ***``：界面显示的配置与导出的 ``.txt`` 不一致，
-        用户复制到 CPT 里的内容就是错的。
+        界面输出区与"复制"按钮都会过 ``_redact_out``，而 ``gui_app`` 导出 ``.txt``
+        写的是**原样**的 ``dev["config"]``（``gui_app.py`` 的导出循环）——只要
+        ``redact`` 改动配置里的任意一行，界面显示与导出文件就不一致，用户复制到
+        CPT 里的内容就是错的。
+
+        第八轮 F-1 的实例：``SK-Distribution-Access-Switch-01``（本体 29 字符）
+        被"本体 ≥24 即掩"的判据整段掩成 ``***``。此处走**真实产品路径**
+        （``cli_generator.generate_cli``）而不是手写字符串，避免用例与实现脱节。
         """
+        spec = {
+            "devices": [
+                {"name": "SK-Distribution-Access-Switch-01", "type": "switch"},
+                {"name": "SK-Core-SW1", "type": "switch"},
+                {"name": "SK-INFRASTRUCTURE-SW-01", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "interfaces": [
+                {"device": "SK-Core-SW1", "port": "Gi0/1", "vlan": 10, "ip": None},
+                {"device": "SK-INFRASTRUCTURE-SW-01", "port": "Gi0/3", "vlan": 10, "ip": None},
+                {
+                    "device": "SK-Distribution-Access-Switch-01",
+                    "port": "Gi0/2",
+                    "vlan": 10,
+                    "ip": None,
+                },
+            ],
+            "connections": [
+                {
+                    "src": "SK-Core-SW1",
+                    "src_port": "Gi0/1",
+                    "dst": "SK-Distribution-Access-Switch-01",
+                    "dst_port": "Gi0/2",
+                },
+            ],
+        }
+        exported = cli_generator.generate_cli(spec)
+        shown = gui_app._redact_out(exported)
+        self.assertEqual(shown, exported, "界面显示的配置与导出的 .txt 不一致（脱敏改坏了配置）")
+        for name in ("SK-Distribution-Access-Switch-01", "SK-INFRASTRUCTURE-SW-01"):
+            self.assertIn(name, shown, f"设备名 {name} 被脱敏吃掉")
+
         config = "\n".join(
             [
                 "hostname SK-CORE-SW1",
+                "hostname SK-Distribution-Access-Switch-01",
                 "enable secret 5 $1$abcd$EFGH",
                 "interface FastEthernet0/1",
                 " switchport mode access",
+                "username admin password 7 0822455D0A16",
+                "! risk- assessment note",
             ]
         )
         self.assertEqual(gui_app._redact_out(config), config, "配置文本被脱敏改坏了")
