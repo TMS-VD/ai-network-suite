@@ -19,7 +19,6 @@ from __future__ import annotations
 import atexit
 import contextlib
 import tempfile
-import tkinter as tk
 import unittest
 import warnings
 from pathlib import Path
@@ -28,11 +27,17 @@ from unittest import mock
 # 导入阶段就要能容错：如果 runner 的 Python 没有编入 tkinter（部分 Linux 环境如此），
 # `import ttkbootstrap` 会在**收集阶段**直接 ImportError，而"无图形则跳过"的逻辑在
 # setUpClass 里——那样整份测试文件会变成 error 而不是 skip（对抗式复核"未能确认"项 ①）。
+#
+# 第五轮复核补充：`import tkinter` 原先写在 try **外面**，于是"没有 tkinter"的环境
+# 依然会在收集阶段 error（exit 2），与上面的注释和文档承诺不符——现在一并放进 try。
 try:
+    import tkinter as tk
+
     import ttkbootstrap as tb
 
     from ai_network_suite import gui_app
 except ImportError as _exc:  # pragma: no cover - 取决于运行环境
+    tk = None  # type: ignore[assignment]
     tb = None  # type: ignore[assignment]
     gui_app = None  # type: ignore[assignment]
     _IMPORT_ERROR: Exception | None = _exc

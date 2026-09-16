@@ -568,6 +568,51 @@ class TestChangelogHistoricalCounts(unittest.TestCase):
                     )
 
 
+class TestDefectRangeClaim(unittest.TestCase):
+    """ "缺陷编号 F-01 ~ F-NN"这个区间必须等于 `docs/01` 里真实存在的最大编号。
+
+    为什么需要（第五轮复核）：`docs/01` 实际只到 **F-50**（F-51 从未出现、F-52 只
+    出现在那句声明本身里），而三处文档与 CHANGELOG 都写着"F-01 ~ F-52"，且没有任何
+    断言拦它——典型的"区间声明漂移"。判据取"最大编号"而不是"条目数"，
+    并要求区间内不跳号（否则 F-51 这种空洞会让区间名不副实）。
+    """
+
+    #: 只认"上游输入"式的声明（`缺陷编号 F-01 ~ F-NN`），并取**每个文件的第一次**出现。
+    #: 表格里引用的历史值（例如"...F-01 ~ F-38"（docs/01 实有至 F-50）"）是刻意保留的
+    #: 复核记录，不能被当作当前声明，否则断言会逼着我们把历史记录也改掉。
+    DECLARATION = re.compile(r"缺陷编号\s*F-01\s*~\s*F-(\d+)")
+
+    def _real_ids(self) -> list[int]:
+        text = (REPO / "docs" / "01-完成度评估报告.md").read_text(encoding="utf-8")
+        # 去掉声明行本身，避免它自证
+        body = "\n".join(line for line in text.splitlines() if not self.DECLARATION.search(line))
+        return sorted({int(n) for n in re.findall(r"F-(\d+)", body)})
+
+    def test_declared_range_matches_the_largest_real_id(self):
+        ids = self._real_ids()
+        self.assertTrue(ids, "docs/01 里找不到任何缺陷编号")
+        largest = ids[-1]
+        checked = 0
+        for rel in ("docs/01-完成度评估报告.md", "docs/02-企业级升级需求分析.md"):
+            text = (REPO / rel).read_text(encoding="utf-8")
+            found = self.DECLARATION.findall(text)
+            self.assertTrue(found, f"{rel} 未声明缺陷编号区间")
+            declared = int(found[0])
+            with self.subTest(doc=rel, declared=declared):
+                self.assertEqual(
+                    declared,
+                    largest,
+                    f"{rel} 声明缺陷编号到 F-{declared}，而 docs/01 实际最大是 F-{largest}",
+                )
+            checked += 1
+        self.assertEqual(checked, 2)
+
+    def test_defect_ids_are_contiguous(self):
+        ids = self._real_ids()
+        missing = [n for n in range(1, ids[-1] + 1) if n not in ids]
+        self.assertEqual(missing, [], f"缺陷编号不连续，缺 {missing}——区间声明会名不副实")
+
+
 class TestVersionConsistency(unittest.TestCase):
     """版本号三处必须一致。"""
 
