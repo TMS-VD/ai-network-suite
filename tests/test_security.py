@@ -471,6 +471,29 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(logging_setup.redact(text), text, "普通标识符被误掩")
 
+    def test_short_glued_forms_are_a_documented_boundary(self):
+        """粘连且本体很短的形态**不可区分**，此处选择不掩（刻意取舍，非回归）。
+
+        ``xsk-abc123``（粘连的短密钥）与 ``task_runner2``（带数字的标识符）在字符
+        层面同形：掩前者必然误伤后者，反之亦然。本模块选择"不掩"，理由是普通标识符
+        在日志里极其常见（logger 名、函数名、路径），而"短密钥且紧贴字母"极罕见；
+        真密钥在``api_base`` 里会被 `_sanitize_api_base` 从源头剥掉。
+        这条用例把两侧行为都钉住：取舍一旦被翻转，就必须显式改这里。
+        """
+        ambiguous = ("xsk-abc123", "task_runner2", "disk_usage2")
+        for text in ambiguous:
+            with self.subTest(text=text):
+                self.assertEqual(
+                    logging_setup.redact(text),
+                    text,
+                    "该形态的处理方式被改动了——请同步更新 docstring 里的边界说明",
+                )
+        # 而"长本体"的粘连形态必须掩（第七轮 B-1 的修复目标）
+        strong = ("v1sk-live-0123456789abcdef", "xSK-ABCDEF123456", "prefix-rk-abcdef123456")
+        for text in strong:
+            with self.subTest(text=text):
+                self.assertIn("***", logging_setup.redact(text), "粘连的长密钥未被掩")
+
     def test_rejects_keys_that_would_raise_unicode_encode_error(self):
         """控制字符/空白/非 latin-1 的 Key 必须**提前**拦下（第三轮复核 A2）。
 
