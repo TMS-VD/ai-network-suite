@@ -776,6 +776,22 @@ class TestSecretRedaction(unittest.TestCase):
             "rk-" + "C" * 32,
             "Sk-abcdefghij",
             "sK-abcdefghij",
+            # 第十轮复核者矩阵里的**逐字面量**（原先只覆盖了同类别，没覆盖这些写法）
+            "SK-LIVE-abcdef0123456789",
+            "Sk-Live-Abcdef0123456789",
+            "sk-LIVE-abcdef0123456789",
+            "rk-live-abcdef0123456789",
+            "rk_live_0123456789abcdef",
+            "sk_live_abcdef0123456789",
+            "sk-proj-AbCdEf0123456789",
+            "sk-abcdef012345",
+            "sk-abcdef0123456",
+            "sk-a123456",
+            "sk-abc123456",
+            "sk-abcdefghijkl123456",
+            "sk%5Fabcdef0123456789",
+            "sk%2Dabcdef0123456789",
+            "ｓｋ＿abcdef0123456789",
         )
         for secret in secrets:
             with self.subTest(secret=secret[:40]):
