@@ -16,4 +16,4 @@ from __future__ import annotations
 __all__ = ["__title__", "__version__"]
 
 __title__ = "ai-network-suite"
-__version__ = "0.2.1"
+__version__ = "0.2.2"

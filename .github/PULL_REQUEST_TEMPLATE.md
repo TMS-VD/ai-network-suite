@@ -29,12 +29,15 @@
 
 ```powershell
 .\.venv\Scripts\ruff check .
-.\.venv\Scripts\ruff format --check src tests
+.\.venv\Scripts\ruff format --check .
 .\.venv\Scripts\mypy src/ai_network_suite
 .\.venv\Scripts\python -m pytest --cov
 ```
 
-<!-- 粘贴实际输出摘要，例如 "All checks passed / Success: no issues / 148 passed" -->
+> 这四条与 CI 执行的命令**逐字一致**（由 `tests/test_repo_hygiene.py` 断言）；
+> 不要在这里写更窄的范围（例如 `src tests`），否则会出现"文档全绿、CI 变红"。
+
+<!-- 粘贴实际输出摘要，例如 "All checks passed / Success: no issues / 397 passed" -->
 
 ## 对 `.pkt` 生成的影响
 
@@ -42,7 +45,7 @@
 若改动涉及 topology_builder / pkt_crypto，请说明：
   1) 是否改动坐标以外的 .pkt 结构？（应当只改坐标）
   2) 是否已在 CPT 中实测打开、保存、重开？
-  3) 修改了哪些已知约束（CON-01 ~ CON-07）？若无，请说明为什么没影响。
+  3) 修改了哪些已知约束（CON-01 ~ CON-09，见 docs/ARCHITECTURE.md 第 5 节）？若无，请说明为什么没影响。
 若与 .pkt 无关，写"不涉及"即可。
 -->
 

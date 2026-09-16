@@ -113,16 +113,35 @@ def _extract_json_text(content: str) -> str:
 
     依次兜底：
       1) 去空白、剥掉位于首/尾的 Markdown 代码围栏（```json ... ```）；
-      2) 若首尾仍有杂文（模型加了前言/解释），取首个 '{' 到末个 '}' 之间的内容。
+      2) 若整体已是合法 JSON，直接返回（快路径，零改动）；
+      3) 否则用 ``raw_decode`` 从首个 ``{`` 开始解析出**一个完整的 JSON 对象**，
+         前导解释、尾随说明（"希望有帮助！"）都能剥掉。
+
+    为什么不用"首个 ``{`` 到末个 ``}``"的切片：模型在 JSON 之后往往还会补一句话
+    或再写一个对象，切片会把尾随杂文一起吞进去 → 解析失败 → 白烧一次 API 额度
+    （对抗式复核 A23/A2 实测：``'{"a": 1}\\n希望有帮助！'`` 曾被原样返回）。
     """
     text = content.strip()
     text = _JSON_FENCE_RE.sub("", text).strip()
-    if text and not text.startswith("{"):
-        start = text.find("{")
-        end = text.rfind("}")
-        if start != -1 and end > start:
-            text = text[start : end + 1]
-    return text.strip()
+    if not text:
+        return text
+    try:
+        json.loads(text)
+    except json.JSONDecodeError:
+        pass
+    else:
+        return text
+
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    while start != -1:
+        try:
+            _obj, end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError:
+            start = text.find("{", start + 1)
+            continue
+        return text[start:end]
+    return text
 
 
 def _chat_json(
@@ -223,6 +242,24 @@ def _misconfig_hints(cfg: dict[str, str]) -> list[str]:
     return hints
 
 
+#: API Key 中不允许出现的控制字符。
+#: 为什么必须提前拦：``requests`` 在头值非法时会把**整个 Authorization 值**写进
+#: 异常文本（``Invalid leading whitespace, reserved character(s), or return
+#: character(s) in header value: 'Bearer sk-…\r\n…'``），而该文本会进入 GUI 输出框
+#: 与 CLI stdout —— 等于应用自己把 Key 打印给用户（对抗式复核 A2 实测）。
+_KEY_FORBIDDEN_CHARS = ("\r", "\n", "\0", "\t", "\x0b", "\x0c")
+
+
+def _validate_api_key(api_key: str) -> str:
+    """校验 API Key 不含控制字符；含则抛可读的中文错误。"""
+    if any(ch in api_key for ch in _KEY_FORBIDDEN_CHARS):
+        raise RuntimeError(
+            "API Key 中含有换行/制表符等控制字符（多是从多行文本里粘贴导致）。"
+            "请只复制 Key 本身（不含引号、换行与空格）后重新保存。"
+        )
+    return api_key
+
+
 def _chat(
     messages: list[dict[str, str]],
     cfg: dict[str, str],
@@ -239,10 +276,17 @@ def _chat(
     Raises:
         RuntimeError: 未配置 key / 接口调用失败 / 返回结构异常。
     """
-    api_key = cfg.get("api_key", "")
+    api_key = str(cfg.get("api_key") or "").strip()
     if not api_key:
         raise RuntimeError("未配置 DEEPSEEK_API_KEY（请在 .env 中设置，或使用 --offline 本地解析）")
-    url = f"{cfg['api_base'].rstrip('/')}/chat/completions"
+    _validate_api_key(api_key)
+    api_base = str(cfg.get("api_base") or "").strip()
+    if not api_base:
+        raise RuntimeError(
+            "未配置服务地址（api_base）。请在 GUI「AI 接口设置」里填写，"
+            "或在 config.json 中设置 api_base（DeepSeek 官方：https://api.deepseek.com/v1）。"
+        )
+    url = f"{api_base.rstrip('/')}/chat/completions"
     payload: dict = {
         "model": cfg.get("model") or DEFAULT_MODEL,
         "messages": messages,
@@ -258,7 +302,10 @@ def _chat(
     try:
         choice = resp.json()["choices"][0]
         content = choice["message"]["content"]
-    except (KeyError, IndexError, TypeError) as exc:
+    except (KeyError, IndexError, TypeError, ValueError) as exc:
+        # ValueError 覆盖"200 但响应体不是 JSON"（例如代理返回 HTML 错误页）：
+        # 原先只捕 KeyError/IndexError/TypeError，用户会看到裸的 JSONDecodeError
+        # 而不是"返回结构异常"（对抗式复核 B3）
         raise RuntimeError(f"DeepSeek 返回结构异常: {exc}") from exc
 
     # 截断检测（REQ-D-07）：max_tokens 用尽时 JSON 必然不完整。
@@ -274,6 +321,13 @@ def _chat(
 
 #: 可重试的 HTTP 状态码（限流与临时性服务端错误）
 _RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+
+#: 可重试的传输层异常：**仅**连接失败与超时。
+#: 不可重试的同族异常（``InvalidHeader``/``InvalidURL``/``MissingSchema``/
+#: ``TooManyRedirects`` 都是 ``RequestException`` 子类）属请求本身的问题，
+#: 重试 4 次既无意义，又因为 requests 会把整个 Authorization 值写进异常文本，
+#: 而把 Key 打印到错误信息里（对抗式复核 A2）。
+_RETRYABLE_TRANSPORT = (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
 
 #: 传输层重试次数与退避基数（秒）
 _HTTP_RETRIES = 3
@@ -317,9 +371,9 @@ def _post_with_retry(
             resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
         except requests.RequestException as exc:
             last_exc = exc
-            if attempt >= _HTTP_RETRIES:
-                break
-            _sleep_backoff(attempt, f"接口调用异常（{exc}）")
+            if not isinstance(exc, _RETRYABLE_TRANSPORT) or attempt >= _HTTP_RETRIES:
+                break  # 参数/头/URL 类错误立即失败，不做无意义重试
+            _sleep_backoff(attempt, f"接口调用异常（{type(exc).__name__}）")
             continue
 
         if resp.status_code in _RETRYABLE_STATUS:
@@ -659,16 +713,26 @@ _PORT_MAX = {"switch": 24, "router": 2, "pc": 1, "server": 1}  # 用于 FastEthe
 
 
 def _fix_port(device_type: str, port: str) -> tuple[str, str | None]:
-    """校验端口名；不合法则修正为默认端口并返回警告。"""
+    """校验端口名；不合法则修正为默认端口并返回警告。
+
+    边界（对抗式复核 A7）：交换机端口号必须是 **1..24**。原实现只有上界
+    （``min(n, 24)``），于是 ``FastEthernet0/0`` 会被"修正"成它自己，并带着
+    "已修正"的提示原样写进 `.pkt` —— 该端口在 2960 上并不存在。
+    """
     port = (port or "").strip()
     if not port:
         return _PORT_DEFAULT[device_type], f"端口为空，已改为 {_PORT_DEFAULT[device_type]}"
     if _PORT_OK[device_type].match(port):
         return port, None
-    # 交换机端口超范围修正（如 FastEthernet0/99 -> 0/24）
+    # 交换机端口超范围修正（如 FastEthernet0/99 -> 0/24、FastEthernet0/0 -> 0/1）
     m = re.match(r"^FastEthernet0/(\d+)$", port)
     if device_type == "switch" and m:
-        n = min(int(m.group(1)), _PORT_MAX["switch"])
+        digits = m.group(1)
+        # 位数预检：不做 int() 于超长数字串（Python 3.10 上大整数转换是 O(n^2)，
+        # 一个 4 MB 的 "9"*4000000 可让线程空转一分钟以上——对抗式复核 A4）
+        if len(digits) > 3:
+            return _PORT_DEFAULT["switch"], f"端口 {port} 超出范围，已修正为 FastEthernet0/1"
+        n = min(max(int(digits), 1), _PORT_MAX["switch"])
         return f"FastEthernet0/{n}", f"端口 {port} 超出范围，已修正为 FastEthernet0/{n}"
     return _PORT_DEFAULT[
         device_type

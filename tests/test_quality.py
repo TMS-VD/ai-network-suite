@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
-from ai_network_suite import paths
+from ai_network_suite import paths, spec_contract
 from ai_network_suite import topology_builder as tb
 from ai_network_suite import topology_quality as tq
 from ai_network_suite import topology_scenarios as ts
@@ -30,6 +30,44 @@ class TestScenarios(unittest.TestCase):
 
 
 class TestQualityCheck(unittest.TestCase):
+    """防呆规则：**恰好达到阈值**的情况也要触发（变异测试 M08/M09 的防线）。
+
+    第二轮复核的变异测试发现：把 "多台接入交换机但缺核心" 的阈值从 `>=2` 改成 `>=3`、
+    以及把"多台交换机直连防火墙"的阈值从 `>=2` 改成 `>=3`，**全套测试仍然全绿**。
+    根因就是既有用例的规模都大于 2，正好卡在阈值上的场景没人测。
+    """
+
+    def test_exactly_two_switches_without_core_is_flagged(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "FW1", "type": "router"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "PC1", "src_port": "FastEthernet0", "dst": "SW1", "dst_port": "Fa0/1"},
+            ],
+        }
+        joined = "\n".join(tq.check_topology_quality(spec))
+        self.assertIn("缺少核心", joined, "恰好 2 台接入交换机且无核心层时必须给出建议")
+
+    def test_exactly_two_switches_directly_on_firewall_is_flagged(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "SW2", "type": "switch"},
+                {"name": "FW1", "type": "router"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "SW1", "src_port": "Fa0/24", "dst": "FW1", "dst_port": "Fa0/0"},
+                {"src": "SW2", "src_port": "Fa0/24", "dst": "FW1", "dst_port": "Fa0/1"},
+            ],
+        }
+        joined = "\n".join(tq.check_topology_quality(spec))
+        self.assertIn("直连防火墙", joined, "恰好 2 台交换机直连防火墙时必须给出冗余建议")
+
     def test_no_core_with_two_switches_warns(self):
         spec = {
             "devices": [
@@ -608,6 +646,66 @@ class TestSanitizeContract(unittest.TestCase):
         self.assertEqual(fixed["links"], spec["links"])
         with self.assertRaises(ValueError):
             tb.build_pkt(fixed, skeleton_path=str(SKELETON))
+
+    def test_self_loop_is_removed_with_warning(self):
+        """同一设备连自己必须被移除（第二轮复核 A5：原先静默写进 .pkt）。"""
+        spec = {
+            "devices": [
+                {"name": "CoreSW", "type": "switch"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {
+                    "src": "CoreSW",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/2",
+                },
+                {
+                    "src": "CoreSW",
+                    "src_port": "FastEthernet0/3",
+                    "dst": "SW1",
+                    "dst_port": "FastEthernet0/1",
+                },
+            ],
+        }
+        fixed = tq.sanitize_topology(spec)
+        self.assertEqual(len(fixed["links"]), 1, f"自环未被移除: {fixed['links']}")
+        self.assertTrue(any("自环" in w for w in fixed["warnings"]))
+
+    def test_case_variant_port_duplicate_is_detected_and_repaired(self):
+        """`FastEthernet0/1` 与 `fastethernet0/01` 是同一物理端口（第二轮复核 B1）。
+
+        按字符串比较会让查重被绕过，最终写出"一个端口接两台设备"的 .pkt；
+        而 sanitize 自己的契约是"端口绝不重复分配"。
+        """
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+                {"name": "PC2", "type": "pc"},
+            ],
+            "links": [
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+                {
+                    "src": "SW1",
+                    "src_port": "fastethernet0/01",
+                    "dst": "PC2",
+                    "dst_port": "FastEthernet0",
+                },
+            ],
+        }
+        duplicates = spec_contract.find_duplicate_ports(spec)
+        self.assertTrue(duplicates, "大小写/前导零变体未被识别为重复端口")
+        fixed = tq.sanitize_topology(spec)
+        norm = [spec_contract.normalize_port(link["src_port"]) for link in fixed["links"]]
+        self.assertEqual(len(set(norm)), 2, f"修复后端口仍重复: {norm}")
 
     def test_malformed_spec_raises_value_error(self):
         for bad in (None, [1, 2], {"devices": "abc"}, {"devices": [None]}):

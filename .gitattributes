@@ -4,13 +4,34 @@
 # 目的（REQ-A-13 / 评估缺陷 F-46）：
 #   1. 防止 git 对**二进制**资源做换行转换——.pkt 是加密二进制，一旦被转换即损坏；
 #   2. 明确文本文件的归一化策略，避免不同平台 clone 出不同字节而影响可复现性；
-#   3. 让 CPT 派生的模板保持提交时的原始字节，保证生成的 .pkt 字节级可复现。
+#   3. 让 CPT 派生的模板与 vendored 第三方代码保持提交时的原始字节。
+#
+# ⚠️ 书写顺序很重要：gitattributes 对同一属性**以最后一条匹配的规则为准**，
+# 因此"通用规则（按扩展名）"必须写在前面，"例外（必须保持字节）"必须写在最后。
+# 早期版本把 `tools/unpacket/** -text` 写在了 `*.py text eol=lf` 之前，
+# 结果被后者覆盖：普通 Windows 检出（core.autocrlf=true）下 vendored 文件全部变成
+# CRLF，THIRD-PARTY-NOTICES §1.1 与 `_vendor.py` 所依赖的"与上游字节一致"随之失效
+# （第二轮对抗式复核 A21 用三方 SHA-256 对比实测）。下面的顺序即为修复。
 # ============================================================================
 
-# 默认：由 git 判定文本并按仓库内 LF 归一化
+# ---- 1) 通用：由 git 判定文本并按仓库内 LF 归一化 -----------------------------
 * text=auto
 
-# ---- 二进制：绝不转换 --------------------------------------------------------
+*.md   text eol=lf
+*.py   text eol=lf
+*.toml text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.css  text eol=lf
+*.html text eol=lf
+*.txt  text eol=lf
+*.ps1  text eol=crlf
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+
+# ---- 2) 例外：绝不转换（必须放在最后，才能覆盖上面的扩展名规则） --------------
+# 二进制资源：.pkt 是加密二进制，一旦被转换即损坏。
 *.pkt   binary
 *.pkz   binary
 *.exe   binary
@@ -22,23 +43,13 @@
 *.ico   binary
 *.zip   binary
 
-# ---- CPT 派生资源：保持提交字节不变 -----------------------------------------
+# CPT 派生资源：保持提交字节不变。
 # 模板是 .pkt 生成的输入，锁定其字节可让"同一 spec → 同一 .pkt"成立。
-src/ai_network_suite/resources/templates/**  -text
+src/ai_network_suite/resources/templates/**   -text
 src/ai_network_suite/resources/skeleton_82.pkt -text
 src/ai_network_suite/resources/fixtures/*.pkt  -text
 
-# ---- Vendored 第三方代码：保持与上游字节一致 ---------------------------------
+# Vendored 第三方代码：保持与上游字节一致。
 # Unpacket 的许可与审计依赖"本副本未经修改"这一事实，因此不做行尾重写。
-tools/unpacket/** -text
-
-# ---- 文档与配置：统一 LF -----------------------------------------------------
-*.md   text eol=lf
-*.py   text eol=lf
-*.toml text eol=lf
-*.yml  text eol=lf
-*.yaml text eol=lf
-*.json text eol=lf
-*.ps1  text eol=crlf
-*.bat  text eol=crlf
-*.cmd  text eol=crlf
+# （顺序陷阱见文件头注释；这一条必须是文件里最后一条匹配 *.py 的规则。）
+tools/unpacket/** -text -eol

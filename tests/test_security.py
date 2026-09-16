@@ -9,10 +9,11 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from defusedxml.common import DefusedXmlException
 
-from ai_network_suite import logging_setup, roles, topology_reader, xml_safe
+from ai_network_suite import logging_setup, pkt_crypto, roles, topology_reader, xml_safe
 
 # "billion laughs"：实体指数级展开，标准 ElementTree 会吃满内存
 BILLION_LAUGHS = """<?xml version="1.0"?>
@@ -87,6 +88,92 @@ class TestXmlHardening(unittest.TestCase):
             p.write_text("<a><b>1</b></a>", encoding="utf-8")
             tree = xml_safe.parse(str(p))
             self.assertEqual(tree.getroot().findtext("b"), "1")
+
+    def test_parse_missing_file_raises_filenotfound(self):
+        """缺文件的异常类型要稳定（文档已声明），不能被包装成 ValueError。"""
+        with self.assertRaises(FileNotFoundError):
+            xml_safe.parse(str(Path(tempfile.gettempdir()) / "ans_does_not_exist_12345.xml"))
+
+    def test_fromstring_rejects_non_text(self):
+        with self.assertRaises(TypeError):
+            xml_safe.fromstring(123)  # type: ignore[arg-type]
+
+    def test_non_utf8_xml_reports_the_file_name(self):
+        """非 UTF-8 的 .xml 必须给出**带文件名**的错误（原先只有裸解码错误）。"""
+        with tempfile.TemporaryDirectory(prefix="ans_test_sec_") as d:
+            p = Path(d) / "utf16.xml"
+            p.write_bytes('<?xml version="1.0"?><a/>'.encode("utf-16"))
+            with self.assertRaises(ValueError) as ctx:
+                topology_reader.load_topology(str(p))
+            self.assertIn("utf16.xml", str(ctx.exception))
+            self.assertIn("UTF-8", str(ctx.exception))
+
+
+def _pack_pkt(payload: bytes) -> bytes:
+    """用 vendored 原语把 XML 载荷打包成**合法**的 .pkt（本测试组构造样本用）。"""
+    from ai_network_suite._vendor import load_crypto
+
+    _decrypt, compress_qt, obf_stage2, encrypt_pkt, obf_stage1 = load_crypto()
+    return obf_stage1(encrypt_pkt(obf_stage2(compress_qt(payload))))
+
+
+class TestPktDecompressionBomb(unittest.TestCase):
+    """`.pkt` 是"压缩+加密"容器，必须防解压炸弹（第二轮复核 A3）。
+
+    实测放大倍数可达 ~1000 倍：130 KB 的合法密文曾解出 128 MB。加固后
+    在**解压前**先校验 qCompress 头部声明的长度。
+    """
+
+    def test_normal_payload_still_round_trips(self):
+        payload = b"<PACKETTRACER5><VERSION>8.2.0.0162</VERSION></PACKETTRACER5>"
+        self.assertEqual(pkt_crypto.decrypt_pkt_bytes(_pack_pkt(payload)), payload.decode())
+
+    def test_declared_size_over_limit_is_rejected_before_decompressing(self):
+        """声明长度超限时必须**在解压前**拒绝。
+
+        做法：把上限临时调到 1 KB，再喂一个 4 KB 的合法载荷——如果实现是
+        "先解压再检查"，这里也会抛错，但内存已经吃满；本用例同时断言错误信息
+        说明是**声明长度**超限（即走的是头部预检分支）。
+        """
+        blob = _pack_pkt(b"A" * 4096)
+        with (
+            mock.patch.object(pkt_crypto, "_MAX_DECOMPRESSED_BYTES", 1024),
+            self.assertRaises(ValueError) as ctx,
+        ):
+            pkt_crypto.decrypt_pkt_bytes(blob)
+        self.assertIn("解压体积异常", str(ctx.exception))
+        self.assertIn("上限", str(ctx.exception))
+
+    def test_legit_large_payload_within_limit_is_accepted(self):
+        payload = (b"<a>ok</a>" * 4096)[:200_000]
+        self.assertEqual(len(pkt_crypto.decrypt_pkt_bytes(_pack_pkt(payload))), len(payload))
+
+    def test_controlled_decrypt_matches_vendored(self):
+        """受控实现必须与 vendored 逐字节一致（否则等于悄悄改了格式语义）。
+
+        受控实现只是把 vendored 的步骤重排以在解压前设限；这条测试保证两者输出相同。
+        """
+        from ai_network_suite._vendor import load_crypto
+        from ai_network_suite.paths import skeleton_path
+
+        vendored_decrypt = load_crypto()[0]
+        data = skeleton_path().read_bytes()
+        mine = pkt_crypto.decrypt_pkt_bytes(data)
+        theirs = vendored_decrypt(data).decode("utf-8", errors="replace")
+        self.assertEqual(mine, theirs)
+
+    def test_truncated_and_garbage_pkt_fail_cleanly(self):
+        for blob in (b"", b"ab", b"x" * 20):
+            with self.subTest(size=len(blob)), self.assertRaises(ValueError):
+                pkt_crypto.decrypt_pkt_bytes(blob)
+
+    def test_oversized_input_file_is_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="ans_test_sec_") as d:
+            p = Path(d) / "huge.pkt"
+            p.write_bytes(b"\x00" * (topology_reader._MAX_TOPOLOGY_FILE_BYTES + 1))
+            with self.assertRaises(ValueError) as ctx:
+                topology_reader.decrypt_pkt_to_xml(str(p))
+            self.assertIn("过大", str(ctx.exception))
 
 
 class TestSecretRedaction(unittest.TestCase):

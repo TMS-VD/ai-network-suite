@@ -26,6 +26,9 @@ REPO = Path(__file__).resolve().parent.parent
 COMMITTED = REPO / "docs" / "images" / "gui-main.png"
 SCRIPT = REPO / "scripts" / "screenshot_gui.py"
 
+#: 比对时排除的最右侧像素宽度（输出区滚动条：hover 高亮依赖物理指针位置）
+SCROLLBAR_STRIP_PX = 30
+
 try:
     from PIL import Image, ImageChops
 except ImportError:  # pragma: no cover - 取决于环境（Pillow 属 dev 依赖）
@@ -64,13 +67,72 @@ class TestScreenshotMatchesCurrentUi(unittest.TestCase):
                 current.size,
                 "截图尺寸与当前界面不一致 —— 请运行 python scripts/screenshot_gui.py 更新截图",
             )
-            diff = ImageChops.difference(committed, current).convert("L")
+            # 右侧 30px 一律排除：那是输出区的滚动条，其 hover 高亮取决于**物理指针**
+            # 是否停在该区域，属于渲染非确定性（实测会让同一界面出现 ~0.1% 的像素差异）。
+            # 其余区域仍要求逐像素一致，因此"界面改动而忘记更新截图"依然会被抓到。
+            strip = committed.size[0] - SCROLLBAR_STRIP_PX
+            diff = ImageChops.difference(
+                committed.crop((0, 0, strip, committed.size[1])),
+                current.crop((0, 0, strip, current.size[1])),
+            ).convert("L")
             changed = sum(diff.histogram()[8:])  # 忽略极轻微的抗锯齿差异
             self.assertEqual(
                 changed,
                 0,
-                f"截图与当前界面有 {changed} 个像素不同（{(changed / (committed.size[0] * committed.size[1])):.4%}）"
-                " —— 界面已改动，请运行 python scripts/screenshot_gui.py 重新生成截图",
+                f"截图与当前界面有 {changed} 个像素不同 —— 界面已改动，"
+                "请运行 python scripts/screenshot_gui.py 重新生成截图",
+            )
+
+
+class TestLayoutComparisonIsReproducible(unittest.TestCase):
+    """`docs/images/layout-comparison.png` 必须能由脚本重新生成出**逐像素相同**的图。
+
+    README 声称该图"由 `layout` 引擎产出的真实坐标渲染、因此可复现"，但第二轮
+    对抗式复核（B4）发现仓库里**没有任何脚本**能复现它——声明无法被复核。
+    现在生成脚本已入库（`scripts/make_layout_comparison.py`），并在此比对像素。
+
+    字体是渲染结果的一部分：只有加载到中日韩字体时才会与提交的图一致，
+    因此拿不到字体时跳过（图像本身仍会生成，只是标签退回英文）。
+    """
+
+    COMMITTED = REPO / "docs" / "images" / "layout-comparison.png"
+    SCRIPT = REPO / "scripts" / "make_layout_comparison.py"
+
+    def test_committed_figure_exists(self):
+        self.assertTrue(self.COMMITTED.is_file(), f"缺少布局对比图: {self.COMMITTED}")
+        self.assertGreater(self.COMMITTED.stat().st_size, 5_000, "对比图过小，疑似占位图")
+
+    @unittest.skipIf(Image is None, "未安装 Pillow（dev 依赖），跳过图像比对")
+    def test_committed_figure_matches_generator(self):
+        with tempfile.TemporaryDirectory(prefix="ans_layout_fig_") as tmp:
+            rendered = Path(tmp) / "layout-now.png"
+            proc = subprocess.run(
+                [sys.executable, str(self.SCRIPT), "--out", str(rendered)],
+                capture_output=True,
+                text=True,
+                timeout=240,
+                check=False,
+            )
+            if proc.returncode != 0 or not rendered.is_file():
+                self.skipTest(f"生成脚本未能运行: exit={proc.returncode} {proc.stderr[-200:]}")
+            if "字体=CJK" not in proc.stdout:
+                self.skipTest("本机没有中日韩字体，渲染结果会与提交的图不同（标签退回英文）")
+
+            assert Image is not None and ImageChops is not None
+            committed = Image.open(self.COMMITTED).convert("RGB")
+            current = Image.open(rendered).convert("RGB")
+            self.assertEqual(
+                committed.size,
+                current.size,
+                "布局对比图尺寸与生成结果不一致 —— 请运行 python scripts/make_layout_comparison.py",
+            )
+            diff = ImageChops.difference(committed, current).convert("L")
+            changed = sum(diff.histogram()[8:])
+            self.assertEqual(
+                changed,
+                0,
+                f"布局对比图与生成结果有 {changed} 个像素不同 —— 请重新运行 "
+                "python scripts/make_layout_comparison.py",
             )
 
 

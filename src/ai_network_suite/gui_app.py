@@ -56,9 +56,39 @@ def _safe_filename(name: str, fallback: str = "device") -> str:
     设备名来自 LLM 输出，可能包含路径分隔符或 ``..``，直接拼进路径会造成
     目录穿越（写到用户所选目录之外）。此处与 ``topology_builder`` 的模板导出
     采用同一策略，保持全项目一致（REQ-D-10）。
+
+    另外**限制长度**：Windows 单段文件名上限约 255 字符，超长名字会让
+    ``open`` 抛 ``OSError Errno 22``；设备名理论上可由模型生成任意长度
+    （对抗式复核 A16）。
     """
     cleaned = re.sub(r"[^\w.\-]+", "_", name or "", flags=re.UNICODE).strip("._")
-    return cleaned or fallback
+    return (cleaned or fallback)[:_MAX_FILENAME_STEM]
+
+
+#: 文件名主干长度上限（保留扩展名与序号的空间）
+_MAX_FILENAME_STEM = 100
+
+#: 共享输出区的**最小可用高度**（px）：低于它就算"界面渲染失败"。
+#: 由 `--gui-smoke` 用它断言输出区真的可用，防止"默认窗口把输出区压成一条横带"
+#: 这类只在肉眼下才看得出的问题（对抗式复核 A5）。
+_MIN_OUT_TEXT_H = 120
+
+
+def _redact_out(text: object) -> str:
+    """所有**写进界面**的文本都先做密钥脱敏。
+
+    为什么界面也要脱敏：用户会把输出区的内容直接贴进 issue 或聊天窗口，而错误
+    文本里完全可能带出 ``api_base`` 上的 ``api_key=`` 查询参数，或 requests 回显的
+    ``Authorization`` 值（对抗式复核 A1/A2 实测：日志已脱敏，界面没有）。
+    """
+    return logging_setup.redact(str(text))
+
+
+def _format_worker_error(exc: BaseException) -> str:
+    """把 worker 抛出的异常转成可读文案（非 Exception 也要给出类型名）。"""
+    if isinstance(exc, Exception):
+        return str(exc)
+    return f"{type(exc).__name__}: {exc}"
 
 
 APP_TITLE = "AI 网络拓扑一体化工具"
@@ -224,7 +254,7 @@ class NetConfigGenApp:
 
         tb.Label(frame, text="需求描述").grid(row=1, column=0, sticky="nw", pady=(8, 0))
         # 宽度按"实际需要"给（文本域会随列权重自动变宽），避免把提示标签挤到换行/截断
-        self.topo_req_text = tb.Text(frame, width=46, height=3, font=(UI_FONT, 10))
+        self.topo_req_text = tb.Text(frame, width=46, height=2, font=(UI_FONT, 10))
         self.topo_req_text.grid(row=1, column=1, sticky="we", padx=8, pady=(8, 0))
         self._on_scenario_selected()  # 默认填充推荐场景
 
@@ -331,7 +361,9 @@ class NetConfigGenApp:
             frame,
             wrap="none",
             font=OUT_FONT,
-            height=14,
+            # 10 行（约 250px）为默认高度：既保证输出区在常见屏幕上完整可见，
+            # 又不把窗口自然高度推到 1300+ px（那会让小屏用户必须先拉大窗口）
+            height=10,
             background="#1e1e2e",
             foreground="#e6e6e6",
             insertbackground="#ffffff",
@@ -423,9 +455,9 @@ class NetConfigGenApp:
         try:
             models = api_providers.models_for(provider_id)
             self.q.put(("models", (provider_id, models)))
-        except Exception as exc:
+        except BaseException as exc:
             _log.error("拉取模型列表失败: %s", exc)
-            self.q.put(("model_err", str(exc)))
+            self.q.put(("model_err", _format_worker_error(exc)))
 
     # ---------- API 设置 ----------
     def _current_api_cfg(self) -> dict:
@@ -442,7 +474,17 @@ class NetConfigGenApp:
     def save_config(self):
         self.cfg.update(self._current_api_cfg())
         self.cfg["provider"] = self._current_provider_id()
-        path = app_config.save_app_config(self.cfg)
+        # 打包（--windowed）后没有 stderr：写盘失败若不处理，用户点一下按钮
+        # 什么都不会发生（Key 也没存下来）。这里必须显式反馈（对抗式复核 A9）。
+        try:
+            path = app_config.save_app_config(self.cfg)
+        except (OSError, ValueError) as exc:
+            _log.error("保存配置失败: %s", exc)
+            self.out_text.insert(END, f"\n[错误] 保存配置失败: {_redact_out(exc)}\n")
+            self.status_var.set("保存配置失败（详见输出区）")
+            self.badge_var.set("● 出错")
+            messagebox.showerror("保存配置失败", f"无法写入配置：{exc}")
+            return
         self.status_var.set(f"配置已保存: {path}")
         self.badge_var.set("● 配置已保存")
 
@@ -465,12 +507,12 @@ class NetConfigGenApp:
                 max_tokens=1,
                 json_mode=False,
             )
-            self.q.put(("status", f"✓ 测试连接成功（模型响应: {content.strip()!r}）"))
+            self.q.put(("test_ok", f"✓ 测试连接成功（模型响应: {content.strip()!r}）"))
         except Exception as exc:
             _log.error("连接测试失败: %s", exc)
-            self.q.put(("err", f"测试连接失败: {exc}"))
-        finally:
-            self._testing_connection = False
+            self.q.put(("test_err", f"测试连接失败: {exc}"))
+        # 注意：busy 闩锁**只在主线程**（_poll_queue）解除——worker 线程碰 UI 状态
+        # 是既有的线程安全边界，且原先 `finally` 里的复位与"处理消息时复位"重复。
 
     # ---------- ① 生成拓扑 ----------
     def _browse_topo_out(self):
@@ -531,9 +573,11 @@ class NetConfigGenApp:
                 progress=lambda msg: setattr(self, "_busy_topo_phase", msg),
             )
             self.q.put(("topo_ok", "\n".join(result.summary_lines()), result.spec))
-        except Exception as exc:
+        except BaseException as exc:
+            # 用 BaseException 兜底：worker 抛 SystemExit/KeyboardInterrupt 时若不入队，
+            # 主线程的忙碌闩锁永远不会解除，按钮会永久禁用（对抗式复核 A17）。
             _log.error("拓扑生成失败: %s", exc, exc_info=True)
-            self.q.put(("topo_err", str(exc)))
+            self.q.put(("topo_err", _format_worker_error(exc)))
 
     # ---------- ② 生成配置指令 ----------
     def _browse_topo(self):
@@ -640,9 +684,9 @@ class NetConfigGenApp:
                     + cli
                 )
                 self.q.put(("cfg_ok", text, None))
-        except Exception as exc:
+        except BaseException as exc:
             _log.error("配置生成失败: %s", exc, exc_info=True)
-            self.q.put(("cfg_err", str(exc)))
+            self.q.put(("cfg_err", _format_worker_error(exc)))
 
     # ---------- 输出 ----------
     def copy_output(self):
@@ -661,6 +705,7 @@ class NetConfigGenApp:
         if not out_dir:
             return
         exported = 0
+        failed: list[str] = []
         for dev in self.last_cfg_result["devices"]:
             # 设备名来自 LLM 输出，必须消毒后再拼路径：否则形如 "..\\x" 的名字
             # 可以写到用户所选目录之外（评估缺陷 F-17/REQ-D-10）。
@@ -671,15 +716,25 @@ class NetConfigGenApp:
                     f.write(content + "\n")
                 exported += 1
             except OSError as exc:
+                # 单个设备失败不应该让**其余设备**都导不出去（原先直接 return）
                 _log.error("导出 %s 失败: %s", safe, exc)
-                messagebox.showerror("导出失败", f"{safe}: {exc}")
-                return
-        self.status_var.set(f"已导出 {exported} 个文件到: {out_dir}")
+                failed.append(f"{safe}: {exc}")
+        if failed:
+            messagebox.showerror(
+                "部分设备导出失败",
+                f"成功 {exported} 个，失败 {len(failed)} 个：\n" + "\n".join(failed[:5]),
+            )
+            self.status_var.set(f"已导出 {exported} 个文件，{len(failed)} 个失败: {out_dir}")
+            self.badge_var.set("● 部分导出失败")
+            return
+        self.status_var.set(
+            f"已导出 {exported} 个文件到: {out_dir}" if exported else "没有可导出的设备"
+        )
 
     # ---------- 队列轮询（UI 线程更新） ----------
     def _show_result(self, text: str, result: dict | None, is_topo: bool):
         self.out_text.delete("1.0", END)
-        self.out_text.insert("1.0", text)
+        self.out_text.insert("1.0", _redact_out(text))
         if is_topo:
             self.last_cfg_result = None
         else:
@@ -700,38 +755,51 @@ class NetConfigGenApp:
                         self._show_result(item[1], item[2], is_topo=False)
                         self._busy_cfg = False
                     elif kind == "topo_err":
-                        self.out_text.insert(END, f"\n[错误-生成拓扑] {item[1]}\n")
+                        self.out_text.insert(END, f"\n[错误-生成拓扑] {_redact_out(item[1])}\n")
                         self.status_var.set("出错（详见输出区）")
                         self.badge_var.set("● 出错")
                         self._busy_topo = False
                     elif kind == "cfg_err":
-                        self.out_text.insert(END, f"\n[错误-生成配置] {item[1]}\n")
+                        self.out_text.insert(END, f"\n[错误-生成配置] {_redact_out(item[1])}\n")
                         self.status_var.set("出错（详见输出区）")
                         self.badge_var.set("● 出错")
                         self._busy_cfg = False
-                    elif kind == "err":  # 测试连接等
-                        self.out_text.insert(END, f"\n[错误] {item[1]}\n")
+                    elif kind == "err":  # 其它错误（如配置持久化失败）
+                        self.out_text.insert(END, f"\n[错误] {_redact_out(item[1])}\n")
                         self.status_var.set("出错（详见输出区）")
                         self.badge_var.set("● 出错")
+                    elif kind == "test_ok":
+                        self._testing_connection = False
+                        self.status_var.set(_redact_out(item[1]))
+                    elif kind == "test_err":
+                        self._testing_connection = False
+                        self.out_text.insert(END, f"\n[错误] {_redact_out(item[1])}\n")
+                        self.status_var.set("测试连接失败（详见输出区）")
+                        self.badge_var.set("● 出错")
                     elif kind == "status":
-                        self.status_var.set(item[1])
+                        self.status_var.set(_redact_out(item[1]))
                     elif kind == "models":
                         provider_id, models = item[1], item[2]
+                        # 无论成功还是失败都必须解除闩锁，否则"刷新模型"永久失效
+                        # （对抗式复核 A10：原先只在成功分支之外无人复位）
+                        self._refreshing_models = False
                         if self._current_provider_id() == provider_id:
                             self.model_box.configure(values=models)
                             if models and self.model_var.get() not in models:
                                 self.model_var.set(models[0])
                             self.status_var.set(f"✓ 已刷新模型列表（{len(models)} 个）")
                     elif kind == "model_err":
-                        self.status_var.set(f"拉取模型列表失败: {item[1]}")
+                        self.status_var.set(f"拉取模型列表失败: {_redact_out(item[1])}")
                     else:
                         raise ValueError(f"未知的消息类型: {kind!r}")
                 except Exception as exc:
-                    self.out_text.insert(END, f"\n[内部错误] 处理结果失败: {exc}\n")
+                    self.out_text.insert(END, f"\n[内部错误] 处理结果失败: {_redact_out(exc)}\n")
                     self.status_var.set("出错（详见输出区）")
                     self.badge_var.set("● 出错")
                     self._busy_topo = False
                     self._busy_cfg = False
+                    self._refreshing_models = False
+                    self._testing_connection = False
         except queue.Empty:
             pass
         finally:
@@ -932,7 +1000,7 @@ def run_selftest() -> tuple[str, bool]:
         cli = cli_generator.generate_cli(data)
         rep.check("offline_cli_ok", "end" in cli and "exit" in cli)
 
-        # --- 能力1：拓扑解密（内置真实 CPT 格式夹具）---
+        # --- 能力1：拓扑解密（内置夹具：真实 .pkt 加密容器 + 自造拓扑内容）---
         # 该夹具现在是**包资源**（resources/fixtures/），源码运行与打包运行都能取到，
         # 因此"缺失"在任何模式下都是失败，不再需要 SKIP 分支。
         fx = paths.fixtures_dir() / "sample_topology.pkt"
@@ -1004,6 +1072,33 @@ def _resolve_theme(root: tb.Window) -> str:
     return str(root.style.theme.name)
 
 
+def _default_geometry(root: tb.Window) -> str:
+    """按**内容自然尺寸**给出默认窗口几何，并夹在当前屏幕可用区域内。
+
+    为什么不能写死尺寸（对抗式复核 A5）：窗口内容自然高度约 1200+ px，而原实现
+    写死 ``1180x1000``，于是**共享输出区被压成一条 4px 的横带**——而 README 声称
+    "报错会显示在输出区"、``--gui-smoke`` 又报告 "输出区已渲染"（它用的是自然尺寸，
+    与产品默认尺寸不一致）。现在两者走同一段逻辑：
+
+    * 默认尺寸 = 内容自然尺寸（在常见屏幕上输出区完整可见）；
+    * 屏幕装不下时按屏幕收缩，并给输出区留出最小可用高度（见 `_MIN_OUT_TEXT_H`）；
+    * 仍然保持可自由缩放。
+    """
+    root.update_idletasks()
+    need_w = root.winfo_reqwidth()
+    need_h = root.winfo_reqheight()
+    screen_w = root.winfo_screenwidth()
+    screen_h = root.winfo_screenheight()
+    # 屏幕上限：留出任务栏与窗口边框的空间
+    max_w = max(900, screen_w - 80)
+    max_h = max(600, screen_h - 120)
+    width = min(need_w, max_w)
+    height = min(need_h, max_h)
+    x = max(0, (screen_w - width) // 2)
+    y = max(0, (screen_h - height) // 3)
+    return f"{width}x{height}+{x}+{y}"
+
+
 def _create_root() -> tb.Window:
     """创建主窗口并应用可用的暗色主题。
 
@@ -1036,18 +1131,26 @@ def _write_smoke_report(report: str) -> bool:
 
 
 def gui_smoke() -> int:
-    """GUI 冒烟：创建窗口、验证渲染，并写出可被构建脚本检查的报告。"""
+    """GUI 冒烟：按**产品默认几何**创建窗口、验证渲染，并写出报告。
+
+    关键：这里必须用与 `main()` 相同的 `_default_geometry()`，否则"自检通过"
+    与"用户实际看到的样子"可以是两回事（对抗式复核 A5 就是这么漏掉输出区被压扁的）。
+    新增断言：共享输出区必须**真的可用**（高度 ≥ `_MIN_OUT_TEXT_H`）。
+    """
     _enable_dpi_awareness()
     root = _create_root()
     try:
         app = NetConfigGenApp(root)
+        root.minsize(900, 600)
+        root.geometry(_default_geometry(root))
         root.update_idletasks()
         root.update()
-        ok = root.winfo_ismapped() and app.out_text.winfo_width() > 50
+        out_h = app.out_text.winfo_height()
+        ok = root.winfo_ismapped() and app.out_text.winfo_width() > 50 and out_h >= _MIN_OUT_TEXT_H
         report = (
             f"gui_smoke window={root.winfo_width()}x{root.winfo_height()} "
             f"theme={root.style.theme.name} "
-            f"out_text={app.out_text.winfo_width()}x{app.out_text.winfo_height()} ok={ok}"
+            f"out_text={app.out_text.winfo_width()}x{out_h} ok={ok}"
         )
         if not _write_smoke_report(report):
             return 1
@@ -1113,9 +1216,11 @@ def main() -> None:
     if "--gui-smoke" in sys.argv:
         sys.exit(_run_headless("--gui-smoke", gui_smoke))
     root = _create_root()
-    root.geometry("1180x1000")
-    root.minsize(1040, 820)
+    # 先构建界面，再按**内容自然尺寸**决定窗口大小（顺序不能反：内容建好前
+    # 请求尺寸只有 200x200，会被 minsize 夹到远小于内容的尺寸）
     NetConfigGenApp(root)
+    root.minsize(900, 600)
+    root.geometry(_default_geometry(root))
     root.mainloop()
 
 

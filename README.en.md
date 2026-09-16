@@ -7,11 +7,15 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-346-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-401-brightgreen.svg)](tests/)
+[![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
+[![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
-**Version**: 0.2.1 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
+**Version**: 0.2.2 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
 engineering upgrade and contains **structural changes** (read its `BREAKING` section);
-0.2.1 fixes everything found by two rounds of adversarial pre-delivery review.
+0.2.1 / 0.2.2 fix everything found by three rounds of adversarial pre-delivery review
+(gates, secret redaction, decompression bombs, port/self-loop integrity, packaging hangs,
+UI layout and documentation claims).
 
 > 中文文档见 [`README.md`](README.md)。本文件与中文版信息等价。
 
@@ -184,8 +188,11 @@ including seven "why is it designed this way" decisions and the format constrain
 
 > **`.pkt` encryption is tightly bound to the format version.** This project only
 > supports re-encrypting the **8.2.0.0162** internal format. Sample files shipped with
-> other CPT builds use a different internal format and **cannot** be repacked. This is a
-> hard constraint of the format, not something a setting can work around.
+> other CPT builds (for example the 8.2.1-internal-format samples that ship with some CPT
+> releases) use a different internal format and **cannot** be repacked. Device templates
+> must also come from the **same CPT generation** as the skeleton, otherwise the generated
+> file may not open. This is a hard constraint of the format, not something a setting can
+> work around.
 
 ---
 
@@ -327,7 +334,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # real CPT-format compatibility fixture (self-test)
-├── tests/                         # 346 tests
+├── tests/                         # 401 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -391,12 +398,13 @@ non-passing report makes the script abort the build.
 
 ```powershell
 .\.venv\Scripts\python -m pytest --cov          # tests + coverage
+.\.venv\Scripts\python -m unittest discover tests   # equivalent unittest entry point
 .\.venv\Scripts\ruff check .                    # lint
 .\.venv\Scripts\ruff format --check .          # formatting
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 346 tests pass · coverage 86% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 401 tests pass · coverage 86% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
@@ -487,6 +495,7 @@ Log lines are redacted, but please still review before pasting into a public iss
 - [x] CI (2 OS × 3 Python) + ruff + mypy + coverage gate (`fail_under = 80`)
 - [x] XML hardening / log redaction / path sanitisation / LLM retry
 - [x] Open-source governance files (Apache-2.0, NOTICE, third-party notices, …)
+- [x] Reproducible interface screenshot (`scripts/screenshot_gui.py`) + English README
 
 ### Planned
 
@@ -495,7 +504,8 @@ Log lines are redacted, but please still review before pasting into a public iss
       `eStraightThrough`, and writing an unverified enum value could make the file
       unopenable. To be enabled after verification in Packet Tracer.
 - [x] Coverage thresholds enforced in config (`fail_under = 80`; currently 86% overall,
-      `cli_generator` 100%, layout engine 98%)
+      `cli_generator` 100%, layout engine 99%); the per-module >=90% targets are locked
+      by a focused-subset coverage assertion in `test_repo_hygiene.py`
 - [ ] More device templates (ASA, wireless controllers, …)
 - [ ] Additional layout strategies (orthogonal routing, layer compaction)
 

@@ -8,6 +8,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from ai_network_suite import paths
 from ai_network_suite import topology_builder as tb
@@ -64,6 +65,52 @@ class TestBuildRoundtrip(unittest.TestCase):
         self.assertEqual(len(result["links"]), 2)
         self.assertEqual(result["links"][0]["src_port"], "FastEthernet0/1")
         self.assertEqual(result["links"][0]["dst_port"], "FastEthernet0")
+
+
+class TestTemplateTypeMatch(unittest.TestCase):
+    """模板与 `type` 必须匹配（第二轮复核 A6）。
+
+    模板银行按**型号子串**匹配，原实现从不校验模板的 `ENGINE/TYPE`，于是
+    `type=router, model=2960-24TT` 会把交换机模板当路由器写进 `.pkt`，且**零告警**。
+    """
+
+    def test_mismatched_model_falls_back_to_type_default_with_note(self):
+        root = tb.xml_safe.fromstring(tb.decrypt_pkt_bytes(SKELETON.read_bytes()))
+        element, note = tb._resolve_template(root, "router", "2960-24TT")
+        self.assertEqual(
+            tb.template_device_type(element),
+            "router",
+            "型号与类型不符时必须改用该类型的默认模板（2811=Router）",
+        )
+        self.assertIsNotNone(note, "型号被替换必须显式告知用户")
+        assert note is not None
+        self.assertIn("2960-24TT", note)
+
+    def test_has_template_rejects_type_mismatched_model(self):
+        """型号命中但类型不符时，不能靠该模板算"有模板"。
+
+        为了让结论只取决于模板银行，这里把骨架路径指向不存在的文件
+        （否则骨架里本来就有 Router，`has_template("router", …)` 仍会因骨架回退而返回 True）。
+        """
+        missing = str(Path(tempfile.gettempdir()) / "ans_no_such_skeleton.pkt")
+        with mock.patch.object(
+            tb, "_bank_templates", return_value={"2960-24tt": _switch_template()}
+        ):
+            self.assertFalse(tb.has_template("router", "2960-24TT", skeleton_path=missing))
+            self.assertTrue(tb.has_template("switch", "2960-24TT", skeleton_path=missing))
+
+    def test_matching_model_is_used_as_is(self):
+        root = tb.xml_safe.fromstring(tb.decrypt_pkt_bytes(SKELETON.read_bytes()))
+        element, note = tb._resolve_template(root, "switch", "2960-24TT")
+        self.assertEqual(tb.template_device_type(element), "switch")
+        self.assertIsNone(note)
+
+
+def _switch_template():
+    """一个最小的交换机模板元素（只带 ENGINE/TYPE，够类型校验用）。"""
+    import xml.etree.ElementTree as ET
+
+    return ET.fromstring("<DEVICE><ENGINE><TYPE model='2960-24TT'>Switch</TYPE></ENGINE></DEVICE>")
 
 
 class TestSpecValidation(unittest.TestCase):

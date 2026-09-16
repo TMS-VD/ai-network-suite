@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ai_network_suite import layout, pipeline
+from ai_network_suite import layout, paths, pipeline, spec_contract, topology_builder
 
 CFG_WITH_KEY = {"api_base": "http://x/v1", "api_key": "sk-test", "model": "deepseek-chat"}
 
@@ -183,6 +183,45 @@ class TestGenerateTopology(unittest.TestCase):
         with self.assertRaises(ValueError) as ctx:
             self._run({})
         self.assertIn("至少需要一个设备", str(ctx.exception))
+
+    def test_畸形_config_抛可读_value_error(self):
+        """API 配置形状不对时给中文 ValueError，而不是 KeyError/AttributeError。
+
+        第二轮复核 A13：``config={"api_key": "x"}`` 曾抛 ``KeyError: 'api_base'``；
+        ``config=[1, 2]`` 曾抛 ``AttributeError``。
+        """
+        with self.assertRaises(ValueError) as ctx:
+            pipeline.generate_topology("需求", "x.pkt", config={"api_key": "sk-x"})
+        self.assertIn("api_base", str(ctx.exception))
+        with self.assertRaises(ValueError) as ctx2:
+            pipeline.generate_topology("需求", "x.pkt", config=[1, 2])  # type: ignore[arg-type]
+        self.assertIn("必须是字典", str(ctx2.exception))
+
+    def test_自环链路被拒绝(self):
+        """自环规格必须在写 XML 前被拦下（第二轮复核 A5）。"""
+        spec = {
+            "devices": [{"name": "SW1", "type": "switch", "model": "2960-24TT"}],
+            "links": [
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "SW1",
+                    "dst_port": "FastEthernet0/2",
+                }
+            ],
+        }
+        self.assertEqual(len(spec_contract.find_self_loops({"links": spec["links"]})), 1)
+        spec["links"] = [
+            {
+                "src": "SW1",
+                "src_port": "FastEthernet0/1",
+                "dst": "SW1",
+                "dst_port": "FastEthernet0/2",
+            }
+        ]
+        with self.assertRaises(ValueError) as ctx:
+            topology_builder.build_pkt(spec, skeleton_path=str(paths.skeleton_path()))
+        self.assertIn("自环", str(ctx.exception))
 
     def test_未知型号回退为同类型默认型号并给出提示(self):
         """请求的型号无模板、但该类型有默认模板时：**保留该设备**并提示已回退。

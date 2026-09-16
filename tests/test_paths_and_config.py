@@ -175,6 +175,24 @@ class TestAppDirContract(unittest.TestCase):
             self.assertEqual(paths.app_dir(), Path(d).resolve())
         warn.assert_not_called()
 
+    def test_override_pointing_at_a_file_falls_back_with_warning(self):
+        """把覆盖值指向**文件**时必须告警并回退，而不是让后续写入神秘失败。
+
+        第二轮复核 A14：`NUL` 这类名字会被解析成一个"文件"路径，
+        保存配置时抛 `OSError [Errno 9] Bad file descriptor`，用户完全看不懂。
+        """
+        with tempfile.TemporaryDirectory(prefix="ans_test_paths_") as d:
+            a_file = Path(d) / "not_a_dir.json"
+            a_file.write_text("{}", encoding="utf-8")
+            with (
+                mock.patch.dict(os.environ, {paths.CONFIG_DIR_ENV: str(a_file)}),
+                mock.patch.object(paths._log, "warning") as warn,
+            ):
+                resolved = paths.app_dir()
+        self.assertNotEqual(resolved, a_file.resolve())
+        self.assertEqual(resolved, paths.source_root())
+        warn.assert_called_once()
+
 
 class TestDefaultConfig(unittest.TestCase):
     def test_defaults_without_env(self):

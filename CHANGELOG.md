@@ -16,6 +16,95 @@
 
 ---
 
+## [0.2.2] — 2026-09-15
+
+第三轮交付前对抗式复核（**三名独立审查者**分工：声明核对 / 门禁证伪 + 变异测试 /
+安全与健壮性对抗审查）的修复版本。复核**确认门禁全绿为真**，同时找出一批运行期、
+数据完整性、打包与文档声明问题。逐条处置见
+[`docs/02`](docs/02-企业级升级需求分析.md) 的 §0.3。
+
+### Security
+
+- **密钥可能经用户可见出口泄漏**：`redact()` 原先只挂在 logging formatter 上，
+  而 CLI 的 `print(f"[错误] {exc}")` 与 GUI 输出区不过滤；`requests` 又会把整个
+  `Authorization` 头值回显进异常文本。现在所有用户可见出口统一脱敏，并在发请求前
+  拒绝含控制字符的 Key（这类 Key 也会让 requests 把 Key 回显出来）。
+- **`.pkt` 解压炸弹**：解密路径原先"先全量解压再切片"，130 KB 密文可膨胀成 128 MB。
+  现在在 `zlib.decompress` 前校验 qCompress 头部声明长度并有界解压，另加输入文件与
+  解压结果上限；受控实现与 vendored 输出**逐字节一致**由测试锁定。
+- **巨型数字引用导致 CPU 空转**：Python 3.10 上 `int()` 对超长数字串是超二次方开销
+  （4 MB 数字串 ≈ 65 秒）。解析与端口修正均改为先做位数预检。
+- **不可重试的错误被重试**：`InvalidHeader`/`InvalidURL` 等 `RequestException` 子类
+  原先会被重试 4 次；重试白名单收敛为 `ConnectionError`/`Timeout`。
+
+### Fixed
+
+- **大小写/前导零端口变体绕过查重**：`FastEthernet0/1` 与 `fastethernet0/01` 曾被当成
+  两个端口，于是"一个端口接两台设备"的拓扑可以写进 `.pkt`，连 `sanitize_topology`
+  自己也会在"空闲端口"判定上违约。新增 `spec_contract.normalize_port()` 统一归一。
+- **自环链路**（设备连自己）不再静默写进 `.pkt`：`sanitize_topology` 移除并告警，
+  `build_topology_xml` 对残留自环报错。
+- **模板与类型不匹配**：`type=router, model=2960-24TT` 曾把交换机模板当路由器写进
+  `.pkt` 且零告警；现在校验模板的实际类型，不符则回退该类型默认模板并显式告警。
+- **交换机端口 `FastEthernet0/0`**：端口修正原先只有上界，`0` 会被"修正成它自己"。
+- **GUI "保存配置" 静默失败**（只读目录/非法路径）：现在写输出区 + 状态栏 + 弹窗提示。
+- **GUI "刷新模型" 闩锁永久失效**：成功/失败都不复位，功能只能重启恢复；现在只在
+  主线程解除闩锁（顺带消除 worker 线程写 UI 状态的越界）。
+- **超长设备名中断整批导出**：导出循环改为逐设备容错并汇总结果；文件名主干限长 100。
+- **worker 抛非 `Exception` 时按钮永久禁用**：改为 `except BaseException` 并总是复位。
+- **冻结运行 + 目录不可写导致日志全丢**：回退链改为 期望路径 → exe 目录 → 临时目录。
+- **管线入口对畸形 config 抛裸异常**：统一为带原因的中文 `ValueError`。
+- **`app_dir()` 覆盖值指向文件**时给出告警并回退，不再抛底层 `OSError`。
+- **`redact()` 覆盖面缺口与"吞标点"**：补 `Basic`/`AccountKey`/`password`/`client_secret`/
+  裸 `key`/`hf_`/`npm_`/`pypi-` 与键名混排控制字符；token 字符集排除结构字符，
+  不再把结尾引号一起掩掉。
+- **非 UTF-8 的 `.xml`** 报错带上文件名；`xml_safe.parse` 缺文件的行为写入文档。
+- **vendored 加载把目录插到 `sys.path` 最前**（可劫持后续标准库导入）改为追加；
+  缺 `tools/unpacket` 时给出中文说明而不是裸 `ModuleNotFoundError`。
+- **`.gitattributes` 规则顺序**导致 vendored 文件在普通 Windows 检出下变 CRLF、
+  "与上游字节一致"失效；已调整为"通用在前、例外在后"并重新检出。
+- **运行时依赖缺上界**：`requests`/`python-dotenv`/`pydantic`/`defusedxml` 全部加上界。
+- **`_extract_json_text` 对"JSON + 尾随说明"**会原样返回、白烧一次 API 额度；改用
+  `raw_decode` 取首个完整对象。
+
+### Changed
+
+- **GUI 默认窗口尺寸改为按内容自适应**：原先写死 `1180x1000` 会把共享输出区压成
+  4px 横带（而 README 声称"报错会显示在输出区"）；现在输出区默认 10 行，`--gui-smoke`
+  用同一段几何逻辑并断言输出区高度 ≥120px。界面截图按新的默认几何重新生成。
+- **CI 新增打包 job**（windows-latest）：用仓库的 `.spec` 构建 exe 并对产物跑
+  `--selftest`，把原先注释里"Windows runner 验证打包"这句话变成真正执行的门禁；
+  `--gui-smoke` 在 CI 中不阻断（需要真实窗口），权威判定仍在发布前的 `build_exe.ps1`。
+
+### Added
+
+- `tests/test_screenshot_freshness.py`：界面截图与布局对比图必须能由脚本**逐像素复现**。
+- `scripts/make_layout_comparison.py`：布局对比图的生成脚本（指标由引擎现场计算）。
+- `tests/test_repo_hygiene.py` 扩展：分模块覆盖率目标（≥90%）的真实断言、`.gitattributes`
+  例外规则校验、门禁命令一致性扫描范围扩到 `.github/`。
+- `tests/test_docs_claims.py` 扩展：中英文 README **信息等价**断言、文档内锚点可达性、
+  CHANGELOG 引用式链接定义完整性。
+- 边界用例补齐：端口耗尽/自环/端口变体/模板类型不符/decompression bomb/密钥形态/
+  重试白名单/CLI 退出码/`__main__` 参数守卫/日志回退/`app_dir` 校验等。
+
+### Docs
+
+- `resources/fixtures/` 的**来源描述修正**：容器格式真实，**内容为本项目自造**（原先
+  多处写成"真实 CPT 格式样例"，经解密对比证实不实）。
+- 英文 README 补齐至与中文版**逐节对应**（37 节 1:1）并补徽章、`unittest` 等价命令、
+  兼容性细节与互链；新增机器断言防止再次漂移。
+- 覆盖率数字、布局测试项数、缺陷编号区间、依赖注释等全部按实测校正；NFR-06 由
+  "✅ 完成"改为 **⚠️ 部分达成**（行宽/函数长度/类型标注三项未达标，实测数字已列出）。
+- `docs/02` 新增 §0.3：第三轮复核的逐条发现与处置，含"变异测试假杀"等方法论教训。
+
+### Planned
+
+- 需在 CPT 中实测后启用的改进：路由器↔路由器链路使用交叉线（`eCrossOver`）。
+- NFR-06 未达标项（单函数长度 / 行宽 / 公共 API 注解）逐步收紧。
+- 超大拓扑（同层数百台设备）的层次压缩 / 层内换行。
+
+---
+
 ## [0.2.1] — 2026-09-15
 
 针对交付前**两轮对抗式独立复核**发现的问题做修复。复核方法：冻结提交快照后做变异测试、
@@ -190,7 +279,7 @@
   `SECURITY.md`、`CODE_OF_CONDUCT.md`、`.github/` 模板。
 - **文档**：`docs/01-完成度评估报告.md`、`docs/02-企业级升级需求分析.md`、
   `docs/ARCHITECTURE.md`、`docs/FILES.md`。
-- **测试**：89 → **346** 项，新增布局引擎（含 3 个基准场景与边界场景）、
+- **测试**：89 → **401** 项，新增布局引擎（含 3 个基准场景与边界场景）、
   XML 加固与密钥脱敏、HTTP 重试与截断检测、GUI 安全与布局选择等。
 
 ### Changed
@@ -200,7 +289,7 @@
   `build_exe.ps1` 改为直接调用该 spec。
 - `build_exe.ps1` 现在**会自动创建 `.venv`**（此前缺少虚拟环境会直接退出，
   与 README 描述不符）。
-- 生产产物**不再打入 `tests/fixtures/`**；自检所需的真实 CPT 兼容性夹具改为
+- 生产产物**不再打入 `tests/fixtures/`**；自检所需的兼容性夹具改为
   包资源 `resources/fixtures/`。
 - 物理工作区的设备槽位顺序改为跟随逻辑布局顺序，不再是按数组下标的无意义网格。
 - `requirements.txt` 改为指向 `pyproject.toml`，避免依赖声明两处漂移。
@@ -273,5 +362,8 @@
 
 ---
 
-[Unreleased]: https://github.com/TMS-VD/ai-network-suite/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/TMS-VD/ai-network-suite/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/TMS-VD/ai-network-suite/releases/tag/v0.2.2
+[0.2.1]: https://github.com/TMS-VD/ai-network-suite/releases/tag/v0.2.1
 [0.2.0]: https://github.com/TMS-VD/ai-network-suite/releases/tag/v0.2.0
+[0.1.0]: https://github.com/TMS-VD/ai-network-suite/commit/e5bee52

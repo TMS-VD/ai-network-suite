@@ -85,7 +85,7 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 | --- | --- | --- |
 | 拓扑骨架 | `src/ai_network_suite/resources/skeleton_82.pkt` | 由 Cisco Packet Tracer 8.2.0.0162 保存的真实 `.pkt` 文件，作为生成骨架与容器模板 |
 | 设备模板银行 | `src/ai_network_suite/resources/templates/*.xml`（2811 / 2960-24TT / 3560-24PS / PC-PT / Server-PT / Power_Distribution_Device） | 由真实 CPT 8.2 文件提取的设备元素（见 `collect_templates.py`），用于克隆生成同代设备 |
-| 兼容性夹具 | `src/ai_network_suite/resources/fixtures/sample_topology.pkt` | 真实 CPT 格式的加密样例；同时被 `--selftest` 与测试使用（随包分发，不再从 `tests/` 打入产物） |
+| 兼容性夹具 | `src/ai_network_suite/resources/fixtures/sample_topology.pkt` | **容器格式真实**（由 vendored 加密链生成、可被本项目解密），**内容为本项目自造**的拓扑 XML（内部版本串 6.1.0.0073）；同时被 `--selftest` 与测试使用（随包分发，不再从 `tests/` 打入产物） |
 | 测试夹具（仅测试用） | `tests/fixtures/sample_topology.xml`、`sample_topology_v82.xml` | 手写的明文拓扑样例，仅参与测试，**不随产物分发** |
 
 **商标与关联声明**：

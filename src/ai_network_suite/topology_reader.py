@@ -35,8 +35,30 @@ _PORT_PREFIX = {
 }
 
 
+#: 单个拓扑文件的大小上限（字节）。
+#: 为什么需要：``.pkt`` 是压缩+加密容器，vendored 解密路径会**先全量解压再切片**，
+#: 因此一个 130 KB 的合法密文可以膨胀成 128 MB（放大 1000 倍）。没有上限时
+#: 一个几十 MB 的恶意/损坏文件就能把进程打爆（对抗式复核 A3 实测）。
+_MAX_TOPOLOGY_FILE_BYTES = 64 * 1024 * 1024
+
+
 def decrypt_pkt_to_xml(pkt_path: str) -> str:
-    """读取 .pkt 文件并解密为 XML 文本。"""
+    """读取 .pkt 文件并解密为 XML 文本。
+
+    Raises:
+        ValueError: 文件超过 :data:`_MAX_TOPOLOGY_FILE_BYTES`（拒绝解压炸弹），
+            或底层解密失败（格式不匹配/损坏）。
+    """
+    try:
+        size = os.path.getsize(pkt_path)
+    except OSError:
+        size = 0
+    if size > _MAX_TOPOLOGY_FILE_BYTES:
+        raise ValueError(
+            f"拓扑文件过大（{size / 1024 / 1024:.1f} MB，上限 "
+            f"{_MAX_TOPOLOGY_FILE_BYTES // 1024 // 1024} MB）：已拒绝读取，"
+            "以免解压后耗尽内存。请确认文件来自可信来源且未损坏。"
+        )
     with open(pkt_path, "rb") as f:
         data = f.read()
     return decrypt_pkt_bytes(data)
@@ -168,6 +190,11 @@ def parse_topology_xml(xml_text: str) -> dict[str, Any]:
     def _resolve(ref: str | None, n_devices: int) -> int | None:
         ref = (ref or "").strip()
         if ref.isdigit():
+            # 位数预检：Python 3.10 的 int() 对大十进制串是超二次方开销，
+            # 一个 4 MB 的 "9"*4000000 能让线程空转一分钟以上（对抗式复核 A4）。
+            # 设备索引不可能超过 7 位（一千万台），超出直接视为无效引用。
+            if len(ref) > 7:
+                return None
             idx = int(ref)
             return idx if 0 <= idx < n_devices else None
         if ref.startswith("save-ref-id:"):
@@ -247,13 +274,32 @@ def _mask_to_prefix(subnet: str) -> int:
 
 
 def load_topology(path: str) -> tuple[dict[str, Any], str]:
-    """按扩展名加载拓扑：.pkt 解密，.xml 直读。返回 (结构化数据, 摘要文本)。"""
+    """按扩展名加载拓扑：.pkt 解密，.xml 直读。返回 (结构化数据, 摘要文本)。
+
+    Raises:
+        ValueError: 格式不支持、文件过大、XML 被安全策略拒绝/解析失败、
+            或文件不是 UTF-8 文本（错误信息里带上文件名，便于定位）。
+    """
     ext = os.path.splitext(path)[1].lower()
     if ext == ".pkt":
         xml_text = decrypt_pkt_to_xml(path)
     elif ext in (".xml",):
-        with open(path, encoding="utf-8") as f:
-            xml_text = f.read()
+        size = os.path.getsize(path) if os.path.exists(path) else 0
+        if size > _MAX_TOPOLOGY_FILE_BYTES:
+            raise ValueError(
+                f"拓扑文件过大（{size / 1024 / 1024:.1f} MB，上限 "
+                f"{_MAX_TOPOLOGY_FILE_BYTES // 1024 // 1024} MB）：已拒绝读取。"
+            )
+        try:
+            with open(path, encoding="utf-8") as f:
+                xml_text = f.read()
+        except UnicodeDecodeError as exc:
+            # 原先会抛出 `'utf-8' codec can't decode byte 0xff in position 0`——
+            # 用户看不出是哪个文件坏了（对抗式复核 A19）
+            raise ValueError(
+                f"拓扑文件不是 UTF-8 文本（{os.path.basename(path)}）: {exc}。"
+                "若是 Packet Tracer 导出的文件，请改用 .pkt 原文件。"
+            ) from exc
     else:
         raise ValueError(f"不支持的拓扑文件格式: {ext}（仅支持 .pkt / .xml）")
     data = parse_topology_xml(xml_text)

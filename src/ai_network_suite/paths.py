@@ -124,14 +124,23 @@ def app_dir() -> Path:
     if override:
         raw = Path(override).expanduser()
         resolved = raw.resolve()
-        if not raw.is_absolute():
+        if resolved.exists() and not resolved.is_dir():
+            # 指向文件（含 NUL 这类特殊设备名）时明确告警并回退，避免"配置写到
+            # 一个用户无法理解的位置"（对抗式复核 A14）
             _log.warning(
-                "%s=%r 是相对路径，已按当前工作目录解析为 %s；建议改为绝对路径。",
+                "%s=%r 指向的是文件而不是目录，已忽略该设置并回退到默认位置。",
                 CONFIG_DIR_ENV,
                 override,
-                resolved,
             )
-        return resolved
+        else:
+            if not raw.is_absolute():
+                _log.warning(
+                    "%s=%r 是相对路径，已按当前工作目录解析为 %s；建议改为绝对路径。",
+                    CONFIG_DIR_ENV,
+                    override,
+                    resolved,
+                )
+            return resolved
     if is_frozen():
         return Path(sys.executable).resolve().parent
     root = source_root()

@@ -18,7 +18,8 @@ from ai_network_suite import layout, main, pipeline
 def _run_main(argv: list[str]) -> tuple[int, str]:
     """以给定 argv 调用 main()，返回 (退出码, stdout+stderr)。
 
-    退出码 0 表示 main() 正常返回；非 0 表示它抛了 SystemExit。
+    退出码取 ``main()`` 的**返回值**（入口脚本用 ``raise SystemExit(main())``
+    把它变成进程退出码）；若它抛 ``SystemExit`` 则以该码为准。
     """
     buf = io.StringIO()
     code = 0
@@ -28,9 +29,11 @@ def _run_main(argv: list[str]) -> tuple[int, str]:
         contextlib.redirect_stderr(buf),
     ):
         try:
-            main.main()
+            result = main.main()
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
+        else:
+            code = result if isinstance(result, int) else 0
     return code, buf.getvalue()
 
 
@@ -223,7 +226,13 @@ class TestArgparseRouting(unittest.TestCase):
 
 
 class TestErrorPresentation(unittest.TestCase):
-    def test_gen_topology_failure_is_reported_not_raised(self):
+    """错误必须**既**友好呈现、**又**给出非零退出码。
+
+    对抗式复核 B2：原先所有错误路径都 exit 0，脚本/CI 无法据退出码发现失败
+    （"错误被友好呈现"与"进程以失败码结束"并不冲突，两者都要）。
+    """
+
+    def test_gen_topology_failure_is_reported_and_nonzero(self):
         with (
             mock.patch(
                 "ai_network_suite.main.pipeline.generate_topology",
@@ -232,7 +241,7 @@ class TestErrorPresentation(unittest.TestCase):
             self.assertLogs("ai_network_suite.main", level="ERROR"),
         ):
             code, out = _run_main(["--gen-topology", "需求", "-o", "o.pkt"])
-        self.assertEqual(code, 0, "错误应被友好呈现而不是让进程失败")
+        self.assertEqual(code, 1, "失败必须以非零退出码结束（否则自动化无法检测失败）")
         self.assertIn("[错误] 未配置 DEEPSEEK_API_KEY", out)
 
     def test_gen_configs_failure_is_reported(self):
@@ -243,14 +252,63 @@ class TestErrorPresentation(unittest.TestCase):
             self.assertLogs("ai_network_suite.main", level="ERROR"),
         ):
             code, out = _run_main(["--topology", "t.pkt", "--input", "需求"])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn("[错误] 坏文件", out)
 
     def test_offline_bad_input_is_reported(self):
         with self.assertLogs("ai_network_suite.main", level="ERROR"):
             code, out = _run_main(["--input", "x"])  # 非 offline 会尝试调用 LLM → 无 key 失败
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 1)
         self.assertIn("[错误]", out)
+
+    def test_error_message_is_redacted(self):
+        """用户可见的错误文本同样要脱敏（密钥可能出现在 api_base 查询参数里）。"""
+        leaky = "401 Client Error: url: http://h/v1?api_key=sk-live-9f3a2b7c8d1e4f5a6b0c"
+        with (
+            mock.patch(
+                "ai_network_suite.main.pipeline.generate_topology",
+                side_effect=RuntimeError(leaky),
+            ),
+            self.assertLogs("ai_network_suite.main", level="ERROR"),
+        ):
+            code, out = _run_main(["--gen-topology", "需求", "-o", "o.pkt"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("sk-live-9f3a2b7c8d1e4f5a6b0c", out, "CLI 打印了未脱敏的密钥")
+        self.assertIn("***", out)
+
+
+class TestPackageEntryGuards(unittest.TestCase):
+    """`python -m ai_network_suite` 是 **GUI** 入口：写错参数要立刻提示退出。
+
+    第二轮复核 B2：把 CLI 参数写在这个入口时，原先会"忽略参数、直接开窗口"，
+    在自动化脚本里表现为进程挂住（探针因此等到 180s 超时）。
+    """
+
+    def test_unknown_flag_exits_with_code_2(self):
+        from ai_network_suite import __main__ as pkg_main
+
+        with (
+            mock.patch("sys.argv", ["ai_network_suite", "--topology", "x.pkt", "--input", "y"]),
+            mock.patch.object(pkg_main.gui_app, "main") as gui_main,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as ctx,
+        ):
+            pkg_main.main()
+        self.assertEqual(ctx.exception.code, 2)
+        gui_main.assert_not_called()
+        self.assertIn("main.py --help", err.getvalue())
+
+    def test_gui_flags_are_forwarded(self):
+        from ai_network_suite import __main__ as pkg_main
+
+        for flag in ("--selftest", "--gui-smoke"):
+            with (
+                self.subTest(flag=flag),
+                mock.patch("sys.argv", ["ai_network_suite", flag]),
+                mock.patch.object(pkg_main.gui_app, "main") as gui_main,
+            ):
+                pkg_main.main()
+            gui_main.assert_called_once()
 
 
 if __name__ == "__main__":

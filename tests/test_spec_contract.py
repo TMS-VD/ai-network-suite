@@ -92,6 +92,54 @@ class TestValidateSpec(unittest.TestCase):
         """缺 devices 键在契约层是可容忍的（空拓扑），由 builder 报"至少需要一个设备"。"""
         spec_contract.validate_spec({})
 
+    def test_explicit_none_devices_is_rejected(self):
+        """键存在但值为 None 属非法（与文档"devices 必须是列表"一致，复核 A18）。"""
+        with self.assertRaises(ValueError) as ctx:
+            spec_contract.validate_spec({"devices": None})
+        self.assertIn("NoneType", str(ctx.exception))
+        with self.assertRaises(ValueError):
+            spec_contract.validate_spec({"devices": [], "links": None})
+
+    def test_overlong_device_name_is_rejected(self):
+        spec = {"devices": [{"name": "A" * 200, "type": "pc"}], "links": []}
+        with self.assertRaises(ValueError) as ctx:
+            spec_contract.validate_spec(spec, require_type=True)
+        self.assertIn("过长", str(ctx.exception))
+
+
+class TestPortNormalisation(unittest.TestCase):
+    """端口名归一化：同一物理端口的不同拼写必须被判为同一端口（复核 A8/B1）。"""
+
+    def test_case_and_leading_zero_variants_collapse(self):
+        for variant in ("FastEthernet0/1", "fastethernet0/1", "Fa0/1", "FastEthernet0/01"):
+            with self.subTest(variant=variant):
+                self.assertEqual(spec_contract.normalize_port(variant), "FastEthernet0/1")
+
+    def test_host_port_variants_collapse(self):
+        self.assertEqual(spec_contract.normalize_port("FastEthernet0"), "FastEthernet0")
+        self.assertEqual(spec_contract.normalize_port("fa0"), "FastEthernet0")
+
+    def test_unknown_forms_are_only_lowercased(self):
+        self.assertEqual(spec_contract.normalize_port("Serial0/0/0"), "serial0/0/0")
+        self.assertEqual(spec_contract.normalize_port(None), "")
+        self.assertEqual(spec_contract.normalize_port("  "), "")
+
+
+class TestSelfLoopDetection(unittest.TestCase):
+    def test_self_loop_is_found(self):
+        spec = {"links": [{"src": "A", "dst": "A"}, {"src": "A", "dst": "B"}]}
+        found = spec_contract.find_self_loops(spec)
+        self.assertEqual(len(found), 1)
+        self.assertIn("links[0]", found[0])
+
+    def test_whitespace_variant_is_still_a_self_loop(self):
+        spec = {"links": [{"src": " A ", "dst": "A"}]}
+        self.assertEqual(len(spec_contract.find_self_loops(spec)), 1)
+
+    def test_no_self_loop(self):
+        spec = {"links": [{"src": "A", "dst": "B"}]}
+        self.assertEqual(spec_contract.find_self_loops(spec), [])
+
 
 class TestFindDuplicatePorts(unittest.TestCase):
     def test_clean_spec_has_no_duplicates(self):

@@ -178,6 +178,52 @@ class TestGuiSafety(_AppTestCase):
         self.assertEqual(gui_app._safe_filename("", fallback="device"), "device")
         self.assertEqual(gui_app._safe_filename("..."), "device")
 
+    def test_safe_filename_is_length_limited(self):
+        """超长设备名必须被截断（第二轮复核 A16）。
+
+        Windows 单段文件名上限约 255 字符，超长会让 `open` 抛 `OSError Errno 22`——
+        而导出循环原先直接 `return`，导致**其余设备一个都导不出去**。
+        """
+        long_name = "A" * 300
+        safe = gui_app._safe_filename(long_name)
+        self.assertLessEqual(len(safe), gui_app._MAX_FILENAME_STEM)
+        self.assertTrue(safe)
+
+    def test_export_loop_continues_after_one_failure(self):
+        """单个设备导出失败不应中断其余设备（原实现直接 return）。"""
+        self.app.last_cfg_result = {
+            "devices": [
+                {"name": "BAD", "types": "pc", "config": []},
+                {"name": "PC1", "types": "pc", "config": []},
+            ]
+        }
+        written: list[str] = []
+
+        class _FakeFile:
+            def __init__(self, path, *_a, **_k):
+                self._path = path
+                if "BAD" in str(path):
+                    raise OSError(22, "Invalid argument", str(path))
+                written.append(str(path))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+            def write(self, _text):
+                return None
+
+        with (
+            mock.patch.object(gui_app.filedialog, "askdirectory", return_value="C:/tmp/out"),
+            mock.patch("builtins.open", side_effect=_FakeFile),
+            mock.patch.object(gui_app.messagebox, "showerror") as err,
+        ):
+            gui_app.NetConfigGenApp.export_configs(self.app)
+        self.assertEqual(len(written), 1, "另一个设备仍应被导出")
+        err.assert_called_once()
+
     def test_layout_selector_maps_to_strategy(self):
         """界面下拉项应能映射回布局策略标识（REQ-C-12）。"""
         self.app.layout_var.set(gui_app._LAYOUT_LABELS["grid"])
@@ -327,8 +373,15 @@ class TestHeadlessGuards(unittest.TestCase):
     def test_gui_smoke_reports_failure_when_root_not_mapped(self):
         fake_root = mock.MagicMock()
         fake_root.winfo_ismapped.return_value = False
+        # `_default_geometry()` 会读这两个方法，MagicMock 默认返回 MagicMock，
+        # 参与 max()/min() 运算会抛 TypeError —— 显式给出整数。
+        fake_root.winfo_reqwidth.return_value = 1200
+        fake_root.winfo_reqheight.return_value = 900
+        fake_root.winfo_screenwidth.return_value = 1920
+        fake_root.winfo_screenheight.return_value = 1080
         fake_app = mock.MagicMock()
         fake_app.out_text.winfo_width.return_value = 500
+        fake_app.out_text.winfo_height.return_value = 200
         with (
             tempfile.TemporaryDirectory(prefix="ans_test_smoke2_") as d,
             mock.patch.object(gui_app, "_create_root", return_value=fake_root),
@@ -338,6 +391,31 @@ class TestHeadlessGuards(unittest.TestCase):
             self.assertEqual(gui_app.gui_smoke(), 1)
             self.assertIn("ok=False", (Path(d) / "gui_smoke.txt").read_text("utf-8"))
         fake_root.destroy.assert_called_once()
+
+    @unittest.skipIf(gui_app is None, "环境缺少 tkinter/ttkbootstrap")
+    def test_gui_smoke_fails_when_output_area_is_squashed(self):
+        """输出区被压扁（< _MIN_OUT_TEXT_H）时冒烟必须失败。
+
+        对抗式复核 A5：默认窗口写死 1180x1000 曾把输出区压成 4px，而
+        `--gui-smoke` 用自然尺寸测量、照样报 ok=True —— 门禁与用户所见脱节。
+        """
+        fake_root = mock.MagicMock()
+        fake_root.winfo_ismapped.return_value = True
+        fake_root.winfo_reqwidth.return_value = 1200
+        fake_root.winfo_reqheight.return_value = 900
+        fake_root.winfo_screenwidth.return_value = 1920
+        fake_root.winfo_screenheight.return_value = 1080
+        fake_app = mock.MagicMock()
+        fake_app.out_text.winfo_width.return_value = 900
+        fake_app.out_text.winfo_height.return_value = gui_app._MIN_OUT_TEXT_H - 1
+        with (
+            tempfile.TemporaryDirectory(prefix="ans_test_smoke3_") as d,
+            mock.patch.object(gui_app, "_create_root", return_value=fake_root),
+            mock.patch.object(gui_app, "NetConfigGenApp", return_value=fake_app),
+            mock.patch.object(gui_app.app_config, "get_app_dir", return_value=Path(d)),
+        ):
+            self.assertEqual(gui_app.gui_smoke(), 1)
+            self.assertIn("ok=False", (Path(d) / "gui_smoke.txt").read_text("utf-8"))
 
 
 if __name__ == "__main__":

@@ -114,14 +114,36 @@ def _bank_templates() -> dict[str, ET.Element]:
             el = xml_safe.parse(os.path.join(_TEMPLATES_DIR, fn)).getroot()
         except ET.ParseError:
             continue
-        model = (
-            el.find("./ENGINE/TYPE").get("model", "")
-            if el.find("./ENGINE/TYPE") is not None
-            else ""
-        )
+        if el is None:
+            continue
+        type_el = el.find("./ENGINE/TYPE")
+        model = type_el.get("model", "") if type_el is not None else ""
         key = model.lower() or os.path.splitext(fn)[0].lower()
         bank.setdefault(key, el)
     return bank
+
+
+#: spec 的 ``type`` 字段 → 可接受的 CPT 模板 ``ENGINE/TYPE`` 取值（小写比较）。
+#: 为什么要这张表（对抗式复核 A6）：模板银行按**型号子串**匹配，于是
+#: ``type=router, model=2960-24TT`` 会取到交换机模板并把它当路由器写进 `.pkt`，
+#: 全程**零告警**，用户只能在 CPT 里才发现。现在取模板时同时校验类型。
+_TYPE_ACCEPTS: dict[str, tuple[str, ...]] = {
+    "switch": ("switch", "multilayerswitch"),
+    "router": ("router",),
+    "pc": ("pc",),
+    "server": ("server",),
+}
+
+
+def template_device_type(el: ET.Element) -> str:
+    """模板元素声明的 CPT 设备类型（小写；取不到时返回空串）。"""
+    return (el.findtext("./ENGINE/TYPE") or "").strip().lower()
+
+
+def _template_type_ok(el: ET.Element, device_type: str) -> bool:
+    """模板的实际类型是否与 spec 请求的 ``device_type`` 相符。"""
+    actual = template_device_type(el)
+    return any(want == actual or want in actual for want in _TYPE_ACCEPTS.get(device_type, ()))
 
 
 def _resolve_template(
@@ -131,7 +153,9 @@ def _resolve_template(
 
     解析优先级：
 
-    1. **按 spec 中请求的型号**（`model` 字段）从模板银行取；
+    1. **按 spec 中请求的型号**（`model` 字段）从模板银行取，且模板的
+       ``ENGINE/TYPE`` 必须与请求的类型相符（否则视为不匹配，见
+       :data:`_TYPE_ACCEPTS`）；
     2. **按该类型的默认型号**（`_TEMPLATE_HINT`）从模板银行取；
     3. **骨架中同类型设备**回退；
     4. 都取不到 → 抛 :class:`ValueError`（调用方据此跳过该设备）。
@@ -141,23 +165,35 @@ def _resolve_template(
     而骨架里没有 server 设备，导致 `type=server, model=未知` 直接崩溃——
     本该走"优雅降级跳过该设备"。现在把"请求型号"与"类型默认型号"分开尝试。
 
-    返回第二个元素用于把"型号被替换"这件事**显式告知用户**（而不是静默换型号）。
+    另修的缺陷（第二轮复核 A6）：型号匹配**从不校验模板类型**，于是
+    `type=router, model=2960-24TT` 会把交换机模板当路由器写进 `.pkt` 且无告警。
+
+    返回第二个元素用于把"型号/类型被替换"这件事**显式告知用户**（而不是静默换）。
     """
     bank = _bank_templates()
     default_hint = _TEMPLATE_HINT.get(device_type, "")
+    type_mismatch: str | None = None
 
-    # 1) 请求的型号
+    # 1) 请求的型号（必须类型相符）
     if model_hint:
         for key, el in bank.items():
             if model_hint.lower() in key:
-                return copy.deepcopy(el), None
+                if _template_type_ok(el, device_type):
+                    return copy.deepcopy(el), None
+                type_mismatch = (
+                    f"设备型号 {model_hint} 实际是 {template_device_type(el) or '未知'} 类型，"
+                    f"与 type={device_type} 不符"
+                )
+                break
 
     # 2) 该类型的默认型号（可能是对请求型号的回退，需要提示）
     if default_hint:
         for key, el in bank.items():
-            if default_hint.lower() in key:
+            if default_hint.lower() in key and _template_type_ok(el, device_type):
                 note = None
-                if model_hint and model_hint.lower() not in key:
+                if type_mismatch:
+                    note = f"{type_mismatch}；已改用该类型的默认型号（{key}）。"
+                elif model_hint and model_hint.lower() not in key:
                     note = (
                         f"设备型号 {model_hint} 没有可用模板，已回退为该类型的默认型号 "
                         f"（{key}）；如需精确型号，请用 collect_templates.py 导入其模板。"
@@ -442,6 +478,10 @@ def build_topology_xml(
     duplicated_ports = spec_contract.find_duplicate_ports(spec)
     if duplicated_ports:
         raise ValueError("同一端口被多条链路占用（物理上不可能）: " + "、".join(duplicated_ports))
+    # 自环：同一设备连自己也会让 FROM/TO 指向同一个 save-ref-id（第二轮复核 A5）
+    self_loops = spec_contract.find_self_loops(spec)
+    if self_loops:
+        raise ValueError("存在自环链路（设备与自己相连）: " + "、".join(self_loops))
     for d in devices:
         if d.get("type") not in SUPPORTED_TYPES:
             raise ValueError(
@@ -694,9 +734,15 @@ def has_template(
     # 先做不需要解密的快速判断（模板银行命中）
     bank = _bank_templates()
     default_hint = _TEMPLATE_HINT.get(device_type, "")
-    if model and any(model.lower() in key for key in bank):
+    # 型号命中但**类型不符**不算"有模板"：否则会把错误类型的设备写进 .pkt（A6）
+    if model and any(
+        model.lower() in key and _template_type_ok(el, device_type) for key, el in bank.items()
+    ):
         return True
-    if default_hint and any(default_hint.lower() in key for key in bank):
+    if default_hint and any(
+        default_hint.lower() in key and _template_type_ok(el, device_type)
+        for key, el in bank.items()
+    ):
         return True
     try:
         with open(skeleton_path, "rb") as f:

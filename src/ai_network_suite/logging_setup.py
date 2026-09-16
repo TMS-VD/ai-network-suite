@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from . import paths
@@ -36,8 +37,9 @@ LOG_LEVEL_ENV = "AI_NETWORK_SUITE_LOG_LEVEL"
 LOG_FILE_ENV = "AI_NETWORK_SUITE_LOG_FILE"
 
 #: 带厂商前缀的密钥形态（前缀本身就是强信号，因此长度阈值取 3）。
-#: 对抗式复核（B-5）实测：原实现只认小写 ``sk-`` 且要求 ≥6 字符，于是
-#: ``SK-ABCDEF123456``、``sk-abc``、``xoxb-…``、``ghp_…``、``AIza…`` 全部原样泄漏。
+#: 对抗式复核（B-5 / A15）实测：原实现只认小写 ``sk-`` 且要求 ≥6 字符，于是
+#: ``SK-ABCDEF123456``、``sk-abc``、``xoxb-…``、``ghp_…``、``AIza…``、
+#: ``hf_…``、``npm_…``、``pypi-…`` 全部原样泄漏。
 _PREFIX_PATTERNS = (
     # OpenAI / Anthropic 风格：sk-、sk_live_、rk-
     re.compile(r"\b(?:sk|rk)[-_][A-Za-z0-9_\-]{3,}", re.IGNORECASE),
@@ -51,20 +53,29 @@ _PREFIX_PATTERNS = (
     re.compile(r"\bAKIA[0-9A-Z]{4,}"),
     # GitLab personal access token
     re.compile(r"\bglpat-[A-Za-z0-9_\-]{3,}", re.IGNORECASE),
+    # HuggingFace / npm / PyPI 令牌
+    re.compile(r"\bhf_[A-Za-z0-9]{3,}", re.IGNORECASE),
+    re.compile(r"\bnpm_[A-Za-z0-9]{3,}", re.IGNORECASE),
+    re.compile(r"\bpypi-[A-Za-z0-9_\-]{3,}", re.IGNORECASE),
 )
 
-#: ``Authorization: Bearer <token>`` —— 长度阈值从 6 降到 3：
-#: 曾经 3 字符的真 token 会因 `Bearer\s+\S{3,}` 不匹配而**原样落进日志**，
-#: 同时无害的单词 "Bearer" 反而被误掩码。
-_BEARER_RE = re.compile(r"(Bearer\s+)\S{3,}", re.IGNORECASE)
+#: ``Authorization: Bearer <token>``。
+#: token 的字符集要**排除**引号/逗号/右括号等结构字符：早期版本用 ``\S{3,}``
+#: 会把结尾的 ``'}`` 一起吃掉，导致结构化日志被破坏（对抗式复核 A15）。
+_TOKEN_CHARS = r"[^\s\"',;)\]}]{3,}"
+_BEARER_RE = re.compile(r"(Bearer\s+)" + _TOKEN_CHARS, re.IGNORECASE)
+
+#: ``Authorization: Basic <base64>``（HTTP 基本认证同样是凭据）
+_BASIC_RE = re.compile(r"(Basic\s+)" + _TOKEN_CHARS, re.IGNORECASE)
 
 #: ``api_key=xxx`` / ``"api_key": "xxx"`` / ``os.environ["api_key"] = "xxx"`` 等赋值形态。
-#: 键名与 ``=``/``:`` 之间允许夹引号、右方括号、空格（原实现漏掉了
-#: ``os.environ["api_key"] = "…"`` 这种最常见的手写形态）。
+#: 键名与 ``=``/``:`` 之间允许夹引号、方括号、空格以及控制字符
+#: （``token\x00=abcdef`` 这种形态原实现会漏掉）；长度阈值降到 2，覆盖短测试 Key。
 _ASSIGN_RE = re.compile(
-    r"((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|secret|token)"
-    r"[\"'\]]*\s*[=:]\s*[\"']?)"
-    r"([^\s\"',}\]]{3,})",
+    r"((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|secret|client[_-]?secret"
+    r"|password|passwd|accountkey|bearer|token|key)"
+    r"[\"'\]]*[^\w]{0,3}[=:]\s*[\"']?)"
+    r"(" + _TOKEN_CHARS.replace("{3,}", "{2,}") + r")",
     re.IGNORECASE,
 )
 
@@ -74,9 +85,14 @@ _configured = False
 def redact(text: str) -> str:
     """把文本中的密钥形态替换为掩码。
 
-    覆盖：厂商前缀令牌（``sk-``/``xoxb-``/``ghp_``/``AIza``/``AKIA``/``glpat-``）、
-    ``Bearer <token>``、以及 ``api_key`` 类赋值（含 ``os.environ["api_key"] = …``）。
-    宁可多掩码（把可疑串变成 ``***``），也不放真密钥进日志。
+    覆盖：厂商前缀令牌（``sk-``/``xoxb-``/``ghp_``/``AIza``/``AKIA``/``glpat-``/
+    ``hf_``/``npm_``/``pypi-``）、``Bearer``/``Basic`` 认证头、以及 ``api_key``
+    类赋值（含 ``os.environ["api_key"] = …``、``"key": "…"``、``AccountKey=…``）。
+    宁可多掩码（把可疑串变成 ``***``），也不放真密钥进日志/界面。
+
+    注意范围：本函数只保证**它被调用的出口**（本模块安装的 handler、CLI 打印、
+    GUI 输出区）已脱敏；若调用方自己先用 ``logging.basicConfig`` 装了别的 handler，
+    那个 handler 不受本模块控制——因此正确做法是让本模块负责日志初始化。
     """
     if not text:
         return text
@@ -84,6 +100,7 @@ def redact(text: str) -> str:
     for pattern in _PREFIX_PATTERNS:
         out = pattern.sub("***", out)
     out = _BEARER_RE.sub(r"\1***", out)
+    out = _BASIC_RE.sub(r"\1***", out)
     out = _ASSIGN_RE.sub(r"\1***", out)
     return out
 
@@ -109,7 +126,7 @@ def setup_logging(level: str | None = None, log_file: str | Path | None = None) 
             自动落到应用目录，便于事后排查。
 
     Returns:
-        实际写入的文件路径；仅记录到 stderr 时返回 ``None``。
+        实际写入的文件路径；**确实**无法写文件时返回 ``None``（此时日志只进 stderr）。
     """
     global _configured
     root = logging.getLogger()
@@ -125,24 +142,36 @@ def setup_logging(level: str | None = None, log_file: str | Path | None = None) 
     for noisy in ("urllib3", "requests", "charset_normalizer"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    target: Path | None = None
-    explicit = log_file or os.environ.get(LOG_FILE_ENV)
+    explicit = str(log_file).strip() if log_file else (os.environ.get(LOG_FILE_ENV) or "").strip()
+    # 候选路径按优先级排列，逐个尝试；最后一个候选是"临时目录"，
+    # 因为打包后（--windowed）stderr 是 None，回退到 stderr 等于**彻底丢日志**
+    # （对抗式复核 A11：Program Files 这类只读目录下完全无法诊断）。
+    candidates: list[Path] = []
     if explicit:
-        target = Path(explicit).expanduser()
-    elif paths.is_frozen():
-        # 打包运行默认无控制台，必须落文件，否则日志全部丢失
-        target = _default_log_file()
+        candidates.append(Path(explicit).expanduser())
+    if paths.is_frozen():
+        candidates.append(_default_log_file())
+        candidates.append(Path(tempfile.gettempdir()) / "ai-network-suite.log")
 
-    handler: logging.Handler
-    if target is not None:
+    handler: logging.Handler | None = None
+    target: Path | None = None
+    for candidate in candidates:
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            handler = logging.FileHandler(target, encoding="utf-8")
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(candidate, encoding="utf-8")
         except OSError:
-            handler = logging.StreamHandler(sys.stderr)
-            target = None
-    else:
+            continue
+        target = candidate
+        break
+    if handler is None:
         handler = logging.StreamHandler(sys.stderr)
+        if candidates and sys.stderr is not None:
+            # 有期望的日志路径但全部写不进去：必须让用户知道
+            # （windowed 冻结进程中 stderr 为 None，此时无处可打印）
+            print(
+                f"[警告] 无法写入日志文件（已尝试 {len(candidates)} 个位置），本次运行不保留日志。",
+                file=sys.stderr,
+            )
 
     handler.setFormatter(formatter)
     root.addHandler(handler)

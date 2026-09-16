@@ -217,6 +217,11 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
         if a not in type_of or b not in type_of:
             warnings.append(f"已跳过引用不存在设备的连接: {a} -> {b}")
             continue
+        # 0) 自环：同一设备连自己 -> 移除（一个端口不可能接在自己所属设备上，
+        #    写进 .pkt 会让 FROM/TO 指向同一个 save-ref-id —— 对抗式复核 A5）
+        if isinstance(a, str) and isinstance(b, str) and a.strip() == b.strip():
+            warnings.append(f"已移除自环链路: {a} 连接到了它自己（同一设备不能与自己连线）。")
+            continue
         # 1) 接入交换机之间互连 -> 移除
         if type_of[a] == "switch" and type_of[b] == "switch" and a != core_name and b != core_name:
             warnings.append(f"已移除接入交换机 {a} 与 {b} 之间的互连（防止物理环路）。")
@@ -282,14 +287,16 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
             port = fixed.get(port_key)
             if dev not in claimed or not isinstance(port, str) or not port:
                 continue
-            if port in claimed[dev] and dev in switch_pool:
+            # 端口比较前先归一化：FastEthernet0/1 与 FastEthernet0/01 是同一物理端口
+            # （对抗式复核 A8：按字符串比较会让查重被绕过）
+            if spec_contract.normalize_port(port) in claimed[dev] and dev in switch_pool:
                 _switch, new_port = allocate([dev], dev)
                 warnings.append(
                     f"{dev} 的端口 {port} 被多条链路占用（一个端口不能接两台设备），"
                     f"已把重复的那条改到 {new_port}。"
                 )
                 fixed[port_key] = new_port
-            claimed[dev].add(fixed[port_key])
+            claimed[dev].add(spec_contract.normalize_port(fixed[port_key]))
         deduped.append(fixed)
     clean = deduped
 

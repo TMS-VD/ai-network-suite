@@ -1,11 +1,20 @@
 # ============================================================================
 # CI — 质量门禁（NFR-02）
 # ============================================================================
-# 在 push / PR 上执行：静态检查（ruff）+ 类型检查（mypy）+ 单元测试与覆盖率。
-# 任一环节失败即红灯，作为合并前提。
+# 两个 job：
+#   1) test    —— 在 ubuntu-latest 与 windows-latest × Python 3.10/3.11/3.12 上
+#                  执行四项检查：ruff check / ruff format --check / mypy / pytest --cov。
+#                  任一失败即红灯，作为合并前提。
+#   2) package —— 仅 windows-latest：用仓库的 NetConfigSuite.spec 构建单文件 exe，
+#                  并对**产物**跑 `--selftest`（无界面、可在 CI 跑），
+#                  确认"打包后资源齐全 + 冻结态自检通过"。
 #
-# 说明：GUI 相关测试在无图形显示的环境下会自行 skip（见 tests/test_gui_app.py），
-# 因此 Ubuntu runner 也能跑完整套件；Windows runner 用于以真实 exe 流程验证打包。
+# 边界（如实说明，第二轮复核 A4 修正了原先含糊的注释）：
+#   * `--gui-smoke` 与"只读目录验证"需要真实窗口/ACL，**不在 CI 强制**，
+#     由发布前本地执行 `build_exe.ps1`（内含两级自检）与
+#     `scripts/verify_readonly_exe.ps1` 覆盖；
+#   * GUI 相关单元测试在无图形环境会自动 skip（见 tests/test_gui_app.py），
+#     因此 ubuntu runner 也能跑完整套件。
 # ============================================================================
 name: CI
 
@@ -69,4 +78,68 @@ jobs:
         with:
           name: coverage-${{ matrix.os }}-py${{ matrix.python-version }}
           path: coverage.xml
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
+  # 打包门禁：验证"仓库里的 spec 能构建出可用的单文件 exe，且冻结态自检通过"。
+  # 为什么单列一个 job（第二轮复核 A4）：原先 CI 只在两个 OS 上跑四项检查，
+  # 而注释却写"Windows runner 用于以真实 exe 流程验证打包"——声明与事实不符。
+  # 现在把这条声明真正落实为可执行的门禁。
+  # ---------------------------------------------------------------------------
+  package:
+    name: 打包与冻结自检（Windows）
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: 安装依赖与打包工具
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -e ".[dev]"
+
+      # 用仓库的 spec 构建（打包参数的单一来源），产出 dist/NetConfigSuite.exe
+      - name: 构建单文件 exe
+        run: pyinstaller --noconfirm NetConfigSuite.spec
+
+      - name: 冻结态自检（--selftest）
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\dist\NetConfigSuite.exe" -ArgumentList "--selftest" -PassThru
+          if (-not $p.WaitForExit(300000)) {
+            Write-Host "::error::--selftest 超过 300s 未退出（疑似挂死）"
+            $p.Kill()
+            exit 1
+          }
+          Get-Content ".\dist\selftest.txt"
+          if ($p.ExitCode -ne 0) { Write-Host "::error::自检失败（exit=$($p.ExitCode)）"; exit 1 }
+          if (-not (Select-String -Path ".\dist\selftest.txt" -Pattern "RESULT=PASS" -Quiet)) {
+            Write-Host "::error::自检报告未包含 RESULT=PASS"
+            exit 1
+          }
+
+      # GUI 冒烟需要真实窗口；runner 环境不保证可用，因此**不阻断** CI，
+      # 只把结果作为附件留档（权威判定在发布前的 build_exe.ps1 里）。
+      - name: GUI 冒烟（不阻断，仅留档）
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath ".\dist\NetConfigSuite.exe" -ArgumentList "--gui-smoke" -PassThru
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); exit 1 }
+          if (Test-Path ".\dist\gui_smoke.txt") { Get-Content ".\dist\gui_smoke.txt" }
+          exit $p.ExitCode
+
+      - name: 上传打包自检报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-selftest
+          path: |
+            dist/selftest.txt
+            dist/gui_smoke.txt
           if-no-files-found: ignore

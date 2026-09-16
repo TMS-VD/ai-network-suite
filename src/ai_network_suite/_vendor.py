@@ -28,7 +28,7 @@ from typing import Any
 
 from . import paths
 
-__all__ = ["ensure_importable"]
+__all__ = ["ensure_importable", "load_crypto", "load_crypto_parts"]
 
 _injected = False
 
@@ -36,18 +36,33 @@ _injected = False
 def ensure_importable() -> None:
     """确保 vendored Unpacket 可被顶层导入（幂等）。
 
-    源码检出：把 ``tools/unpacket`` 加入 ``sys.path``。
+    源码检出：把 ``tools/unpacket`` 追加到 ``sys.path`` **末尾**。
     打包产物：依赖 PyInstaller 已收集的模块，不做任何路径注入。
+
+    为什么是 `append` 而不是 `insert(0, …)`（对抗式复核 A20）：插到最前面会让
+    该目录**优先于标准库**，里面的任意 ``*.py``（例如 ``statistics.py``）都能
+    劫持后续的新导入。追加到末尾即可满足"顶层绝对导入"的需求，又不抢占优先级。
+
+    Raises:
+        RuntimeError: 源码检出里找不到 vendored 目录（例如以**非 editable**
+            方式安装、wheel 里不含 ``tools/unpacket``）——给出明确中文原因，
+            而不是让 `import Decipher` 抛裸 ModuleNotFoundError（对抗式复核 A12）。
     """
     global _injected
     if _injected:
         return
     if not paths.is_frozen():
         vendor = paths.unpacket_dir()
-        if vendor is not None:
-            entry = str(vendor)
-            if entry not in sys.path:
-                sys.path.insert(0, entry)
+        if vendor is None:
+            raise RuntimeError(
+                "缺少 vendored 解密组件（tools/unpacket）。"
+                "本项目通过源码检出或 `pip install -e .` 使用；"
+                "若以 `pip install .`（非 editable）安装，wheel 中不含该目录，"
+                "因此 .pkt 相关功能不可用。请改用 editable 安装或直接使用打包好的 exe。"
+            )
+        entry = str(vendor)
+        if entry not in sys.path:
+            sys.path.append(entry)
     _injected = True
 
 
@@ -79,3 +94,21 @@ def load_crypto() -> tuple[Any, Any, Any, Any, Any]:
     decrypt_pkt = _import_decipher()
     compress_qt, obf_stage2, encrypt_pkt, obf_stage1 = _import_repacket()
     return decrypt_pkt, compress_qt, obf_stage2, encrypt_pkt, obf_stage1
+
+
+def load_crypto_parts() -> tuple[Any, Any, Any, Any, Any]:
+    """加载 vendored 解密的**分步原语**（供受控解密实现使用）。
+
+    为什么需要：vendored 的 ``uncompress_qt`` 会先全量解压再按头部声明长度切片，
+    因此无法在解压前设限。要加"解压炸弹"防护又不能修改 vendored 文件，只能在
+    本项目内按同样步骤重排一次（见 :func:`ai_network_suite.pkt_crypto._decrypt_checked`）。
+
+    Returns:
+        ``(deobf_stage1, deobf_stage2, uncompress_qt, EAX, Twofish)``
+    """
+    ensure_importable()
+    from Decipher.eax import EAX
+    from Decipher.pt_crypto import deobf_stage1, deobf_stage2, uncompress_qt
+    from Decipher.twofish import Twofish
+
+    return deobf_stage1, deobf_stage2, uncompress_qt, EAX, Twofish

@@ -46,6 +46,24 @@ def _noop(_message: str) -> None:
     """默认进度回调（什么也不做）。"""
 
 
+def _validated_config(config: Any) -> dict[str, str]:
+    """校验 API 配置的形状，把裸异常收敛成带原因的中文错误。
+
+    对抗式复核 A13：``generate_topology(..., config={"api_key": "x"})`` 会抛
+    ``KeyError: 'api_base'``；``config=[1, 2]`` 会抛 ``AttributeError``——
+    而本项目对外的承诺是"畸形输入一律给出带定位信息的中文异常"。
+    """
+    if not isinstance(config, dict):
+        raise ValueError(
+            f"API 配置必须是字典（映射），实际是 {type(config).__name__}。"
+            "请传入 {'api_base': ..., 'api_key': ..., 'model': ...}"
+        )
+    cfg = {k: v for k, v in config.items() if isinstance(k, str)}
+    if cfg.get("api_base") is None and cfg.get("api_key"):
+        raise ValueError("API 配置缺少 api_base（服务地址），例如 https://api.deepseek.com/v1")
+    return cfg
+
+
 @dataclass
 class TopologyResult:
     """① 生成拓扑的结果。"""
@@ -117,7 +135,7 @@ def generate_topology(
         Exception: LLM 调用或构建失败（由调用方决定如何呈现）。
     """
     report = progress or _noop
-    cfg = config or nlp_parser.load_config()
+    cfg = _validated_config(config or nlp_parser.load_config())
     if not cfg.get("api_key"):
         raise RuntimeError("未配置 DEEPSEEK_API_KEY（请在 .env 或 config.json 中设置）")
 
@@ -187,7 +205,7 @@ def generate_configs(
         :class:`ConfigsResult`
     """
     report = progress or _noop
-    cfg = config or nlp_parser.load_config()
+    cfg = _validated_config(config or nlp_parser.load_config())
 
     report("解析拓扑文件…")
     data, summary = topology_reader.load_topology(topo_path)

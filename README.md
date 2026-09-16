@@ -6,13 +6,13 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-346-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-401-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
-**版本**：0.2.1 · 详见 [CHANGELOG](CHANGELOG.md) — 0.2.0 为面向企业审核级的工程化升级，
-包含**项目结构变更**，升级前请阅读其中的 `BREAKING` 段；0.2.1 是交付前两轮对抗式复核的
-修复版本（门禁真实化、端口耗尽/脱敏/裸异常/打包挂死等缺陷修复）。
+**版本**：0.2.2 · 详见 [CHANGELOG](CHANGELOG.md) — 0.2.0 为面向企业审核级的工程化升级，
+包含**项目结构变更**，升级前请阅读其中的 `BREAKING` 段；0.2.1 / 0.2.2 是交付前三轮对抗式复核的
+修复版本（门禁真实化、脱敏与解压炸弹防护、端口/自环等数据完整性、打包挂死、界面与文档声明校正）。
 
 ---
 
@@ -73,6 +73,9 @@ Cisco Packet Tracer 里摆出来、再把每台设备的配置敲进去"。
 （由 `layout` 引擎产出的真实坐标渲染，非 CPT 截图，因此可复现）：
 
 ![旧网格与分层布局对比](docs/images/layout-comparison.png)
+
+*由 `scripts/make_layout_comparison.py` 生成：用**同一份拓扑规格**分别跑两种布局策略，
+图上的交叉数/同层 y 极差等指标由 `layout` 引擎现场计算（因此图与引擎不会脱节）。*
 
 标准三层场景（10 设备 / 11 链路，双上行）实测：
 
@@ -233,8 +236,9 @@ notepad .env          # 填入 DEEPSEEK_API_KEY
 从 [Releases](https://github.com/TMS-VD/ai-network-suite/releases) 下载
 `NetConfigSuite.exe`，双击运行即可。或自行构建（见[构建单文件 exe](#构建单文件-exe)）。
 
-exe 首次运行会在同目录生成 `config.json` 保存你在界面里填写的 API Key
-（仅本机、明文、可随时删除；详见 [SECURITY.md](SECURITY.md)）。
+exe 运行时会从同目录的 `config.json` 读取配置；该文件在你在界面里点「保存配置」
+（或走一次生成流程）之后才会被创建，内容是明文 API Key
+（仅本机、可随时删除；详见 [SECURITY.md](SECURITY.md)）。
 
 ### 第一次跑通建议
 
@@ -350,8 +354,8 @@ ai-network-suite/
 │   └── resources/                 # 运行时资源（随包分发）
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
-│       └── fixtures/              # 真实 CPT 格式兼容性夹具（自检用）
-├── tests/                         # 346 项测试
+│       └── fixtures/              # 兼容性夹具（自造拓扑 + 真实 .pkt 加密容器，自检用）
+├── tests/                         # 401 项测试
 ├── scripts/                       # 可复现截图 + 只读目录验证脚本
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
@@ -443,7 +447,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：346 项测试通过 · 覆盖率 86%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+**当前状态**：401 项测试通过 · 覆盖率 86%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
 ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
@@ -544,8 +548,8 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
       当前刻意未启用——真实 8.2 骨架中只出现过 `eStraightThrough`，
       凭空写入未经实证的枚举值可能导致文件无法打开。
       需在 CPT 中实测确认后再启用（这是本项目的既定原则：不写入未验证的格式取值）。
-- [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前实测：整体 86%、`cli_generator` 100%、布局引擎 98%）
-- [x] 界面截图可复现生成（`scripts/screenshot_gui.py`）与英文文档（`README.en.md`）
+- [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前实测：整体 86%、`cli_generator` 100%、布局引擎 99%），分模块 ≥90% 由 `test_repo_hygiene.py` 的聚焦子集覆盖率断言锁定
+- [x] 界面截图可复现生成（`scripts/screenshot_gui.py`）与英文文档（[`README.en.md`](README.en.md)）
 - [ ] 更多设备型号模板（ASA、无线控制器等）
 - [ ] 布局策略扩展（正交连线、层次压缩）
 

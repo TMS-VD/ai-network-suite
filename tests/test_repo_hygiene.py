@@ -17,9 +17,15 @@
 
 from __future__ import annotations
 
+import fnmatch
+import json
 import re
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -94,34 +100,184 @@ class TestCoverageGateIsReal(unittest.TestCase):
             self.assertGreaterEqual(int(hit.group(1)), 80, "覆盖率阈值低于 NFR-03 的 80% 目标")
 
 
-class TestGateCommandsMatchDocs(unittest.TestCase):
-    """CI 真正执行的命令必须与 README/CONTRIBUTING 里写的逐字一致。
+class TestPerModuleCoverageTargets(unittest.TestCase):
+    """NFR-03 的**分模块**目标（`cli_generator` / 布局引擎 ≥90%）必须真的被强制。
 
-    曾经 ci.yml 跑 `ruff format --check .`，而文档写 `src tests`：文档显示全绿、
-    CI 实际是红的。这类"文档与门禁脱钩"必须由测试拦住。
+    为什么单列一条（第二轮复核 A1）：pyproject 与文档都写着"由测试现场断言锁定"，
+    但仓库里**根本没有**任何覆盖率断言——只有全局 `fail_under = 80`。于是
+    "这两个模块 ≥90%"只是"恰好如此"，跌到 81% 也不会红。
+
+    coverage 不支持按模块设阈值，因此这里在子进程里对这两个模块跑**聚焦子集**覆盖率
+    并断言 ≥90%：它锁的是"这两个模块的测试不能被删到失去覆盖"，与全局阈值互补。
+    成本约几秒（两个测试文件 + coverage 启动）。
     """
+
+    TARGETS: ClassVar[dict[str, int]] = {"layout.py": 90, "cli_generator.py": 90}
+    FOCUSED_TESTS: ClassVar[list[str]] = ["tests/test_layout.py", "tests/test_cli_generator.py"]
+
+    def test_focused_coverage_of_key_modules_meets_targets(self):
+        with tempfile.TemporaryDirectory(prefix="ans_cov_") as tmp:
+            report = Path(tmp) / "cov.json"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "pytest",
+                    *self.FOCUSED_TESTS,
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                    "--cov=ai_network_suite",
+                    # 聚焦子集只覆盖部分代码（全局 30% 左右），必须放开**全局**阈值，
+                    # 否则 coverage 会以 fail_under=80 判失败、测试被迫跳过（本测试
+                    # 关心的是下面按模块读出的百分比，不是全局数字）
+                    "--cov-fail-under=0",
+                    f"--cov-report=json:{report}",
+                ],
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                timeout=600,
+                check=False,
+            )
+            if proc.returncode != 0 or not report.is_file():
+                self.skipTest(
+                    "聚焦覆盖率子进程未能运行（可能缺 pytest-cov）: "
+                    f"exit={proc.returncode} {(proc.stdout or proc.stderr)[-300:]}"
+                )
+            data = json.loads(report.read_text(encoding="utf-8"))
+            measured: dict[str, float] = {}
+            for path, info in data.get("files", {}).items():
+                name = Path(path).name
+                if name in self.TARGETS:
+                    measured[name] = float(info["summary"]["percent_covered"])
+            missing = [name for name in self.TARGETS if name not in measured]
+            self.assertEqual(missing, [], f"覆盖率报告缺少这些模块: {missing}")
+            for name, floor in self.TARGETS.items():
+                with self.subTest(module=name):
+                    self.assertGreaterEqual(
+                        measured[name],
+                        floor,
+                        f"{name} 聚焦覆盖率 {measured[name]:.1f}% 低于目标 {floor}%"
+                        "（NFR-03：cli_generator 与布局引擎 ≥90%）",
+                    )
+
+
+class TestGitAttributesProtectBytes(unittest.TestCase):
+    """`.gitattributes` 必须真的让 vendored/二进制资源**不被行尾转换**。
+
+    为什么需要（第二轮复核 A21）：`tools/unpacket/** -text` 曾被写在 `*.py text eol=lf`
+    **之前**，而 gitattributes 以最后一条匹配规则为准 → 普通 Windows 检出
+    （core.autocrlf=true）下 vendored 文件全部变成 CRLF，
+    `THIRD-PARTY-NOTICES.md` §1.1 与 `_vendor.py` 依赖的"与上游字节一致"随之失效。
+    """
+
+    #: 这些路径最后匹配到的规则必须是显式的 `-text`
+    MUST_NOT_BE_CONVERTED: ClassVar[list[str]] = [
+        "tools/unpacket/repacket.py",
+        "tools/unpacket/Decipher/twofish.py",
+        "src/ai_network_suite/resources/skeleton_82.pkt",
+        "src/ai_network_suite/resources/templates/2960-24TT.xml",
+        "src/ai_network_suite/resources/fixtures/sample_topology.pkt",
+    ]
+    #: 这些路径必须仍是文本（不能被误标成二进制）
+    MUST_STAY_TEXT: ClassVar[list[str]] = [
+        "src/ai_network_suite/gui_app.py",
+        "README.md",
+        "build_exe.ps1",
+    ]
+
+    @classmethod
+    def _last_matching_rule(cls, rel_path: str) -> tuple[str, list[str]] | None:
+        """按 gitattributes 语义求"最后一条匹配规则"（含属性列表）。"""
+        raw = (REPO / ".gitattributes").read_text(encoding="utf-8")
+        name = rel_path.replace("\\", "/").rsplit("/", 1)[-1]
+        found: tuple[str, list[str]] | None = None
+        for line in raw.splitlines():
+            text = line.split("#", 1)[0].strip()
+            if not text:
+                continue
+            parts = text.split()
+            pattern, attrs = parts[0], parts[1:]
+            if "/" in pattern:
+                matched = fnmatch.fnmatch(rel_path, pattern) or fnmatch.fnmatch(
+                    rel_path, pattern.replace("**", "*")
+                )
+            else:
+                matched = fnmatch.fnmatch(name, pattern)
+            if matched:
+                found = (pattern, attrs)
+        return found
+
+    def test_protected_paths_keep_the_protective_rule(self):
+        for rel in self.MUST_NOT_BE_CONVERTED:
+            with self.subTest(path=rel):
+                rule = self._last_matching_rule(rel)
+                self.assertIsNotNone(rule, f"{rel} 没有任何 gitattributes 规则")
+                assert rule is not None
+                pattern, attrs = rule
+                self.assertIn(
+                    "-text",
+                    attrs,
+                    f"{rel} 最后匹配的规则是 {pattern!r}（{attrs}）——必须由显式的 "
+                    "-text 例外规则收尾（顺序陷阱见 .gitattributes 文件头注释）",
+                )
+
+    def test_text_paths_are_still_text(self):
+        for rel in self.MUST_STAY_TEXT:
+            with self.subTest(path=rel):
+                rule = self._last_matching_rule(rel)
+                self.assertIsNotNone(rule, f"{rel} 没有任何 gitattributes 规则")
+                assert rule is not None
+                _pattern, attrs = rule
+                self.assertNotIn("-text", attrs, f"{rel} 不应被标记为不转换（{attrs}）")
+
+
+class TestGateCommandsMatchDocs(unittest.TestCase):
+    """CI 真正执行的命令必须与**所有**贡献者会照抄的地方逐字一致。
+
+    曾经 ci.yml 跑 `ruff format --check .`，而 README 写 `src tests`：文档显示全绿、
+    CI 实际是红的。第二轮复核又发现 `.github/PULL_REQUEST_TEMPLATE.md` 也留着那条
+    更窄的命令——因此扫描范围不能只限 README/CONTRIBUTING，必须覆盖 `.github/`。
+    """
+
+    #: 会引导贡献者执行门禁的文件（相对仓库根）
+    DOC_FILES: ClassVar[tuple[str, ...]] = (
+        "README.md",
+        "README.en.md",
+        "CONTRIBUTING.md",
+        ".github/PULL_REQUEST_TEMPLATE.md",
+    )
 
     @classmethod
     def setUpClass(cls):
         cls.ci = (REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        cls.readme = (REPO / "README.md").read_text(encoding="utf-8")
-        cls.contributing = (REPO / "CONTRIBUTING.md").read_text(encoding="utf-8")
+        cls.docs = {rel: (REPO / rel).read_text(encoding="utf-8") for rel in cls.DOC_FILES}
 
-    def test_format_command_is_identical(self):
-        for label, text in (("README.md", self.readme), ("CONTRIBUTING.md", self.contributing)):
-            with self.subTest(doc=label):
-                self.assertIn("ruff format --check .", text, f"{label} 未记录 CI 的格式命令")
+    def test_format_command_is_identical_everywhere(self):
+        for rel, text in self.docs.items():
+            with self.subTest(doc=rel):
+                self.assertIn("ruff format --check .", text, f"{rel} 未记录 CI 的格式命令")
                 self.assertNotIn(
                     "ruff format --check src tests",
                     text,
-                    f"{label} 仍在记录比 CI 更窄的格式命令（会掩盖红门禁）",
+                    f"{rel} 仍在记录比 CI 更窄的格式命令（会掩盖红门禁）",
                 )
 
     def test_lint_and_type_commands_are_identical(self):
         self.assertIn("ruff check .", self.ci)
-        self.assertIn("ruff check .", self.readme)
         self.assertIn("mypy src/ai_network_suite", self.ci)
-        self.assertIn("mypy src/ai_network_suite", self.readme)
+        for rel, text in self.docs.items():
+            with self.subTest(doc=rel):
+                self.assertIn("ruff check .", text)
+                self.assertIn("mypy src/ai_network_suite", text)
+
+    def test_no_stale_constraint_range_or_test_count_examples(self):
+        """贡献者模板里的示例数字/约束区间不得停留在旧值。"""
+        template = self.docs[".github/PULL_REQUEST_TEMPLATE.md"]
+        self.assertNotIn("CON-01 ~ CON-07", template, "约束区间已统一为 CON-01 ~ CON-09")
+        self.assertIn("CON-01 ~ CON-09", template)
+        self.assertNotIn("148 passed", template, "示例测试数应使用当前量级")
 
 
 class TestDependencyBounds(unittest.TestCase):

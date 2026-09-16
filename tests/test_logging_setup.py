@@ -65,6 +65,16 @@ class TestRedact(unittest.TestCase):
         ("apikey: supersecret12345", "supersecret12345"),
         ("API_KEY = supersecret12345", "supersecret12345"),
         ("access_token=supersecret12345", "supersecret12345"),
+        # 第二轮复核 A15 补的缺口
+        ('{"key": "9f3a2b7c8d1e4f5a6b0c9d8e7f6a5b4c"}', "9f3a2b7c8d1e4f5a6b0c9d8e7f6a5b4c"),
+        ("Authorization: Basic YWJjZGVmZ2hpamtsbW5vcA==", "YWJjZGVmZ2hpamtsbW5vcA=="),
+        ("AccountKey=YWJjZGVmZ2hpamtsbW5vcA==", "YWJjZGVmZ2hpamtsbW5vcA=="),
+        ("password: hunter2secret", "hunter2secret"),
+        ("client_secret=abcdefghijklmnop", "abcdefghijklmnop"),
+        ("token\x00=abcdef", "abcdef"),
+        ("hf_ABCDEFGHIJKLMNOP", "hf_ABCDEFGHIJKLMNOP"),
+        ("npm_abcdefghijklmnop", "npm_abcdefghijklmnop"),
+        ("pypi-AgEIcHlwaS5vcmcCJGFiY2Rl", "pypi-AgEIcHlwaS5vcmcCJGFiY2Rl"),
     ]
 
     def test_secret_shapes_are_all_masked(self):
@@ -73,6 +83,17 @@ class TestRedact(unittest.TestCase):
                 out = logging_setup.redact(text)
                 self.assertNotIn(secret, out, f"密钥未被抹掉: {text!r} -> {out!r}")
                 self.assertIn("***", out)
+
+    def test_masking_does_not_eat_surrounding_structure(self):
+        """掩码不能把结尾的引号/括号一起吃掉（A15：会破坏结构化日志）。"""
+        self.assertEqual(
+            logging_setup.redact("{'Authorization': 'Bearer abcdef123456'}"),
+            "{'Authorization': 'Bearer ***'}",
+        )
+        self.assertEqual(
+            logging_setup.redact('headers={"Authorization": "Bearer abcdef123456"}'),
+            'headers={"Authorization": "Bearer ***"}',
+        )
 
     def test_plain_text_unchanged(self):
         # 掩码不能变成"见谁掩谁"：无害文本必须原样保留
@@ -178,6 +199,31 @@ class TestSetupLogging(unittest.TestCase):
         returned = logging_setup.setup_logging(log_file=unwritable)
         self.assertIsNone(returned)
         self.assertTrue(logging.getLogger().handlers, "退回 stderr 后仍应有处理器")
+
+    def test_frozen_unwritable_app_dir_falls_back_to_temp(self):
+        """冻结运行 + exe 目录不可写时，必须退到**临时目录**而不是丢弃日志。
+
+        第二轮复核 A11：windowed 冻结进程的 stderr 为 ``None``，回退到 stderr
+        等于日志彻底消失（Program Files 这类只读目录下完全无法诊断）。
+        """
+        unwritable = Path("Z:/definitely/not/a/dir") if os.name == "nt" else Path("/proc/nope")
+        with (
+            mock.patch.object(paths, "is_frozen", return_value=True),
+            mock.patch.object(
+                logging_setup, "_default_log_file", return_value=unwritable / "a.log"
+            ),
+        ):
+            returned = logging_setup.setup_logging()
+        try:
+            self.assertIsNotNone(returned, "必须退到临时目录，而不是丢弃日志")
+            assert returned is not None
+            self.assertEqual(returned.parent, Path(tempfile.gettempdir()))
+            self.assertTrue(
+                any(isinstance(h, logging.FileHandler) for h in logging.getLogger().handlers),
+                "退到临时目录后仍应是文件处理器（stderr 在 windowed 下不可用）",
+            )
+        finally:
+            _reset_logging()
 
     def test_third_party_loggers_quieted(self):
         logging_setup.setup_logging()

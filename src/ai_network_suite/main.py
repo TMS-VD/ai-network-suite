@@ -31,9 +31,18 @@ def _setup_console_encoding() -> None:
                 stream.reconfigure(encoding="utf-8")
 
 
-def _handle_error(exc: Exception) -> None:
+def _handle_error(exc: Exception) -> int:
+    """打印可读错误并返回**非零**退出码。
+
+    对抗式复核 B2：原先错误路径也 exit 0，于是 ``main.py --topology missing.pkt``
+    之类的失败在脚本/CI 里完全无法检测。现在错误一律以退出码 1 结束
+    （打印仍然保持中文友好，两者不冲突）。
+    """
     _log.error("命令执行失败: %s", exc, exc_info=_log.isEnabledFor(10))
-    print(f"[错误] {exc}")
+    # 用户可见的错误出口同样必须脱敏：异常文本可能带出 api_base 上的 api_key
+    # 查询参数，或 requests 回显的 Authorization 值（对抗式复核 A1）。
+    print(f"[错误] {logging_setup.redact(str(exc))}")
+    return 1
 
 
 def run_gen_topology(
@@ -69,7 +78,7 @@ def run_gen_configs(topo_path: str, user_text: str) -> None:
         print()
 
 
-def main() -> None:
+def main() -> int:
     _setup_console_encoding()
     parser = argparse.ArgumentParser(description="AI 网络拓扑一体化工具（生成拓扑 / 生成配置指令）")
     parser.add_argument(
@@ -104,8 +113,8 @@ def main() -> None:
         try:
             run_gen_topology(args.gen_topology, out, layout_options=layout_options)
         except Exception as exc:
-            _handle_error(exc)
-        return
+            return _handle_error(exc)
+        return 0
 
     if args.topology:
         if not args.input:
@@ -113,8 +122,8 @@ def main() -> None:
         try:
             run_gen_configs(args.topology, args.input)
         except Exception as exc:
-            _handle_error(exc)
-        return
+            return _handle_error(exc)
+        return 0
 
     if args.input:
         try:
@@ -124,11 +133,12 @@ def main() -> None:
             print("【生成的 CLI 配置】")
             print(cli_generator.generate_cli(data))
         except Exception as exc:
-            _handle_error(exc)
-        return
+            return _handle_error(exc)
+        return 0
 
     parser.print_help()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

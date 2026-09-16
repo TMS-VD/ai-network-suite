@@ -306,6 +306,51 @@ class TestGridFallback(unittest.TestCase):
         self.assertEqual(layout.count_link_crossings(MEDIUM_COMPANY, grid), 5)
         self.assertEqual(layout.count_link_crossings(MEDIUM_COMPANY, hier), 0)
 
+    def test_firewall_is_above_core_even_without_isp(self):
+        """没有 ISP 时，防火墙仍必须比核心交换机高一层。
+
+        变异测试（第二轮复核 M11）把 `roles` 里 FIREWALL 的层级从 1 改成 2（=核心层），
+        结果两者被压到**同一行**——而全套测试仍然全绿。含 ISP 的场景会被分层权重
+        掩盖，因此必须用"无 ISP"场景锁定该层级关系。
+        """
+        self.assertLess(
+            roles.layout_tier("FW1", "router"),
+            roles.layout_tier("CoreSW", "switch", "3560-24PS"),
+            "防火墙层级必须高于核心层",
+        )
+        spec = {
+            "devices": [
+                {"name": "FW1", "type": "router"},
+                {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {
+                    "src": "FW1",
+                    "src_port": "FastEthernet0/0",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "CoreSW",
+                    "src_port": "FastEthernet0/2",
+                    "dst": "SW1",
+                    "dst_port": "FastEthernet0/1",
+                },
+                {
+                    "src": "SW1",
+                    "src_port": "FastEthernet0/2",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+            ],
+        }
+        pos = layout.compute_layout(spec)
+        self.assertLess(pos["FW1"][1], pos["CoreSW"][1], "防火墙必须在核心层之上")
+        self.assertLess(pos["CoreSW"][1], pos["SW1"][1], "核心层必须在接入层之上")
+        self.assertLess(pos["SW1"][1], pos["PC1"][1], "接入层必须在主机之上")
+
     def test_unknown_strategy_raises(self):
         with self.assertRaises(ValueError):
             layout.compute_layout(MEDIUM_COMPANY, layout.LayoutOptions(strategy="nope"))

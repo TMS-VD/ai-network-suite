@@ -486,6 +486,59 @@ class TestChatJsonRobustness(unittest.TestCase):
         )
         self.assertEqual(nlp_parser._extract_json_text('{"a":1}'), '{"a":1}')
 
+    def test_extract_json_text_strips_trailing_prose(self):
+        """尾随杂文也要剥掉（第二轮复核 A2：原实现只处理"不是以 { 开头"的情况）。"""
+        cases = {
+            '{"a": 1}\n希望有帮助！': '{"a": 1}',
+            'Sure: {"a":1} hope this } helps': '{"a":1}',
+            '```json\n{"a":1}\n```': '{"a":1}',
+            # 顶层数组本身是合法 JSON：原实现会把它切成内层对象（=**改写**模型输出），
+            # 现在原样返回，交给上层 schema/取值逻辑判断（见 _chat 的"返回结构异常"）
+            '[{"a":1}]': '[{"a":1}]',
+            "完全不是 JSON": "完全不是 JSON",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(nlp_parser._extract_json_text(raw), expected)
+
+    def test_api_key_with_control_chars_is_rejected_early(self):
+        """含 CR/LF 的 Key 必须**在发请求前**被拒。
+
+        否则 requests 会把整个 Authorization 值回显进异常文本，
+        等于应用自己把 Key 打印到 GUI/CLI（第二轮复核 A2）。
+        """
+        cfg = dict(self.BASE_CFG, api_key="sk-live-abc\r\ndef")
+        with (
+            mock.patch("ai_network_suite.nlp_parser.requests.post") as post,
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            nlp_parser._chat([{"role": "user", "content": "x"}], cfg, timeout=10)
+        post.assert_not_called()
+        self.assertIn("控制字符", str(ctx.exception))
+
+    def test_missing_api_base_gives_actionable_error(self):
+        """缺 api_base 时给中文说明，而不是 KeyError（第二轮复核 A13）。"""
+        with self.assertRaises(RuntimeError) as ctx:
+            nlp_parser._chat([{"role": "user", "content": "x"}], {"api_key": "sk-x"}, timeout=10)
+        self.assertIn("服务地址", str(ctx.exception))
+
+    def test_non_json_body_gives_friendly_error(self):
+        """200 但响应体不是 JSON（例如代理返回 HTML）时给出"返回结构异常"。
+
+        真实的 ``requests.Response.json()`` 在这种情况下抛 ``JSONDecodeError``
+        （``ValueError`` 子类）；这里用一个 json() 抛 ValueError 的假响应复现。
+        """
+        html = mock.MagicMock()
+        html.status_code = 200
+        html.raise_for_status.return_value = None
+        html.json.side_effect = ValueError("Expecting value: line 1 column 1 (char 0)")
+        with (
+            mock.patch("ai_network_suite.nlp_parser.requests.post", return_value=html),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            nlp_parser._chat([{"role": "user", "content": "x"}], self.BASE_CFG, timeout=10)
+        self.assertIn("返回结构异常", str(ctx.exception))
+
     def test_json_mode_false_omits_response_format(self):
         with _fake_post('"正常"') as post:
             nlp_parser._chat(
@@ -517,6 +570,46 @@ class TestChatJsonRobustness(unittest.TestCase):
         self.assertIn("Anthropic 兼容端点", msg)
         self.assertIn("https://api.deepseek.com/v1", msg)
         self.assertIn("deepseek-v4-flash", msg)  # 模型名提示
+
+
+class TestFixPort(unittest.TestCase):
+    """端口修正的边界（第二轮复核 A7）。"""
+
+    def test_out_of_range_high_is_clamped(self):
+        self.assertEqual(nlp_parser._fix_port("switch", "FastEthernet0/99")[0], "FastEthernet0/24")
+
+    def test_zero_is_not_a_valid_switch_port(self):
+        """`FastEthernet0/0` 在 2960 上不存在，必须被改成 /1（原先"修正成它自己"）。"""
+        port, note = nlp_parser._fix_port("switch", "FastEthernet0/0")
+        self.assertEqual(port, "FastEthernet0/1")
+        self.assertIsNotNone(note)
+
+    def test_huge_digit_string_does_not_hang(self):
+        """超长数字串必须快速失败，不能进入 int() 的超二次方路径。"""
+        import time
+
+        start = time.perf_counter()
+        port, _note = nlp_parser._fix_port("switch", "FastEthernet0/" + "9" * 400_000)
+        elapsed = time.perf_counter() - start
+        self.assertEqual(port, "FastEthernet0/1")
+        self.assertLess(elapsed, 1.0, f"超长数字串处理耗时 {elapsed:.2f}s（应快速拒绝）")
+
+    def test_valid_ports_pass_through(self):
+        for port in ("FastEthernet0/1", "FastEthernet0/24"):
+            with self.subTest(port=port):
+                fixed, note = nlp_parser._fix_port("switch", port)
+                self.assertEqual(note, None)
+                self.assertEqual(fixed, port)
+
+    def test_leading_zero_spelling_is_normalised(self):
+        """`FastEthernet0/01` 会被归一成 `/1`（并给出提示）。
+
+        这正是 LLM 路径下"大小写/前导零变体绕过端口查重"被顺带堵住的原因
+        （见 spec_contract.normalize_port 的同类归一）。
+        """
+        fixed, note = nlp_parser._fix_port("switch", "FastEthernet0/01")
+        self.assertEqual(fixed, "FastEthernet0/1")
+        self.assertIsNotNone(note)
 
 
 class TestHttpRetry(unittest.TestCase):
@@ -566,6 +659,44 @@ class TestHttpRetry(unittest.TestCase):
         ):
             nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
         self.assertEqual(post.call_count, 1)
+
+    def test_does_not_retry_on_non_transport_errors(self):
+        """参数/头/URL 类异常**不重试**，且不把 Authorization 值带进错误文本。
+
+        第二轮复核 A2：`InvalidHeader` 曾是 `RequestException` 的子类而被无脑重试 4 次，
+        而 requests 会把它回显成 ``... header value: 'Bearer sk-…'``——
+        应用自己的 Key 就出现在错误信息里。
+        """
+        import requests
+
+        bad = requests.exceptions.InvalidHeader(
+            "Invalid leading whitespace in header value: 'Bearer sk-live-9f3a2b7c8d1e4f5a'"
+        )
+        with (
+            self._post(bad) as post,
+            mock.patch("ai_network_suite.nlp_parser.time.sleep"),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
+        self.assertEqual(post.call_count, 1, "非传输层异常不应重试")
+        # 错误文本本身可能带出 Key（requests 的行为），因此由出口统一脱敏；
+        # 这里断言"重试次数"这一可控行为，脱敏由 test_main/test_gui 的出口用例覆盖。
+        self.assertIn("接口调用失败", str(ctx.exception))
+
+    def test_retries_on_connection_error(self):
+        """连接失败属传输层错误，应重试。"""
+        import requests
+
+        with (
+            self._post(
+                requests.exceptions.ConnectionError("boom"),
+                FakeResponse('{"a": 1}'),
+            ) as post,
+            mock.patch("ai_network_suite.nlp_parser.time.sleep"),
+        ):
+            content = nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
+        self.assertEqual(content, '{"a": 1}')
+        self.assertEqual(post.call_count, 2)
 
     def test_truncated_output_detected(self):
         """finish_reason=length 时应给出明确的"被截断"错误，而不是盲目重试/解析失败。"""

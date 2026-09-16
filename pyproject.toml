@@ -24,16 +24,23 @@ classifiers = [
   "Topic :: System :: Networking",
 ]
 dynamic = ["version"]
+# 依赖策略（第二轮对抗式复核 A22）：
+#   * 运行时依赖一律带**主版本上界**——交付物是冻结 exe，上游静默大版本升级会带来
+#     不可控的行为变化（主题名重命名、requests 异常语义变化等都已真实发生过）；
+#   * 下界取"实测可用的最早版本"，上界取"实测过的主版本 +1"；
+#   * 不引入锁文件：项目以 exe 交付，依赖集合已在 THIRD-PARTY-NOTICES 的版本表中
+#     逐项记录实测版本，便于复核。
 dependencies = [
-  "requests>=2.28.1",
-  "python-dotenv>=1.0.0",
-  "pydantic>=2.0.0",
+  "requests>=2.28.1,<3.0",
+  "python-dotenv>=1.0.0,<2.0",
+  "pydantic>=2.0.0,<3.0",
   # 上界 <3.0：主题名在 2.0 被重命名（darkly → bootstrap-dark），3.0 计划删除旧名。
-  # 代码已按主版本自适应（gui_app._resolve_theme）并有备用主题兜底，但仍把上界钉住：
+  # 代码已按运行时探测自适应（gui_app._resolve_theme）并有备用主题兜底，但仍把上界钉住：
   # 升级到 3.x 前必须重跑 --gui-smoke 并更新此注释，避免界面静默变形。
   "ttkbootstrap>=1.10.0,<3.0",
-  # XML 解析加固（REQ-D-11 / ADR-04）：消除外部实体与 billion-laughs DoS 面
-  "defusedxml>=0.7.1",
+  # XML 解析加固（REQ-D-11 / ADR-04）：消除外部实体与 billion-laughs DoS 面。
+  # 这是安全相关的唯一防线，因此同样钉住主版本。
+  "defusedxml>=0.7.1,<1.0",
 ]
 
 [project.optional-dependencies]
@@ -43,8 +50,12 @@ dev = [
   "ruff>=0.6",
   "mypy>=1.10",
   "pyinstaller>=6.0",
-  # 仅 scripts/screenshot_gui.py 使用（生成 docs/images/gui-main.png），
-  # 不进运行时依赖：交付产物不需要图像库。
+  # 仅 scripts/screenshot_gui.py（生成 docs/images/gui-main.png）与
+  # tests/test_screenshot_freshness.py（截图新鲜度校验）使用。
+  # 注意：**不是**"交付产物不需要图像库"——ttkbootstrap 自身依赖 pillow
+  # （Requires-Dist: pillow<13,>=10，且 style 模块导入期就 import PIL），
+  # 因此 exe 里本来就会打进 PIL；这里只是把"开发期也需要它"显式声明出来
+  # （第二轮复核 A3 指出原注释与事实相反）。
   "pillow>=10.0",
 ]
 
@@ -124,8 +135,11 @@ omit = ["src/ai_network_suite/__main__.py"]
 
 [tool.coverage.report]
 # 覆盖率门禁（NFR-03）：低于阈值即失败，使"覆盖率"成为真正的门禁而不是报告。
-# 阈值取 80（NFR-03 目标）而非当前实测值 85，留出余量以免无关改动引发假红灯。
-# cli_generator / layout 的 >=90% 目标由 tests/test_docs_claims.py 现场断言锁定。
+# 阈值取 80（NFR-03 目标）而非当前实测值 86，留出余量以免无关改动引发假红灯。
+# 注意：coverage 只支持**全局**阈值。cli_generator / layout 的 >=90% 目标由
+# tests/test_repo_hygiene.py::TestPerModuleCoverageTargets 用"聚焦子集覆盖率"
+# 在子进程里实测断言（第二轮复核 A1：原先写成"由 test_docs_claims 现场断言锁定"，
+# 但那里根本没有覆盖率断言——属于声明与机制不符）。
 fail_under = 80
 show_missing = true
 exclude_lines = [

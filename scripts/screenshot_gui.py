@@ -19,9 +19,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import sys
+import tkinter as tk
 from ctypes import wintypes
 from pathlib import Path
 
@@ -109,10 +111,18 @@ def main(argv: list[str] | None = None) -> int:
     out = _parse_out(list(sys.argv[1:] if argv is None else argv))
     gui_app._enable_dpi_awareness()
     root = gui_app._create_root()
-    root.geometry("1180x1000+40+20")
     gui_app.NetConfigGenApp(root)
+    # 用**产品默认几何**（`main()` 用的同一段逻辑），这样截图就是用户启动后
+    # 实际看到的样子——否则截图会与产品默认外观不一致（对抗式复核 A5）。
+    root.geometry(gui_app._default_geometry(root))
     root.update_idletasks()
     root.update()
+    # 固定"窗口处于激活态"这一前提：焦点相关的绘制（输入框光标、焦点环、控件激活态）
+    # 会让同一界面在**有其它窗口抢占焦点**时渲染出不同像素
+    # （实测：在 pytest 里与 test_gui_app 的隐藏 Tk 根窗口共存时出现 ~0.8% 差异）。
+    with contextlib.suppress(tk.TclError):
+        root.lift()
+        root.focus_force()
     for _ in range(5):  # 让 ttkbootstrap 的惰性绘制完成，避免抓到半张图
         root.update_idletasks()
         root.update()

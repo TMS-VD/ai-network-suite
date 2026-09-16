@@ -266,6 +266,68 @@ class TestMarkdownLinksResolve(unittest.TestCase):
                     broken.append(f"{rel} -> {target}")
         self.assertEqual(broken, [], f"存在失效链接: {broken}")
 
+    #: GitHub 生成锚点的规则（够用的近似）：去掉 Markdown 标记与标点，空格换连字符
+    _ANCHOR_STRIP_RE = re.compile(r"[^\w\s\-]", re.UNICODE)
+
+    @classmethod
+    def _github_anchor(cls, heading: str) -> str:
+        text = heading.lstrip("#").strip()
+        text = text.replace("`", "").replace("*", "").replace("<sup>", "").replace("</sup>", "")
+        text = cls._ANCHOR_STRIP_RE.sub("", text)
+        return text.strip().lower().replace(" ", "-")
+
+    def test_in_document_anchors_resolve(self):
+        """目录里的 `#锚点` 必须真的指向本文件中的某个标题。
+
+        链接检查原先跳过了 `#` 目标，于是"目录指向一个不存在的章节"这类问题
+        完全没有防线（英文 README 是逐节翻译的，最易出现锚点写错）。
+        """
+        broken: list[str] = []
+        for rel in self.DOCS:
+            path = REPO / rel
+            text = path.read_text(encoding="utf-8")
+            anchors = {
+                self._github_anchor(line)
+                for line in text.splitlines()
+                if re.match(r"^#{1,6} ", line)
+            }
+            for target in self.LINK_RE.findall(text):
+                target = target.strip()
+                if not target.startswith("#") or target == "#":
+                    continue
+                anchor = target[1:].lower()
+                if anchor not in anchors:
+                    broken.append(f"{rel} -> {target}（本文件中无此标题）")
+        self.assertEqual(broken, [], f"存在失效的文档内锚点: {broken}")
+
+    def test_reference_style_links_are_defined(self):
+        """引用式链接 `[x]` / `[x]: url` 必须成对出现。
+
+        第二轮复核 A11：CHANGELOG 的 `[0.2.1]`、`[0.1.0]` 版本标题没有对应的链接
+        定义（GitHub 上会渲染成字面文本），而行内链接检查抓不到这类问题。
+        """
+        broken: list[str] = []
+        for rel in self.DOCS:
+            text = (REPO / rel).read_text(encoding="utf-8")
+            defined = {
+                m.group(1).strip().lower()
+                for m in re.finditer(r"^\[([^\]]+)\]:\s*\S+", text, re.MULTILINE)
+            }
+            used: set[str] = set()
+            for line in text.splitlines():
+                # 行内引用式链接 [text][ref] / 折叠式 [ref][]
+                for m in re.finditer(r"\[([^\]\n]+)\]\[", line):
+                    used.add(m.group(1).strip().lower())
+                # 版本标题（## [0.2.1] …）——Keep a Changelog 依赖链接定义
+                if re.match(r"^#{1,6}\s+\[[^\]]+\]", line):
+                    m = re.match(r"^#{1,6}\s+\[([^\]]+)\]", line)
+                    if m is not None:
+                        used.add(m.group(1).strip().lower())
+            missing = sorted(u for u in used if u and u not in defined)
+            if missing:
+                broken.append(f"{rel}: 缺少链接定义 {missing}")
+        self.assertEqual(broken, [], f"引用式链接缺少定义: {broken}")
+
 
 class TestCiMatrixClaim(unittest.TestCase):
     """文档对 CI 矩阵的描述必须与 ci.yml 一致。"""
