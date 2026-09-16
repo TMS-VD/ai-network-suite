@@ -146,9 +146,15 @@
 - README（中英）把 `.\dist\NetConfigSuite.exe --selftest` 改为
   `Start-Process … -PassThru -Wait` 写法并说明原因：exe 是 GUI 子系统产物
   （`console=False`），PowerShell 不会等待它，直接调用会立刻返回、无输出、退出码为空。
-- README / CONTRIBUTING / PR 模板的门禁清单补上第 5 道（`scripts/check_doc_numbers.py`）。
-- 截图新鲜度用例增加"再渲染一次确认"：环境竞争造成的半渲染（复核实测 1/5 概率、
-  差异集中在左侧标签区）不再误报为"界面已改动"，两次渲染互不相同时也会如实说明是环境问题。
+- README / CONTRIBUTING / PR 模板的门禁清单补上第 5 道（`scripts/check_doc_numbers.py`）
+  与第 6 道（`scripts/mutation_check.py`，变异复验）。
+- **界面截图改为指针无关 + 全宽逐像素比对**：ttkbootstrap 的按钮/滚动条按**物理指针
+  位置**渲染 hover 高亮，指针恰好停在界面上时会让"同一界面"差出成片像素（实测 32459
+  像素、两次渲染彼此一致，看着像"界面改了"）。`scripts/screenshot_gui.py` 现在在**建窗
+  之前**把指针挪到屏幕角落、结束再还原（先建窗再挪无效：控件第一次绘制就已是 hover 态），
+  新鲜度用例随之把排除的右侧 30px 收回到 **0**，判据比之前更严。
+- 截图新鲜度用例保留"出现差异时再渲染一次确认"：两次渲染互不相同时明确报告是环境竞争，
+  而不是误判成"界面已改动"。
 
 ## [0.2.2] — 2026-09-15
 
