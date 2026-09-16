@@ -88,13 +88,52 @@ _GAP_CHAR_CLASS = "\\s\\x00-\\x1f\\x7f-\\x9f" + "".join(
 #: ``sk``/``rk`` 前缀的各种书写形态：全角字母（NFKC 会折成 ASCII，但脱敏是在
 #: 原文上做的）与 URL 编码的连字符都要认（第八轮复核 A21–A23）。
 _SK_RK_PREFIX = r"(?:[sｓ][kｋ]|[rｒ][kｋ])"
-#: **连字符族**分隔符（第九轮 probe_uni 实测的漏掩清单）：
-#: ASCII ``-``、U+2010–U+2015（连字符/短破折号/长破折号）、U+2212 减号、
-#: U+2500 制表横线、U+30FC 片假名长音、U+FE63 小连字符、U+FF0D 全角连字符。
-#: 为什么要把整族都算上：中文输入法 / 文字处理器的"自动更正"会把 ``-`` 换成 ``—``，
-#: 而 ``requests`` 会把 ``—`` 百分号编码成 ``%E2%80%94``——两头都对不上，Key 就整段
-#: 进了 stdout 与日志（第九轮在真实 CLI 上复现）。
-_DASH_SEPARATORS = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u2500\u30fc\ufe63\uff0d"
+#: **连字符族**分隔符——不再靠人工枚举，而是按 Unicode 类别 **``Pd``（Dash_Punctuation）**
+#: 取全（第九轮枚举 11 个、第十轮复核者按类别一扫就找出 16 个漏的：U+058A/05BE/1400/1806/
+#: 2E17/2E1A/2E3A/2E3B/2E40/301C/3030/30A0/FE31/FE32/FE58/10EAD），再补几个**形似连字符/减号**
+#: 但不在 ``Pd`` 的码位（U+2212 减号、U+02D7 修饰字母减号、U+2043 连字符项目符号、
+#: U+2796 重减号、U+2500 制表横线、U+30FC 片假名长音、U+FF5E 全角波浪）。
+#: 为什么必须认全：中文输入法/文字处理器的"自动更正"会把 ``-`` 换成别的破折号，
+#: 而 ``requests`` 又会把它百分号编码——两头都对不上时 Key 就整段进了 stdout 与日志
+#: （第九/十轮都在真实 CLI 上复现过）。完备性由
+#: ``test_every_dash_punctuation_char_is_a_separator`` 按类别逐码位验证。
+_DASH_PUNCTUATION_RANGES = (
+    (0x002D, 0x002D),
+    (0x058A, 0x058A),
+    (0x05BE, 0x05BE),
+    (0x1400, 0x1400),
+    (0x1806, 0x1806),
+    (0x2010, 0x2015),
+    (0x2E17, 0x2E17),
+    (0x2E1A, 0x2E1A),
+    (0x2E3A, 0x2E3B),
+    (0x2E40, 0x2E40),
+    (0x301C, 0x301C),
+    (0x3030, 0x3030),
+    (0x30A0, 0x30A0),
+    (0xFE31, 0xFE32),
+    (0xFE58, 0xFE58),
+    (0xFE63, 0xFE63),
+    (0xFF0D, 0xFF0D),
+    (0x10EAD, 0x10EAD),
+)
+#: 形似连字符/减号但**不在** ``Pd`` 的码位（逐个列出并注明来源类别）。
+_DASH_LOOKALIKES = (
+    "\u02d7"  # Sk MODIFIER LETTER MINUS SIGN
+    "\u2043"  # Po HYPHEN BULLET
+    "\u2212"  # Sm MINUS SIGN
+    "\u2500"  # So BOX DRAWINGS LIGHT HORIZONTAL
+    "\u2796"  # So HEAVY MINUS SIGN
+    "\u30fc"  # Lm KATAKANA-HIRAGANA PROLONGED SOUND MARK
+    "\uff5e"  # Sm FULLWIDTH TILDE
+)
+#: 把区间摊平成字符串。**``-``（U+002D）必须排在最前**，否则在正则字符类里
+#: 会与后面的码位构成 ``X-Y`` 区间，吞掉成百上千个无关字符（第十轮踩过这个坑）。
+_DASH_SEPARATORS = (
+    "".join(chr(cp) for lo, hi in _DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1))
+    + _DASH_LOOKALIKES
+)
+assert _DASH_SEPARATORS[0] == "-", "连字符族必须让 ASCII 连字符排在最前（字符类区间陷阱）"
 #: **下划线族**分隔符（与连字符族分开：它决定粘连形态走"标识符"还是"密钥"分支）。
 _UNDERSCORE_SEPARATORS = "_\uff3f"
 _SK_RK_SEP = rf"(?:[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]|%2[dD]|%5[fF])"

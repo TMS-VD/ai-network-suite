@@ -329,11 +329,10 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         ["tests/test_security.py"],
     ),
     (
-        "X12 分隔符只认 ASCII 连字符（Unicode 破折号漏掩）",
+        "X12 破折号族只留 ASCII 连字符（Unicode 破折号漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        '_DASH_SEPARATORS = "-\\u2010\\u2011\\u2012\\u2013\\u2014\\u2015\\u2212\\u2500'
-        '\\u30fc\\ufe63\\uff0d"',
-        '_DASH_SEPARATORS = "-"',
+        '"".join(chr(cp) for lo, hi in _DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1))',
+        '"".join(chr(cp) for lo, hi in ((0x002D, 0x002D),) for cp in range(lo, hi + 1))',
         ["tests/test_security.py"],
     ),
     (

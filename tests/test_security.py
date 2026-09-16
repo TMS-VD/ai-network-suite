@@ -881,6 +881,56 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(identifier=text):
                 self.assertEqual(logging_setup.redact(text), text, "普通标识符被误掩")
 
+    def test_every_dash_punctuation_char_is_a_separator(self):
+        """**全部** ``Pd``（Dash_Punctuation）码位都要被当作分隔符（第十一轮复核）。
+
+        第九轮枚举了 11 个破折号，第十轮按类别一扫就找出 16 个漏的
+        （U+058A/05BE/1400/1806/2E17/2E1A/2E3A/2E3B/2E40/301C/3030/30A0/FE31/FE32/FE58/10EAD），
+        实测这些形态的完整 Key 会进 stdout 与日志。教训与 ``Cf`` 那次一样：
+        **枚举必然漏，按类别取全才完备**。这里反过来扫 BMP+SMP 的每一个 ``Pd`` 码位，
+        逐一断言"前缀 + 该字符 + 本体"仍被掩（粘连形态再验一遍）。
+        """
+        import unicodedata
+
+        checked = 0
+        for codepoint in range(0x110000):
+            char = chr(codepoint)
+            if unicodedata.category(char) != "Pd":
+                continue
+            checked += 1
+            for template in (
+                "sk{c}0123456789abcdef",
+                "xsk{c}live{c}0123456789abcdef",
+                "sk{c}abc{c}0123456789abcdef",
+                "rk{c}abcdef123456",
+            ):
+                text = template.format(c=char)
+                if "***" not in logging_setup.redact(text):
+                    self.fail(f"U+{codepoint:04X}（Pd）未被当作分隔符：{text!r}")
+        self.assertGreaterEqual(checked, 25, f"只扫到 {checked} 个 Pd 码位，枚举可能失效")
+        # 形似连字符/减号但不在 Pd 的码位（来源类别见常量注释）同样要认
+        for codepoint in (0x02D7, 0x2043, 0x2212, 0x2500, 0x2796, 0x30FC, 0xFF5E):
+            with self.subTest(codepoint=f"U+{codepoint:04X}"):
+                self.assertIn(
+                    "***",
+                    logging_setup.redact(
+                        f"xsk{chr(codepoint)}live{chr(codepoint)}0123456789abcdef"
+                    ),
+                    f"U+{codepoint:04X} 未被当作分隔符",
+                )
+        # 对照：破折号/连字符形态的英文复合词与设备名仍不能被误掩
+        for text in (
+            "task_runner",
+            "risk_assessment",
+            "network-attached",
+            "risk- Administration",
+            "ai_network_suite.main",
+            "SK-Core-Switch",
+            "SK-CORE",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), text, "普通文本被误掩")
+
     def test_every_unicode_format_char_is_a_gap(self):
         """**全部** ``Cf`` 码位都要被当作"前缀与本体之间的间隔"（第十轮 R10-2）。
 

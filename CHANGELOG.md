@@ -184,6 +184,13 @@
   （`Se0/0/0` 与 `Serial0/0/0` 现在等价）；补 4 条真值表边界用例（单段总长、长分段门槛
   13、尾巴 `≥20`、路径高熵 `{19,}`），并把 X11/X12/X13 三个新变异补进清单
   → **40 项 40 KILLED**（第十轮又补 X14~X18 → **45 项 45 KILLED**）。
+- **第十一轮复核（同一类错误的第三次）**：破折号族原先是**人工枚举**的 11 个码位，复核者按
+  Unicode 类别 `Pd` 一扫就找出 **16 个漏的**（U+058A/05BE/1400/1806/2E17/2E1A/2E3A/2E3B/
+  2E40/301C/3030/30A0/FE31/FE32/FE58/10EAD），另有 7 个"形似连字符"的非 `Pd` 码位
+  （U+2043/U+02D7/U+2212/U+2500/U+2796/U+30FC/U+FF5E）——实测完整 Key 会进 stdout 与日志。
+  改为按类别取全（`_DASH_PUNCTUATION_RANGES` 列全 25 个 `Pd` + `_DASH_LOOKALIKES`），
+  并新增 `test_every_dash_punctuation_char_is_a_separator` 逐码位断言。
+  **教训**：字符集合判据的枚举写法迟早被按类别穷举打回（`Cf` 一次、`Pd` 一次）。
 - **第十轮 R10-1（漏掩，中）**：粘连 + 键**自身**的连字符被"自动更正"成 Unicode 分隔符时
   整段漏掩——`redact("xsk—live—0123456789abcdef")` 原样，真实 `main.py` 上 stdout 与
   日志均泄漏，交付 exe 的 `--selftest` 还把完整 Key 写进 `dist\selftest.txt`。根因是
