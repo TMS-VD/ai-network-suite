@@ -943,6 +943,42 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(logging_setup.redact(text), text, "普通文本被误掩")
 
+    def test_every_dash_like_symbol_is_a_separator(self):
+        """按**规则**取全分隔符：类别 ∈ {Pd,Sm,So,Sk,Po,Pc} 且名称含
+        DASH/MINUS/HYPHEN/SWUNG/TILDE/MACRON 的码位都必须是分隔符。
+
+        前两轮分别按 ``Cf``、按 ``Pd`` 各找出一次"枚举必然漏"，因此这里改成
+        **反向规则扫描**：用 ``unicodedata.name`` + ``category`` 现场列出所有形似
+        破折号/减号的码位，逐一断言"前缀 + 该字符 + 本体"仍被掩。规则一旦扩表未跟上，
+        这个用例会直接红。
+        """
+        import unicodedata
+
+        roots = ("DASH", "MINUS", "HYPHEN", "SWUNG", "TILDE", "MACRON")
+        categories = {"Pd", "Sm", "So", "Sk", "Po", "Pc"}
+        checked = 0
+        missing: list[str] = []
+        for codepoint in range(0x110000):
+            char = chr(codepoint)
+            try:
+                name = unicodedata.name(char)
+            except ValueError:
+                continue
+            if unicodedata.category(char) not in categories:
+                continue
+            if not any(root in name for root in roots):
+                continue
+            checked += 1
+            for template in ("sk{c}0123456789abcdef", "xsk{c}live{c}0123456789abcdef"):
+                if "***" not in logging_setup.redact(template.format(c=char)):
+                    missing.append(f"U+{codepoint:04X} {name}")
+                    break
+        self.assertGreaterEqual(checked, 100, f"只扫到 {checked} 个候选码位，规则可能失效")
+        self.assertEqual(missing, [], f"以下形似分隔符的码位未被识别: {missing}")
+        for text in ("task_runner", "risk_assessment", "network-attached", "SK-Core-Switch"):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), text, "普通文本被误掩")
+
     def test_every_unicode_format_char_is_a_gap(self):
         """**全部** ``Cf`` 码位都要被当作"前缀与本体之间的间隔"（第十轮 R10-2）。
 

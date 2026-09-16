@@ -331,8 +331,8 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "X12 破折号族只留 ASCII 连字符（Unicode 破折号漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        '"".join(chr(cp) for lo, hi in _DASH_PUNCTUATION_RANGES for cp in range(lo, hi + 1))',
-        '"".join(chr(cp) for lo, hi in ((0x002D, 0x002D),) for cp in range(lo, hi + 1))',
+        "        for ranges in (_DASH_PUNCTUATION_RANGES, _DASH_LIKE_SYMBOL_RANGES)",
+        "        for ranges in (((0x002D, 0x002D),), ())",
         ["tests/test_security.py"],
     ),
     (
