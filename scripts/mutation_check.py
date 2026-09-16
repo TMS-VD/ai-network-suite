@@ -279,7 +279,7 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "X5 主机名误伤判据放开（大写前缀一律掩）",
         "src/ai_network_suite/logging_setup.py",
-        "    if prefix.islower():  # 小写 sk-/rk-：不可能是主机名\n        return True",
+        "    if prefix.islower() and not glued:\n        return True  # 独立的 sk-/rk-：几乎必然是密钥",
         "    return True",
         ["tests/test_security.py", "tests/test_gui_app.py"],
     ),
