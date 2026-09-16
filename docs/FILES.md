@@ -77,6 +77,7 @@
 | `scripts/make_layout_comparison.py` | 生成 `docs/images/layout-comparison.png`（旧网格 vs 分层布局，指标由布局引擎现场计算） | 同上；无中日韩字体时标签退回英文 |
 | `scripts/check_doc_numbers.py` | **第 5 道门禁**：文档里写的整体覆盖率必须等于 `pytest --cov` 的实测值（读 `.coverage` 与四份文档比对） | 必须在覆盖率收集**之后**跑；CI 已挂载 |
 | `scripts/mutation_check.py` | **第 6 道门禁**：对每个被点名过的防线施加单行变异，断言对应用例会红（当前 36/36 KILLED） | 在临时副本里跑、不改源目录；约 2 分钟，CI 只在 ubuntu+3.12 跑一次 |
+| `scripts/verify_no_key_leak.py` | **B-1 回归验证**：把 Key 与 `api_base` 粘连后真实跑 `python main.py --gen-topology`，断言 stdout/stderr 里没有完整 Key（没走到请求路径同样判失败） | 会真实发一次必失败的请求；不进 CI（依赖外网行为），发布前本地跑 |
 | `scripts/verify_readonly_exe.ps1` | 只读目录端到端验证：产物不得挂死、只读时 `--gui-smoke` 必须非零退出 | 仅用于发布前本地验证（需要改 ACL），不进 CI |
 | `tools/unpacket/` | vendored Unpacket（MIT，**未修改**） | 不要改其中的源码，以保持与上游字节一致 |
 | `docs/` | 详细文档 | 不参与 ruff 格式化（`extend-exclude`） |
