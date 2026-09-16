@@ -65,7 +65,7 @@
 | 路径 | 职责 | 说明 |
 | --- | --- | --- |
 | `gui_app.py` / `main.py`（仓库根） | **薄启动脚本** | 仅把 `src/` 加入导入路径后转发到包内实现，不含业务逻辑。存在的目的是让既有的 `python gui_app.py` 用法继续可用 |
-| `tests/` | 488 项单元测试 | 自包含、确定性、不写仓库目录 |
+| `tests/` | 491 项单元测试 | 自包含、确定性、不写仓库目录 |
 | `tests/test_docs_claims.py` | **文档声明 vs 代码事实**：测试数、布局指标数字、路径可达性、CI 矩阵与版本一致性、中英文 README 信息等价 | 这类声明最容易漂移，必须机器校验 |
 | `tests/test_layout.py` | 布局质量断言 + 3 个基准场景 | 断言的是**可量化指标**（交叉数/重叠/对齐/确定性），不是坐标字面量 |
 | `tests/test_security.py` | XML 实体膨胀/XXE 拒绝（`fromstring` 与**文件入口** `parse` 两条路）、密钥脱敏、中文角色识别 | — |
@@ -76,7 +76,7 @@
 | `scripts/screenshot_gui.py` | 生成 `docs/images/gui-main.png`（用产品入口建窗 + `PrintWindow` 抓本窗口，不抓桌面；**建窗前先把指针挪开**，否则 hover 高亮会让"同一界面"差出成片像素） | 依赖 dev 组的 Pillow；不进运行时依赖；`--out` 可指定输出路径 |
 | `scripts/make_layout_comparison.py` | 生成 `docs/images/layout-comparison.png`（旧网格 vs 分层布局，指标由布局引擎现场计算） | 同上；无中日韩字体时标签退回英文 |
 | `scripts/check_doc_numbers.py` | **第 5 道门禁**：文档里写的整体覆盖率必须等于 `pytest --cov` 的实测值（读 `.coverage` 与四份文档比对） | 必须在覆盖率收集**之后**跑；CI 已挂载 |
-| `scripts/mutation_check.py` | **第 6 道门禁**：对每个被点名过的防线施加单行变异，断言对应用例会红（当前 37/37 KILLED） | 在临时副本里跑、不改源目录；约 2 分钟，CI 只在 ubuntu+3.12 跑一次 |
+| `scripts/mutation_check.py` | **第 6 道门禁**：对每个被点名过的防线施加单行变异，断言对应用例会红（当前 40/40 KILLED） | 在临时副本里跑、不改源目录；约 2 分钟，CI 只在 ubuntu+3.12 跑一次 |
 | `scripts/verify_no_key_leak.py` | **B-1 回归验证**：把 Key 与 `api_base` 粘连后真实跑 `python main.py --gen-topology`，断言 stdout/stderr 里没有完整 Key（没走到请求路径同样判失败） | 会真实发一次必失败的请求；不进 CI（依赖外网行为），发布前本地跑 |
 | `scripts/verify_readonly_exe.ps1` | 只读目录端到端验证：产物不得挂死、只读时 `--gui-smoke` 必须非零退出 | 仅用于发布前本地验证（需要改 ACL），不进 CI |
 | `tools/unpacket/` | vendored Unpacket（MIT，**未修改**） | 不要改其中的源码，以保持与上游字节一致 |

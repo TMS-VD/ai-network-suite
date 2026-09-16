@@ -320,6 +320,29 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         "        len(seg) > 12 or not _HOSTNAME_SEGMENT_RE.match(seg) for seg in segments",
         ["tests/test_security.py"],
     ),
+    (
+        "X11 去掉厂商二级前缀分支（sk-proj-/sk-live- 短形态漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        "        if _prefix_is_lowercase(prefix_and_sep) and _VENDOR_SUBPREFIX_RE.match(body):\n"
+        "            return True\n",
+        "",
+        ["tests/test_security.py"],
+    ),
+    (
+        "X12 分隔符只认 ASCII 连字符（Unicode 破折号漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        '_DASH_SEPARATORS = "-\\u2010\\u2011\\u2012\\u2013\\u2014\\u2015\\u2212\\u2500'
+        '\\u30fc\\ufe63\\uff0d"',
+        '_DASH_SEPARATORS = "-"',
+        ["tests/test_security.py"],
+    ),
+    (
+        "X13 分离规则去掉零宽/格式字符（sk-<ZWSP>… 漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        "[\\s\\x00-\\x1f\\u200b-\\u200f\\u180e\\u00ad\\ufeff]+",
+        "[\\s\\x00-\\x1f]+",
+        ["tests/test_security.py"],
+    ),
 ]
 
 

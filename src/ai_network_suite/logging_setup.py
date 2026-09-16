@@ -52,9 +52,18 @@ LOG_FILE_ENV = "AI_NETWORK_SUITE_LOG_FILE"
 
 
 #: ``sk``/``rk`` 前缀的各种书写形态：全角字母（NFKC 会折成 ASCII，但脱敏是在
-#: 原文上做的）与 ``%2D`` 这种 URL 编码的连字符都要认（第八轮复核 A21–A23）。
+#: 原文上做的）与 URL 编码的连字符都要认（第八轮复核 A21–A23）。
 _SK_RK_PREFIX = r"(?:[sｓ][kｋ]|[rｒ][kｋ])"
-_SK_RK_SEP = r"(?:[-_－―]|%2[dD])"
+#: **连字符族**分隔符（第九轮 probe_uni 实测的漏掩清单）：
+#: ASCII ``-``、U+2010–U+2015（连字符/短破折号/长破折号）、U+2212 减号、
+#: U+2500 制表横线、U+30FC 片假名长音、U+FE63 小连字符、U+FF0D 全角连字符。
+#: 为什么要把整族都算上：中文输入法 / 文字处理器的"自动更正"会把 ``-`` 换成 ``—``，
+#: 而 ``requests`` 会把 ``—`` 百分号编码成 ``%E2%80%94``——两头都对不上，Key 就整段
+#: 进了 stdout 与日志（第九轮在真实 CLI 上复现）。
+_DASH_SEPARATORS = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u2500\u30fc\ufe63\uff0d"
+#: **下划线族**分隔符（与连字符族分开：它决定粘连形态走"标识符"还是"密钥"分支）。
+_UNDERSCORE_SEPARATORS = "_\uff3f"
+_SK_RK_SEP = rf"(?:[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]|%2[dD]|%5[fF])"
 
 #: 第八轮复核（probe_redact）给出的**误伤**清单成了判据的来源：
 #: ``SK-DISTRIBUTION-ACCESS-SWITCH-01``、``sk-core-sw1``、``sk-switch1`` 这些
@@ -73,42 +82,81 @@ _SK_RK_SEP = r"(?:[-_－―]|%2[dD])"
 #:    以及**纯字母**的粘连本体（``network-attached``/``work-in-progress``）一律放过——
 #:    后者与 ``xsk-abcdefghijkl`` 这种短密钥同形，**不可区分**，取舍见 :func:`redact`
 #:    的能力边界说明。
-_HOSTNAME_MAX_SEGMENT = 24
+_HOSTNAME_MAX_SEGMENT = 32
 #: 主机名分段的形态：字母（可带尾随数字，如 ``SW1``）或纯数字（如 ``01``）。
-_HOSTNAME_SEGMENT_RE = re.compile(r"^(?:[A-Za-z]+\d*|\d+)$")
-#: **单段**设备名：``Switch1``/``SW01`` 这种"词 + 至多两位编号"。
-#: 单段不设这条约束的话，``SK-ABCDEF123456`` 这种十六进制令牌会被当成设备名放过。
-_HOSTNAME_SINGLE_SEGMENT_RE = re.compile(r"^[A-Za-z]+\d{1,2}$")
-#: 单段设备名的总长上限（``ABCDEF123456`` 也是"字母 + 数字"，靠位数/长度区分）。
-_HOSTNAME_SINGLE_MAX_LEN = 12
+_HOSTNAME_SEGMENT_RE = re.compile(r"^(?:[A-Za-z]+\d*|\d+)\Z")
+#: **像密钥本体**的分段：字母 + **≥6 位数字尾**（``abcdef0123456789``、``abcdefg1234567``）。
+#: 为什么是 6：设备名里的编号通常是 1–4 位（``SW1``/``SW01``/``Floor1201``/``GW-2024``）；
+#: 6 位以上的数字尾在设备名里几乎不出现，而在密钥本体里很常见（时间戳/随机数）。
+#: 这一条把 ``sk-live-abcdef0123456789`` 这类**分段看起来像词**的密钥拉回掩码侧，
+#: 同时不误伤 ``SK-SW100``/``SK-Floor1201``（数字尾 3–4 位）。
+_KEY_LIKE_SEGMENT_RE = re.compile(r"^[A-Za-z]+\d{6,}\Z")
+#: **单段**设备名：``Switch1``/``SW01``/``SW100``/``Floor1201`` 这种"短词 + 1–4 位编号"。
+#: 单段不设约束的话，``SK-ABCDEF123456``（6 位数字尾）、``SK-DEADBEEF1234``（8 个字母）
+#: 这类十六进制令牌会被当成设备名放过。
+_HOSTNAME_SINGLE_SEGMENT_RE = re.compile(r"^[A-Za-z]{1,6}\d{1,4}\Z")
+#: 真实厂商 Key 的**二级前缀**（``sk-proj-…``、``sk_live_…``、``sk-ant-api03-…``）。
+#: 只在**前缀本身是小写**时生效：``SK-``/``RK-`` 是本项目设备名的书写习惯
+#: （``SK-Core-SW1``、``SK-TEST-01``），而真实厂商 Key 一律小写——这样
+#: ``SK-PROJ-01`` 这类设备名不会被打中，``sk-proj-…`` 一定被掩。
+_VENDOR_SUBPREFIX_RE = re.compile(r"^(?:live|test|proj|svcacct|admin|ant(?:-api\d+)?|or-v1)[-_]")
+
+
+def _is_key_like_segment(segment: str) -> bool:
+    """分段是否更像**密钥本体**（字母 + ≥6 位数字尾）。"""
+    return bool(_KEY_LIKE_SEGMENT_RE.match(segment))
+
+
+def _separator_is_dash(prefix_and_sep: str) -> bool:
+    """``sk``/``rk`` 后面的分隔符是否属于**连字符族**（含 URL 编码的 ``%2D``）。
+
+    ``_SK_RK_PREFIX`` 恰好是两个字符，因此分隔符是 ``prefix_and_sep[2:]``。
+    下划线族走"标识符"分支（``task_runner``/``risk_assessment``），连字符族走
+    "粘贴事故"分支（``xsk-live-…``），两者判据不同，必须分开。
+    """
+    separator = prefix_and_sep[2:]
+    return separator in _DASH_SEPARATORS or separator in ("%2D", "%2d")
+
+
+def _prefix_is_lowercase(prefix_and_sep: str) -> bool:
+    """``sk``/``rk`` 两个字母是否都是小写（``ｓｋ`` 等全角小写也算）。"""
+    letters = [ch for ch in prefix_and_sep if ch.isalpha()]
+    return len(letters) >= 2 and all(ch.islower() for ch in letters[:2])
 
 
 def _is_hostname_shaped(body: str) -> bool:
-    """本体是否像"设备名/主机名"（``core-sw1``、``DISTRIBUTION-ACCESS-SWITCH-01``）。
+    """本体是否像"设备名/主机名"（``Core-Switch``、``DISTRIBUTION-ACCESS-SWITCH-01``）。
 
-    * 每段都是"字母（可带尾随数字）"或纯数字，长度 ≤ :data:`_HOSTNAME_MAX_SEGMENT`；
-    * **多段**（≥2）：整体至少含一个数字——设备名几乎总带编号；
-    * **单段**：必须严格匹配 :data:`_HOSTNAME_SINGLE_SEGMENT_RE`（至多两位编号）
-      且总长 ≤ :data:`_HOSTNAME_SINGLE_MAX_LEN`——``Switch1`` 是设备名，
-      ``ABCDEF123456``（6 位数字）是十六进制令牌。
+    判据（第九轮复核后收敛，四条都要过）：
 
-    **长度上限 24**（第八轮 F-1）：早期版本的判断落在"本体总长 ≥24"，于是
-    ``SK-Distribution-Access-Switch-01``（本体 29 字符、最长分段只有 12）被整段掩成
-    ``***``，界面显示的配置与导出的 ``.txt`` 不一致。改成**按分段**判断后，
-    ``SK-INFRASTRUCTURE-SW-01`` 这类长分段名也不会被误掩。
+    * 至少一段；
+    * **没有**任何一段"像密钥本体"（:func:`_is_key_like_segment`：字母 + ≥6 位数字尾）；
+    * 每段都是"字母（可带尾随数字）"或纯数字，且长度 ≤ :data:`_HOSTNAME_MAX_SEGMENT`；
+    * **单段**额外要求"短词 + 1–4 位编号"（:data:`_HOSTNAME_SINGLE_SEGMENT_RE`）
+      ——``SW100`` 是设备名，``ABCDEF123456``/``DEADBEEF1234`` 是十六进制令牌。
+
+    三次修订的原因（每一版都被独立复核打回，记下来避免再犯）：
+
+    1. 第八轮：原判据是"本体总长 ≥24 即掩"，于是 ``SK-Distribution-Access-Switch-01``
+       （本体 29、最长分段 12）被整段掩成 ``***`` → 界面显示与导出 ``.txt`` 不一致；
+    2. 第八轮修复版要求**多段必须含数字**，于是 ``SK-Core-Switch``、``SK-ACCESS-SWITCH``
+       这类**不带编号**的合法设备名仍被误掩（第九轮复核实测 5 例）；
+    3. 第九轮：分段上限放宽到 32（覆盖 ``INTERNATIONALIZATION`` 等真实词汇，仍挡住
+       ``sk-ant-api03-<95 位>`` 这种长本体），改用"数字尾 ≥6 位"识别密钥本体
+       ——``sk-live-abcdef0123456789`` 因此回到掩码侧。
     """
     segments = [seg for seg in re.split(r"[-_]", body) if seg]
     if not segments:
+        return False
+    if any(_is_key_like_segment(seg) for seg in segments):
         return False
     if any(
         len(seg) > _HOSTNAME_MAX_SEGMENT or not _HOSTNAME_SEGMENT_RE.match(seg) for seg in segments
     ):
         return False
     if len(segments) == 1:
-        return (
-            bool(_HOSTNAME_SINGLE_SEGMENT_RE.match(body)) and len(body) <= _HOSTNAME_SINGLE_MAX_LEN
-        )
-    return any(ch.isdigit() for ch in body)
+        return bool(_HOSTNAME_SINGLE_SEGMENT_RE.match(body))
+    return True
 
 
 def _is_secret_shaped(body: str) -> bool:
@@ -143,12 +191,16 @@ def _looks_like_prefixed_secret(match: re.Match[str]) -> bool:
         match.string[match.start() - 1].isalnum() or match.string[match.start() - 1] == "_"
     )
     if not glued:
-        # 独立出现（token 边界）：设备名放过，其余**一律**掩——
-        # `sk-abc`、`Sk-abcdefghij`、`SK-ABCDEF123456`、`sk-live-0123…` 都算。
-        # （设备名判据优先于"像密钥"判据，否则长分段设备名 `SK-INFRASTRUCTURE-SW-01`
-        #   会先被"分段 ≥13"吃掉——这正是第八轮 F-1。）
+        # 独立出现（token 边界）：
+        #  ① 小写前缀 + 厂商二级前缀（`sk-proj-…`/`sk_live_…`/`sk-ant-api03-…`）→ 一律掩。
+        #     真实厂商 Key 都是小写；`SK-PROJ-01` 这类**大写**设备名不受影响。
+        #  ② 其余：设备名形态放过（`SK-Core-Switch`/`SK-Distribution-Access-Switch-01`），
+        #     不是设备名的一律掩（`sk-abc`/`Sk-abcdefghij`/`SK-ABCDEF123456`/
+        #     `sk-live-0123456789abcdef`/`sk-live-abcdef0123456789`）。
+        if _prefix_is_lowercase(prefix_and_sep) and _VENDOR_SUBPREFIX_RE.match(body):
+            return True
         return not _is_hostname_shaped(body)
-    is_hyphen = prefix_and_sep.endswith(("-", "－", "―", "%2d", "%2D"))
+    is_hyphen = _separator_is_dash(prefix_and_sep)
     if not is_hyphen:
         # 下划线分隔的粘连多半是标识符（`task_runner`/`risk_assessment`/`ai_network_suite`）；
         # 但 `v1sk_live_0123456789abcdef` 这类**像密钥**的仍要掩。
@@ -212,11 +264,14 @@ _ASSIGN_RE = re.compile(
 #: "被拆开"的情况——粘贴密钥时混进换行/空格很常见，而原正则要求前缀后**紧跟**
 #: 3 个以上 token 字符，于是整段原样泄漏（第三轮复核 A1 实测）。
 #: 第七轮验收同样去掉了 ``\b``（粘连形态也要掩）；第八轮复核又补了两类分隔符：
-#: **控制字符**（``sk-\x00123…``）与 URL 编码的连字符（``sk%2Dlive%2D…``）。
+#: **控制字符**（``sk-\x00123…``）与 URL 编码的连字符（``sk%2Dlive%2D…``）；
+#: 第九轮复核再补 **零宽/格式字符**（``sk-\u200b0123…``、ZWSP/ZWNJ/ZWJ/LRM/BOM/
+#: U+180E/U+00AD）——它们夹在分隔符与本体之间时，原字符类一个都不认。
 #: 同时加了"本体必须像密钥"的谓词——否则 ``risk- assessment``（``sk-`` 藏在
 #: ``risk-`` 里）会被误掩成 ``ri*** failed``（第八轮误伤清单 B19/B20）。
 _SEPARATED_SECRET_RE = re.compile(
-    rf"({_SK_RK_PREFIX}{_SK_RK_SEP})[\s\x00-\x1f]+([A-Za-z0-9_\-]{{6,}})",
+    rf"({_SK_RK_PREFIX}{_SK_RK_SEP})[\s\x00-\x1f\u200b-\u200f\u180e\u00ad\ufeff]+"
+    rf"([A-Za-z0-9_\-]{{6,}})",
     re.IGNORECASE,
 )
 

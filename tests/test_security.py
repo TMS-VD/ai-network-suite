@@ -491,6 +491,11 @@ class TestSecretRedaction(unittest.TestCase):
         正是这类缺陷）；而这两种形态都不是真实 Key 的形态（真 Key 至少含数字）。
         真正长度的 Key 与 ``api_base`` 通道由 ``_sanitize_api_base`` 在源头剥掉。
         这条用例把两侧行为都钉住：取舍一旦被翻转，就必须显式改这里。
+
+        **注意"独立出现"与"粘连"是两套判据**：``sk-proj-abcd1234``、``sk-test-abc123``
+        这类**独立出现**且带厂商二级前缀（``proj-``/``test-``/``live-``/``ant-``…）的
+        形态一律掩（见 :func:`logging_setup._looks_like_prefixed_secret` 的 ① 分支），
+        它们与"粘连"侧的 ``xsk-abcdefghijkl`` 不是同一类。
         """
         ambiguous = (
             "task_runner2",
@@ -660,6 +665,161 @@ class TestSecretRedaction(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIn("***", logging_setup.redact(text), "十六进制样式令牌未被掩")
 
+    def test_adversarial_device_names_and_key_shapes_round9(self):
+        """第九轮复核给出的**验收集**：41 个形态两侧都要成立。
+
+        第九轮用真实产品路径（``generate_cli()`` → ``_redact_out()``）穷举了 33 个
+        合法设备名与 8 个真 Key 形态，第一版判据在两侧各错了 5 个和 2 个：
+        ``SK-Core-Switch``（无编号的多段名）被掩、``sk-live-abcdef0123456789``
+        （分段像词的密钥）被放过。这里把那份清单原样固化，避免同类判据再次漂移。
+        """
+        legal = (
+            # 带数字/分段式
+            "SK-Distribution-Access-Switch-01",
+            "SK-INFRASTRUCTURE-SW-01",
+            "SK-Core-SW1",
+            "SK-DIST-ACC-SW-01",
+            "SK-Access-Switch-Floor1",
+            "SK-SW-01",
+            "SK-SW01",
+            "SK01",
+            # 大小写混排
+            "sk-core-sw1",
+            "Sk-Core-SW2",
+            "sK-CORE-SW01",
+            "SK-CORE-sw01",
+            # 下划线
+            "SK_Floor1_SW01",
+            "sk_floor1_sw01",
+            "SK_DIST_ACCESS_SW_01",
+            # 无 sk 前缀的常规名
+            "core-sw1",
+            "SW1",
+            "Switch1",
+            "R1",
+            "PC1",
+            "Floor1-SW01",
+            # 中文
+            "核心交换机-01",
+            "交换机一号",
+            "接入层交换机1",
+            "SK-核心交换机-01",
+            "sk-办公楼-接入交换机-1",
+            # 无编号的 sk 前缀名（第九轮新增的误掩面）
+            "SK-Core-Switch",
+            "sk-access-switch",
+            "SK-ACCESS-SWITCH",
+            "SK-Core-Switch-Main",
+            # 超长分段
+            "SK-INTERNATIONALIZATION-SW-01",
+            "SK-" + "A" * 24 + "-01",
+            "SK-" + "A" * 25 + "-01",
+            # 本项目会写的编号风格
+            "SK-SW100",
+            "SK-Floor1201",
+            "SK-GW-2024",
+            "SK-EC-01",
+            "SK-TEST-01",
+            "SK-PROJ-01",
+            "SK-LIVE-01",
+        )
+        for name in legal:
+            with self.subTest(legal=name):
+                self.assertEqual(
+                    logging_setup.redact(name), name, "合法设备名被误掩（第九轮验收集）"
+                )
+                # 界面输出区与"复制"按钮都过 `_redact_out`（= `logging_setup.redact`，
+                # 见 tests/test_gui_app.py::test_config_text_is_not_corrupted_by_redaction
+                # 走真实 generate_cli() 的端到端断言）
+                self.assertEqual(
+                    logging_setup.redact(f"hostname {name}"),
+                    f"hostname {name}",
+                    "hostname 行被改坏：界面显示与导出 .txt 会不一致",
+                )
+        secrets = (
+            "SK-ABCDEF123456",
+            "sk-live-0123456789abcdef",
+            "sk-ABCDEFGHIJKLMNOPQRSTUVWX",
+            "sk-ABCDEFGHIJKLMNOP",
+            "sk-live-abcdef0123456789",
+            "xsk-abc123",
+            "sk-proj-abcdefg1234567",
+            "sk_test_51H8xYzAbCdEfGhIjKlMnOpQr",
+            # 厂商二级前缀 + 短本体（第九轮判据收紧后必须掩）
+            "sk-proj-abcd1234",
+            "sk-test-abc123",
+            "sk-live-key123456",
+            "sk-ant-api03-" + "A" * 95,
+        )
+        for secret in secrets:
+            with self.subTest(secret=secret[:40]):
+                self.assertNotIn(
+                    secret, logging_setup.redact(secret), "真 Key 形态被原样放行（第九轮验收集）"
+                )
+                self.assertIn("***", logging_setup.redact(secret))
+
+    def test_unicode_dash_and_isolator_variants_are_masked(self):
+        """**Unicode 破折号族**与**零宽字符**必须被当作分隔符（第九轮 F-2，安全项）。
+
+        实测的真实场景：中文输入法/文字处理器的"自动更正"会把 ``-`` 换成 ``—``，
+        于是 ``sk—0123456789abcdef`` 的 Key 在真实 ``main.py`` 上整段进了 stdout 与
+        日志——分隔符只认 ASCII 时，``redact`` 对不上，``requests`` 又会把 ``—``
+        百分号编码成 ``%E2%80%94``，两头都对不上。这里把整族分隔符与隔离字符逐一钉住。
+        """
+        dash_family = (
+            "-",  # ASCII
+            "\u2010",  # HYPHEN
+            "\u2011",  # NON-BREAKING HYPHEN
+            "\u2012",  # FIGURE DASH
+            "\u2013",  # EN DASH
+            "\u2014",  # EM DASH ← 自动更正常见
+            "\u2015",  # HORIZONTAL BAR
+            "\u2212",  # MINUS SIGN
+            "\u2500",  # BOX DRAWINGS LIGHT HORIZONTAL
+            "\u30fc",  # KATAKANA-HIRAGANA PROLONGED SOUND MARK
+            "\ufe63",  # SMALL HYPHEN-MINUS
+            "\uff0d",  # FULLWIDTH HYPHEN-MINUS
+            "_",  # 下划线族（带长本体时同样要掩）
+            "\uff3f",  # FULLWIDTH LOW LINE
+        )
+        for sep in dash_family:
+            for template in (
+                "sk{s}0123456789abcdef",
+                "v1sk{s}0123456789abcdef",
+                "rk{s}abcdef123456",
+            ):
+                text = template.format(s=sep)
+                with self.subTest(sep=repr(sep), text=text):
+                    self.assertIn(
+                        "***", logging_setup.redact(text), "Unicode 分隔符形态未掩（第九轮 F-2）"
+                    )
+        # 前缀与本体之间夹零宽/格式字符（ZWSP/ZWNJ/ZWJ/LRM/RLM/U+180E/SHY/BOM）
+        for gap in (
+            "\u200b",
+            "\u200c",
+            "\u200d",
+            "\u200e",
+            "\u200f",
+            "\u180e",
+            "\u00ad",
+            "\ufeff",
+            "\x00",
+            "\x1f",
+            " ",
+            "\t",
+            "\n",
+            "\u3000",
+        ):
+            text = f"sk-{gap}0123456789abcdef"
+            with self.subTest(gap=repr(gap), text=text):
+                self.assertIn("***", logging_setup.redact(text), "隔离字符形态未掩（第九轮 F-2）")
+        # 隔离字符前面还有空白的情况也要覆盖（`sk- \u200b0123…`）
+        self.assertIn("***", logging_setup.redact("sk- \u200b0123456789abcdef"))
+        # 对照：下划线族**不含数字**的普通标识符仍不能被误掩
+        for text in ("task_runner", "risk_assessment", "disk_usage", "ai_network_suite.main"):
+            with self.subTest(identifier=text):
+                self.assertEqual(logging_setup.redact(text), text, "普通标识符被误掩")
+
     def test_prefix_judgement_helpers_pin_the_boundary(self):
         """直接钉住两个判据函数的真值表（第八轮 F-1/R3/R4 的根因就在这两行）。
 
@@ -671,20 +831,32 @@ class TestSecretRedaction(unittest.TestCase):
         hostname_cases = {
             "": False,  # 空本体（正则匹配不到，但函数自身要成立）
             "01": False,  # 纯数字单段不是设备名
-            "sw1": True,  # 词 + 至多两位编号
+            "sw1": True,  # 短词 + 1–4 位编号
             "switch1": True,
             "SW01": True,
-            "ABCDEF123456": False,  # 6 位编号 → 更像十六进制令牌
-            "a" * 25: False,  # 单段超长
+            "SW100": True,  # 3 位编号仍是设备名
+            "Floor1201": True,  # 4 位编号仍是设备名
+            "ABCDEF123456": False,  # 6 位数字尾 → 更像十六进制令牌
+            "DEADBEEF1234": False,  # 8 个字母 + 4 位数字 → 字母段过长
+            "abcdef0123456789": False,  # 单段：字母 + 10 位数字尾
+            "a" * 25: False,  # 单段纯字母（无编号）
             "core-sw1": True,
+            "aaaa-bbbb": True,  # 多段词组合，**不要求带编号**（第九轮 F-1：SK-Core-Switch）
             "DISTRIBUTION-ACCESS-SWITCH-01": True,
-            "INFRASTRUCTURE-SW-01": True,  # 分段 14 字符（F-1 修复点）
+            "Core-Switch": True,
+            "ACCESS-SWITCH": True,
+            "Core-Switch-Main": True,
+            "INFRASTRUCTURE-SW-01": True,  # 分段 14 字符（第八轮 F-1 修复点）
+            "INTERNATIONALIZATION-SW-01": True,  # 分段 20 字符（第九轮 F-1）
             "ADMINISTRATION-ACCESS-01": True,
-            "aaaa-bbbb": False,  # 多段但无数字
+            "A" * 25 + "-01": True,  # 25 ≤ 32，仍是设备名词（第九轮 F-1）
+            "abcdefg1234567": False,  # 7 位数字尾 → 像密钥本体
+            "live-abcdef0123456789": False,  # 分段"像词"但数字尾 10 位 → 密钥
             "live-0123456789abcdef": False,  # 分段非"词"形态
             "ethernet0/1": False,  # 含结构字符
             "DISTRIBUTION-ACCESS-SWITCH-01-X": True,  # 末段是字母
-            "x" * 25 + "-01": False,  # 有分段超过 24
+            "x" * 40: False,  # 单段 40 字母、无编号 → 不是设备名
+            "x" * 40 + "-01": False,  # 分段超过 32 → 更像长本体
         }
         for body, expected in hostname_cases.items():
             with self.subTest(body=body):
@@ -807,6 +979,70 @@ class TestSecretRedaction(unittest.TestCase):
                 nlp_parser._chat([{"role": "user", "content": "hi"}], cfg, 5)
             self.assertEqual(len(seen_urls), 1, "应发出一次请求（非重试型错误）")
             self.assertNotIn(forbidden, seen_urls[0], f"发出的 URL 里含凭据: {seen_urls[0]}")
+
+    def test_netloc_glued_secret_masking_is_pinned(self):
+        """**主机名里的**粘连密钥，挡住靠的是出口 ``redact``——两侧都要钉住。
+
+        为什么单列一条：``_sanitize_api_base`` 只剥 scheme/userinfo/路径，**不剥
+        netloc**（第八轮复核 R10 的第一手证据：``https://1sk-live-…example/v1``
+        原样发出去），所以"Key 粘进主机名"这条路上唯一的一层是
+        ``_post_with_retry`` 里的 ``redact(str(last_exc))``。
+
+        实测（本轮）：真实形态的 Key（含数字 / 下划线 / 全大写长分段）在出口**被掩**；
+        只有"连字符 + **纯小写字母**、无数字"这种非真实 Key 形态**不被掩**——它与英文
+        复合词同形（见 ``test_short_glued_forms_are_a_documented_boundary``）。
+        这里把两侧都写成断言：**真 Key 漏了必须红**；边界形态的行为一旦被翻转，
+        也必须显式改这里（而不是悄悄变成"以为兜住了"）。
+        """
+        import requests
+
+        from ai_network_suite import nlp_parser
+
+        def _probe(secret: str) -> tuple[str, str]:
+            api_base = f"https://1x{secret}.example.invalid/v1"
+            seen: list[str] = []
+
+            def _echo(url, *_a, **_k):
+                seen.append(url)
+                # InvalidURL 是**非重试型**错误（_PERMANENT_TRANSPORT 之外的收敛分支），
+                # 因此单个用例只发一次请求、不会为退避等待 7 秒。
+                raise requests.exceptions.InvalidURL(f"Invalid URL {url!r}: No host supplied")
+
+            cfg = {"api_base": api_base, "api_key": "sk-ok", "model": "m"}
+            with (
+                mock.patch.object(nlp_parser.requests, "post", side_effect=_echo),
+                self.assertRaises(RuntimeError) as ctx,
+            ):
+                nlp_parser._chat([{"role": "user", "content": "hi"}], cfg, 3)
+            self.assertEqual(len(seen), 1, "应发出一次请求（非重试型错误）")
+            return seen[0], str(ctx.exception)
+
+        # ① 真实形态：发出的 URL 里有完整 Key（L1 不管 netloc），但错误文本被出口掩掉
+        for secret in (
+            "sk-live-0123456789abcdef",
+            "sk-abc123",
+            "sk_live_0123456789abcdef",
+            "sk-ABCDEFGHIJKLMNOP",
+            "xsk-live-0123456789abcdef",
+        ):
+            with self.subTest(secret=secret):
+                url, message = _probe(secret)
+                self.assertIn(secret, url, "前置条件变了：这些形态本应原样发出去")
+                self.assertNotIn(secret, message, "主机名里的真 Key 没有被出口掩掉")
+                self.assertIn("***", message)
+                # 出口文本必须幂等（GUI/日志会再过一次 redact）
+                self.assertEqual(message, logging_setup.redact(message))
+
+        # ② 边界形态（连字符 + 全小写纯字母、无数字）：当前**不掩**，属文档化残留
+        for secret in ("sk-abcdefghijkl", "sk-abcdefghijklmno"):
+            with self.subTest(secret=secret, boundary=True):
+                _url, message = _probe(secret)
+                self.assertIn(
+                    secret,
+                    message,
+                    "边界形态的行为被翻转为『掩』了——请同步更新 redact() 的边界说明"
+                    "与 docs/02 §0.7 的残留窗口表",
+                )
 
     def test_ordinary_paths_that_merely_look_like_key_names_survive(self):
         """路径里**只是含键名词根**的普通地址不能被吃掉（第八轮复核 C7/C8）。
