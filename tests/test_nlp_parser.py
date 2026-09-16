@@ -229,6 +229,45 @@ class TestParseLocally(unittest.TestCase):
         self.assertTrue(any(i["port"] == "g0/0" for i in out["interfaces"]))
 
 
+class TestGenerateTopologySpecNormalization(_MockApiConfigMixin, unittest.TestCase):
+    """模型输出的 `type` 必须被**归一化后**才返回（第三轮复核 A5 / V6）。
+
+    为什么单列一条：`type="Switch"` 能通过校验层（它用 `strip().lower()` 判定），
+    但下游 `has_template` 若按原文查模板表就查不到 → 设备被当成"缺模板"静默丢弃，
+    告警还把原因归错。修复分两层（nlp_parser 归一 + has_template 防御性归一），
+    因此**只在 `has_template` 侧做变异是看不出来的**——必须直接断言
+    `generate_topology_spec` 的返回值本身是规范形式。
+    """
+
+    def _spec_from(self, payload: dict) -> dict:
+        with mock.patch.object(nlp_parser, "_chat_json", return_value=payload):
+            return nlp_parser.generate_topology_spec("需求", dict(TEST_API_CFG), timeout=10)
+
+    def test_type_and_model_are_normalised_in_the_returned_spec(self):
+        payload = {
+            "devices": [
+                {"name": " SW1 ", "type": " Switch ", "model": " 2960-24TT "},
+                {"name": "PC1", "type": "PC"},
+            ],
+            "links": [],
+        }
+        spec = self._spec_from(payload)
+        types = {d["name"]: d["type"] for d in spec["devices"]}
+        self.assertEqual(types, {"SW1": "switch", "PC1": "pc"})
+        self.assertEqual(spec["devices"][0]["model"], "2960-24TT")
+
+    def test_normalised_type_still_has_a_template(self):
+        """归一化之后的类型必须真的能命中模板（否则等于没修）。"""
+        from ai_network_suite import topology_builder
+
+        spec = self._spec_from({"devices": [{"name": "SW1", "type": "Switch"}], "links": []})
+        device = spec["devices"][0]
+        self.assertTrue(
+            topology_builder.has_template(device["type"], device.get("model")),
+            f"归一化后的 {device['type']!r} 仍查不到模板",
+        )
+
+
 class TestGenerateConfigsFromTopology(_MockApiConfigMixin, unittest.TestCase):
     """设计调整后的主流程：拓扑摘要 + 需求 -> 每台设备的配置命令。"""
 

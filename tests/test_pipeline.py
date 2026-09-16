@@ -105,6 +105,44 @@ class TestGenerateTopology(unittest.TestCase):
         self.assertTrue(any(".pkt" in s for s in seen), f"缺少构建阶段回调: {seen}")
         self.assertGreaterEqual(len(seen), 2, joined)
 
+    def test_written_pkt_is_read_back_before_reporting_success(self):
+        """写盘后必须回读自校验，不一致就删产物并报错（第三轮复核 V7/A8）。
+
+        为什么必须有这条：产品路径此前只"写"不"读"，于是设备名里混进 XML 非法
+        控制字符时——写盘成功、CPT 却打不开——程序依然报"生成成功"。这条用例把
+        "产物不可读回时必须失败"钉住（否则那段校验代码可以被整段删掉而测试全绿）。
+        """
+        with (
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_topology_spec", return_value=GOOD_SPEC
+            ),
+            # 让"回读"报出与规格不符的设备数：模拟产物被写坏
+            mock.patch.object(
+                topology_builder,
+                "verify_pkt",
+                return_value={"devices": [{"name": "SW1"}], "links": []},
+            ),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            pipeline.generate_topology("需求", str(self.out), config=CFG_WITH_KEY)
+        self.assertIn("自校验", str(ctx.exception))
+        self.assertFalse(self.out.exists(), "自校验失败的产物必须被删除，不能留在磁盘上")
+
+    def test_unreadable_pkt_is_deleted_and_reported(self):
+        """回读直接抛异常（例如 XML 非法）时同样删产物并给出中文错误。"""
+        with (
+            mock.patch(
+                "ai_network_suite.nlp_parser.generate_topology_spec", return_value=GOOD_SPEC
+            ),
+            mock.patch.object(
+                topology_builder, "verify_pkt", side_effect=ValueError("not well-formed")
+            ),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            pipeline.generate_topology("需求", str(self.out), config=CFG_WITH_KEY)
+        self.assertIn("无法通过自校验", str(ctx.exception))
+        self.assertFalse(self.out.exists())
+
     def test_progress_default_is_noop(self):
         """不传 progress 时不应报错（默认回调）。"""
         result, _ = self._run(GOOD_SPEC)
