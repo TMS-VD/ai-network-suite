@@ -82,6 +82,27 @@ class TestFileEncodingHygiene(unittest.TestCase):
         ]
         self.assertEqual(offenders, [], f"以下文件含 CRLF，请统一为 LF: {offenders}")
 
+    def test_declared_lf_extensions_are_really_lf(self):
+        """`.gitattributes` 声明 ``eol=lf`` 的文本文件不得带 CRLF。
+
+        为什么单列一条：本草稿改文档时曾用 PowerShell 的 ``WriteAllLines`` 写回，
+        悄悄把 README / docs 变成了 CRLF——``git add`` 时 git 才提示"下次会替换"，
+        而工作区与检出结果因此不一致（`.gitattributes` 的承诺落空）。
+        这里按 `.gitattributes` 里 ``text eol=lf`` 的扩展名逐一检查。
+        """
+        lf_exts = (".md", ".py", ".toml", ".yml", ".yaml", ".json", ".css", ".html", ".txt")
+        offenders: list[str] = []
+        for path in sorted(REPO.rglob("*")):
+            if path.suffix.lower() not in lf_exts or not path.is_file():
+                continue
+            if {".git", ".venv", "build", "dist", "out", "legacy", "tools"} & set(
+                path.relative_to(REPO).parts
+            ):
+                continue
+            if b"\r\n" in path.read_bytes():
+                offenders.append(str(path.relative_to(REPO)))
+        self.assertEqual(offenders, [], f"以下声明为 LF 的文本文件含 CRLF: {offenders}")
+
     def test_root_launchers_are_thin(self):
         """根启动脚本必须是薄壳（ADR-02）：不含业务逻辑，只转发到包内实现。"""
         for name in ("gui_app.py", "main.py"):
