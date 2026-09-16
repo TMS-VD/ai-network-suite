@@ -83,7 +83,7 @@ def templates_dir() -> Path:
 
 
 def fixtures_dir() -> Path:
-    """内置兼容性夹具目录（真实 CPT 格式样例，供自检使用）。"""
+    """内置兼容性夹具目录（加密容器 + 自造拓扑内容的样例，供自检使用）。"""
     return resource_dir() / "fixtures"
 
 

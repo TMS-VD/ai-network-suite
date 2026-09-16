@@ -2,10 +2,12 @@
 
 夹具位置：
   tests/fixtures/sample_topology.xml      —— 手写的小型拓扑（SW1 2950-24 + PC1/PC2 + R1 1841）
-  tests/fixtures/sample_topology_v82.xml  —— CPT 8.2 内部格式样例
+  tests/fixtures/sample_topology_v82.xml  —— 8.2 内部格式（save-ref-id）的明文样例
   <包资源>/resources/fixtures/sample_topology.pkt
-      —— 真实 CPT 格式的加密样例；它是**包资源**（自检也依赖它），
-         因此自 tests/fixtures/ 移至包内，测试通过 paths 解析而非硬编码相对路径。
+      —— **容器是真实的 .pkt 加密格式，内容是本项目自造的拓扑 XML**
+         （由 vendored 加密链生成，内部版本串 6.1.0.0073）；
+         它是**包资源**（自检也依赖它），因此自 tests/fixtures/ 移至包内，
+         测试通过 paths 解析而非硬编码相对路径。
 """
 
 import unittest
@@ -15,7 +17,7 @@ from ai_network_suite import paths
 from ai_network_suite import topology_reader as tr
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
-#: 真实 CPT 格式加密样例（包资源，同时被 --selftest 使用）
+#: 加密容器夹具（包资源，同时被 --selftest 使用）
 PKT_FIXTURE = paths.fixtures_dir() / "sample_topology.pkt"
 
 
