@@ -42,6 +42,7 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import unquote
 
 from . import paths
 
@@ -136,9 +137,25 @@ _DASH_SEPARATORS = (
 assert _DASH_SEPARATORS[0] == "-", "连字符族必须让 ASCII 连字符排在最前（字符类区间陷阱）"
 #: **下划线族**分隔符（与连字符族分开：它决定粘连形态走"标识符"还是"密钥"分支）。
 _UNDERSCORE_SEPARATORS = "_\uff3f"
-_SK_RK_SEP = rf"(?:[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]|%2[dD]|%5[fF])"
+#: 分隔符的 **UTF-8 百分号编码**形态：`requests` 会把 URL 里的非 ASCII 分隔符编码
+#: （`—` → `%E2%80%94`），而它在异常回显里出现时，纯字符类一个都认不出——
+#: 第十一轮 R11-2(b) 实测：`api_base=https://h/v1sk%E2%80%940123456789abcdef` 的完整 Key
+#: 进了 stdout 与日志。这里对每个分隔符机械地补上它的百分号编码（大小写由 IGNORECASE 兜住）。
+_SEPARATOR_ENCODINGS = tuple(
+    dict.fromkeys(
+        "".join(f"%{byte:02X}" for byte in char.encode("utf-8"))
+        for char in _DASH_SEPARATORS + _UNDERSCORE_SEPARATORS
+    )
+)
+_ENCODED_SEPARATOR_ALTERNATIVES = "|".join(re.escape(enc) for enc in _SEPARATOR_ENCODINGS)
+_SK_RK_SEP = (
+    rf"(?:[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]"
+    rf"|{_ENCODED_SEPARATOR_ALTERNATIVES}|%2[dD]|%5[fF])"
+)
 #: 分段切分用：与分隔符族同源（**不含** URL 编码形态——那是"整体"匹配用的）。
-_SEGMENT_SPLIT_RE = re.compile(rf"[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]")
+_SEGMENT_SPLIT_RE = re.compile(
+    rf"[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]|{_ENCODED_SEPARATOR_ALTERNATIVES}"
+)
 #: 密钥**本体**的字符类片段（正则内用）：连字符族 + 字母数字 + 下划线族。
 #: 为什么本体里也要认分隔符族：``xsk—live—0123456789abcdef`` 里破折号出现在**本体内部**，
 #: 若本体类不认它，匹配会在第一个破折号处截断，本体只剩 ``live``（太短）→ 整串漏掩
@@ -199,7 +216,12 @@ def _separator_is_dash(prefix_and_sep: str) -> bool:
     "粘贴事故"分支（``xsk-live-…``），两者判据不同，必须分开。
     """
     separator = prefix_and_sep[2:]
-    return separator in _DASH_SEPARATORS or separator in ("%2D", "%2d")
+    if separator in _DASH_SEPARATORS:
+        return True
+    # 百分号编码形态（`%2D` → `-`、`%E2%80%94` → `—`）：解码后再判族。
+    # 第十一轮 R11-2(b)：不认编码形态时 `xsk%E2%80%94abc123` 会被当成"下划线族"，
+    # 于是走"标识符"分支放过整串。
+    return unquote(separator) in _DASH_SEPARATORS
 
 
 def _prefix_is_lowercase(prefix_and_sep: str) -> bool:
@@ -322,7 +344,8 @@ _PREFIX_PATTERNS = (
     # OpenAI / Anthropic 风格：sk-、sk_live_、rk-（含全角前缀与 %2D 分隔）
     (
         re.compile(
-            rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",
+            rf"({_SK_RK_PREFIX}{_SK_RK_SEP})"
+            rf"((?:[{_BODY_CHAR_CLASS}]|{_ENCODED_SEPARATOR_ALTERNATIVES}){{3,}})",
             re.IGNORECASE,
         ),
         _looks_like_prefixed_secret,

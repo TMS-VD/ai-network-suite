@@ -316,16 +316,31 @@ _HIGH_ENTROPY_MIN_LEN = 20
 
 
 def _is_high_entropy_segment(segment: str) -> bool:
-    """分段是否是"无前缀高熵串"：整段都在允许字符集内、≥20 字符、且**数字后面还有
-    ≥19 个字符**。与 ``[A-Za-z0-9_\\-]*\\d[A-Za-z0-9_\\-]{19,}`` 等价，但只扫描一遍
-    （O(n)），不会像正则那样在纯字母长串上回溯。
+    r"""分段里是否存在"无前缀高熵串"。
+
+    与上一版正则 ``[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]{19,}`` **逐例等价**。第十一轮复核
+    R11-1 指出我上一版写成"**整段**都在字符集内"——那比正则**严格**：正则是在分段里做
+    无锚 search，只要存在一段"≥20 个允许字符、其中某个数字后面还有 ≥19 个"就命中，
+    而整段判定会因为段里夹了一个 ``.`` 之类而漏掉（复核者用 200 280 例差分找出 5 359 例
+    "旧掩/新不掩"，并在真实 ``main.py`` 上复现了 Key 尾段进 stdout 与日志）。
+
+    做法：扫描允许字符的**连续段**（run），段内存在数字且其后还有 ≥19 个同集字符即命中。
+    仍是 O(n) 单遍扫描，不会像正则那样在纯字母长串上二次回溯。
     """
     length = len(segment)
-    if length < _HIGH_ENTROPY_MIN_LEN:
-        return False
-    if not any(ch.isdigit() for ch in segment[: length - _HIGH_ENTROPY_MIN_LEN + 1]):
-        return False
-    return _HIGH_ENTROPY_CHARS.issuperset(segment)
+    index = 0
+    while index < length:
+        if segment[index] not in _HIGH_ENTROPY_CHARS:
+            index += 1
+            continue
+        end = index
+        while end < length and segment[end] in _HIGH_ENTROPY_CHARS:
+            end += 1
+        window = (end - index) - _HIGH_ENTROPY_MIN_LEN + 1
+        if window > 0 and any(ch.isdigit() for ch in segment[index : index + window]):
+            return True
+        index = end + 1
+    return False
 
 
 def _is_secretish_segment(segment: str) -> bool:

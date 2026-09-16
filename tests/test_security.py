@@ -1192,6 +1192,35 @@ class TestSecretRedaction(unittest.TestCase):
         self.assertFalse(nlp_parser._is_high_entropy_segment("a1" + "a" * 18))
         #   字符集检查恒真（含非法字符的分段不该算高熵）
         self.assertFalse(nlp_parser._is_high_entropy_segment("1" + "a" * 18 + "!"))
+        # 第十一轮 R11-1：旧正则是**无锚 search**，只要求"存在一段 ≥20 的允许字符游程"，
+        # 不要求整段都在字符集内——夹了 `.` 之类的段也要命中（否则是相对旧版的回归）
+        self.assertTrue(nlp_parser._is_high_entropy_segment("v1.0123456789abcdef0123"))
+        self.assertFalse(nlp_parser._is_high_entropy_segment("v1.0123456789abcdef"))
+        # 第十一轮 R11-2(b)：**百分号编码的 Unicode 分隔符**（requests 的产物）也要认
+        for text in (
+            "sk%E2%80%940123456789abcdef",
+            "xsk%E2%80%94abc123",
+            "xsk%E2%80%94live%E2%80%940123456789abcdef",
+            "sk%E2%80%930123456789abcdef",
+            "sk%E3%80%9C0123456789abcdef",
+        ):
+            with self.subTest(text=text):
+                self.assertIn("***", logging_setup.redact(text), "编码分隔符形态未掩（R11-2b）")
+        self.assertEqual(
+            logging_setup.redact("network%E2%80%94attached"),
+            "network%E2%80%94attached",
+            "编码形态的英文复合词被误掩",
+        )
+        for base in (
+            "https://h/v1sk%E2%80%940123456789abcdef/v1",
+            "https://h/sk%E2%80%94live%E2%80%940123456789abcdef/v1",
+        ):
+            with self.subTest(api_base=base):
+                self.assertNotIn(
+                    "0123456789abcdef",
+                    nlp_parser._sanitize_api_base(base),
+                    "路径里的编码密钥未被剥",
+                )
         # 第十轮 R10-4：纯字母长分段必须**线性**处理（旧正则会二次回溯，16k ≈ 3.9 s）
         import time
 
