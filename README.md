@@ -447,6 +447,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 ```powershell
 .\.venv\Scripts\python -m pytest --cov          # 测试 + 覆盖率
 .\.venv\Scripts\python scripts/check_doc_numbers.py  # 文档里的覆盖率数字必须等于实测值
+.\.venv\Scripts\python scripts/mutation_check.py      # 防线变异复验：每个被点名的防线都要能被用例杀死
 .\.venv\Scripts\python -m unittest discover tests   # 等价的 unittest 入口
 
 .\.venv\Scripts\ruff check .                    # 静态检查

@@ -399,6 +399,7 @@ non-passing report makes the script abort the build.
 ```powershell
 .\.venv\Scripts\python -m pytest --cov          # tests + coverage
 .\.venv\Scripts\python scripts/check_doc_numbers.py  # documented coverage must equal the measured one
+.\.venv\Scripts\python scripts/mutation_check.py      # mutation re-check: every named defence must be killed by a test
 .\.venv\Scripts\python -m unittest discover tests   # equivalent unittest entry point
 .\.venv\Scripts\ruff check .                    # lint
 .\.venv\Scripts\ruff format --check .          # formatting

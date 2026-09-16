@@ -18,7 +18,7 @@
 ## 自检清单
 
 - [ ] 已阅读 [`CONTRIBUTING.md`](../CONTRIBUTING.md)
-- [ ] 本地四项门禁 + 覆盖率声明核对全绿（见下）
+- [ ] 本地四项门禁 + 覆盖率声明核对 + 防线变异复验全绿（见下）
 - [ ] 新增功能附带测试；修复缺陷附带能复现该缺陷的测试
 - [ ] 测试自包含（不依赖网络 / API Key / CPT 安装），且不写入仓库目录
 - [ ] 如涉及第三方组件，已同步更新 [`THIRD-PARTY-NOTICES.md`](../THIRD-PARTY-NOTICES.md)
@@ -33,9 +33,11 @@
 .\.venv\Scripts\mypy src/ai_network_suite
 .\.venv\Scripts\python -m pytest --cov
 .\.venv\Scripts\python scripts/check_doc_numbers.py
+.\.venv\Scripts\python scripts/mutation_check.py
 ```
 
-> 其中 ruff / ruff format / mypy / pytest 四条与 CI 执行的命令**逐字一致**（由 `tests/test_repo_hygiene.py` 断言）；
+> 其中 ruff / ruff format / mypy / pytest 四条与 CI 执行的命令**逐字一致**，第 5、6 条也与 CI 的步骤一致
+> （由 `tests/test_repo_hygiene.py` 断言）；
 > 最后一条在覆盖率收集**之后**跑：它核对文档里写的整体覆盖率是否等于实测值
 > （改了覆盖率就必须同步 README ×2 / docs/02 / pyproject.toml 四处数字）。
 > 不要在这里写更窄的范围（例如 `src tests`），否则会出现"文档全绿、CI 变红"。
