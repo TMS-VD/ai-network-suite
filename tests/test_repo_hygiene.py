@@ -273,11 +273,19 @@ class TestGateCommandsMatchDocs(unittest.TestCase):
                 self.assertIn("mypy src/ai_network_suite", text)
 
     def test_no_stale_constraint_range_or_test_count_examples(self):
-        """贡献者模板里的示例数字/约束区间不得停留在旧值。"""
+        """贡献者模板里的示例数字/约束区间不得停留在旧值。
+
+        第三轮复核 A8 发现这里原先只硬编码禁掉了字面量 ``148 passed``，于是示例
+        漂移到 ``397 passed`` 时无人拦截——守护断言把"当前值"写死成常量，就等于
+        每次测试数变化都要人工维护一个值，且只能拦住**一个**错误值。改为**禁止
+        任何具体测试数出现在模板里**（示例必须写成占位符），断言不再需要期望值。
+        """
         template = self.docs[".github/PULL_REQUEST_TEMPLATE.md"]
         self.assertNotIn("CON-01 ~ CON-07", template, "约束区间已统一为 CON-01 ~ CON-09")
         self.assertIn("CON-01 ~ CON-09", template)
-        self.assertNotIn("148 passed", template, "示例测试数应使用当前量级")
+        self.assertIn("<pytest 的通过数>", template, "示例测试数应写成占位符")
+        stale = re.findall(r"\d+\s*(?:passed|项测试|tests?\s+pass)", template)
+        self.assertEqual(stale, [], f"模板里出现了具体测试数（会随版本漂移）：{stale}")
 
 
 class TestDependencyBounds(unittest.TestCase):

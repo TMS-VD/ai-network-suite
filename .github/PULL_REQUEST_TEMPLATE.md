@@ -37,7 +37,7 @@
 > 这四条与 CI 执行的命令**逐字一致**（由 `tests/test_repo_hygiene.py` 断言）；
 > 不要在这里写更窄的范围（例如 `src tests`），否则会出现"文档全绿、CI 变红"。
 
-<!-- 粘贴实际输出摘要，例如 "All checks passed / Success: no issues / 397 passed" -->
+<!-- 粘贴实际输出摘要，例如 "All checks passed / Success: no issues / <pytest 的通过数>" -->
 
 ## 对 `.pkt` 生成的影响
 

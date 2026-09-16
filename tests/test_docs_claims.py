@@ -45,6 +45,72 @@ def _count_test_methods() -> int:
     return total
 
 
+#: 覆盖率关键词行上允许出现、且**不随覆盖率变化**的百分比：
+#: `fail_under = 80`（全局门禁阈值）与分模块 ≥90% 的目标。
+STABLE_COVERAGE_PERCENTS = frozenset({"80", "90"})
+
+#: 历史对照值的两种写法：`72% → 87%`（箭头式）与"整改前 72%"（叙述式）。
+_HISTORY_ARROW = re.compile(r"\d+%\s*(?:→|->)")
+_HISTORY_WORD = re.compile(
+    r"(?:整改前|修复前|优化前|提升前|之前|此前|原为|previously|before)\s*[:：]?\s*\**\s*\d+%"
+)
+
+#: 覆盖率声明行的关键词。**必须大小写不敏感**——第三轮复核 A4 里真正漏网的那行
+#: 是 `- [x] Coverage thresholds enforced in config (... currently 86% overall,`，
+#: 首字母大写的 `Coverage` 让大小写敏感的关键词直接跳过了整行。
+#: `overall` / `整体` 也一并纳入：漂移句 `currently 86% overall` 即使不写
+#: coverage 二字，也应当被判为覆盖率声明。
+_COVERAGE_LINE = re.compile(r"覆盖率|coverage|overall|整体", re.IGNORECASE)
+
+
+def _drifting_coverage_percents(
+    text: str,
+    allowed: set[str] | frozenset[str],
+) -> list[tuple[int, str]]:
+    """返回覆盖率声明行上"会漂移"的百分比 `(行号, 值)`。
+
+    判定规则（**负向**列举，而不是只匹配正确写法）：
+
+    * 只看含 `覆盖率` / `coverage` / `overall` / `整体` 的行（**大小写不敏感**）；
+    * 先剥离历史对照值——`72% → 87%` 与"整改前 72%"都不算当前声明；
+    * 剩余百分比里，除 `allowed`（整体覆盖率本身 + 固定门禁值 `80`/`90`）以外，
+      任何 **< 90** 的值都视为漂移：≥90 的百分比是分模块覆盖率目标/实测值，
+      与"整体覆盖率"无关。
+
+    第三轮复核 A4 的教训：原断言要求 `coverage` 紧邻数字，于是
+    `currently 86% overall`（正确值 87% 同时存在）溜过了检查。这里把它变成
+    可单独测试的纯函数，并有 `TestStaleNumberGuardsItself` 用例证明它真的会红。
+    """
+    offenders: list[tuple[int, str]] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        if not _COVERAGE_LINE.search(line):
+            continue
+        scrubbed = _HISTORY_WORD.sub("→", _HISTORY_ARROW.sub("→", line))
+        for value in re.findall(r"(\d+)%", scrubbed):
+            if value in allowed:
+                continue
+            if int(value) < 90:
+                offenders.append((lineno, value))
+    return offenders
+
+
+def _released_sections_with_current_count(text: str, current: int) -> list[str]:
+    """返回"已发布版本条目里写进了当前测试总数"的版本号列表。
+
+    已发布小节（`## [x.y.z]`）是**冻结历史**，`## [Unreleased]` 不属于此列。
+    第三轮复核 A7：`[0.2.0]` 段的测试数被从 401 改成 402（当前值），而该版本
+    实测只有 148——典型的"全局替换把历史条目一起改掉"。
+    """
+    headings = list(re.finditer(r"^## \[(\d+\.\d+\.\d+)\]", text, re.MULTILINE))
+    pattern = re.compile(rf"(?<!\d){current}(?!\d)")
+    offenders: list[str] = []
+    for index, match in enumerate(headings):
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(text)
+        if pattern.search(text[match.start() : end]):
+            offenders.append(match.group(1))
+    return offenders
+
+
 #: 标准三层场景（与 test_layout.MEDIUM_COMPANY 同构；此处自带一份避免跨模块耦合）
 MEDIUM_COMPANY: dict = {
     "devices": [
@@ -461,6 +527,47 @@ class TestSelfTestClaims(unittest.TestCase):
         self.assertIn("layout_ok=FAIL", report)
 
 
+class TestChangelogHistoricalCounts(unittest.TestCase):
+    """已发布版本的条目是**冻结历史**，不得写入"当前"测试总数。
+
+    第三轮复核 A7：`[0.2.0]` 段的测试数被从 `401` 改成 `402`（当前值），而该
+    版本实测只有 148——典型的"把全仓库的旧测试数全局换成新值，连历史条目一起改"。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+        cls.current = _count_test_methods()
+
+    def test_changelog_has_released_sections(self):
+        released = re.findall(r"^## \[(\d+\.\d+\.\d+)\]", self.text, re.MULTILINE)
+        self.assertGreaterEqual(len(released), 4, f"CHANGELOG 已发布小节不足：{released}")
+
+    def test_no_released_section_claims_the_current_test_count(self):
+        offenders = _released_sections_with_current_count(self.text, self.current)
+        self.assertEqual(
+            offenders,
+            [],
+            f"这些已发布版本条目里出现了当前测试总数 {self.current}"
+            f"（历史条目应写当时的实测值）：{offenders}",
+        )
+
+    def test_released_sections_only_mention_plausible_counts(self):
+        """历史条目里的测试数必须是"该版本当时"的量级，而不是随手放大的当前值。"""
+        headings = list(re.finditer(r"^## \[(\d+\.\d+\.\d+)\]", self.text, re.MULTILINE))
+        for index, match in enumerate(headings):
+            end = headings[index + 1].start() if index + 1 < len(headings) else len(self.text)
+            body = self.text[match.start() : end]
+            with self.subTest(version=match.group(1)):
+                for count in (int(n) for n in re.findall(r"\*\*(\d+)\*\*\s*项", body)):
+                    self.assertLess(
+                        count,
+                        self.current,
+                        f"[{match.group(1)}] 声称 {count} 项测试，不小于当前总数 {self.current}"
+                        "——已发布版本不可能包含当前才新增的用例",
+                    )
+
+
 class TestVersionConsistency(unittest.TestCase):
     """版本号三处必须一致。"""
 
@@ -516,7 +623,27 @@ class TestEnglishReadmeParity(unittest.TestCase):
     #: 覆盖率数字两边都要有，且**必须相等**（绝对值需要跑一次 coverage 才能核对，
     #: 因此这里锁"两文件互相一致"，防止只改一边）
     COVERAGE_ZH = re.compile(r"覆盖率\s*(\d+)%")
-    COVERAGE_EN = re.compile(r"coverage\s*(\d+)%")
+    COVERAGE_EN = re.compile(r"coverage\s*(\d+)%", re.IGNORECASE)
+
+    #: **规范写法**：整体覆盖率的声明必须写成这两个形式，才能被稳定提取。
+    #: 第三轮复核 A4 的教训是——原正则要求 `coverage` **紧邻**数字，于是
+    #: `currently 86% overall` 这类语序逃过了断言（两版 README 一个 87% 一个 86%，
+    #: 断言却通过）。因此先把"可被判定的写法"固定下来。
+    OVERALL_ZH = re.compile(r"整体覆盖率\s*[:：]?\s*\**\s*(\d+)%")
+    OVERALL_EN = re.compile(r"overall coverage\s*[:：]?\s*\**\s*(\d+)%", re.IGNORECASE)
+
+    #: 声明"整体覆盖率"的**所有**文件（数字必须一致，不能只改一处）
+    OVERALL_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("README.md", "zh"),
+        ("README.en.md", "en"),
+        ("docs/02-企业级升级需求分析.md", "zh"),
+        ("pyproject.toml", "zh"),
+    )
+
+    #: 覆盖率关键词行上允许出现、且**不随覆盖率变化**的百分比：
+    #: `fail_under = 80`（全局门禁阈值）与分模块 ≥90% 的目标。
+    #: 其余任何落在 [60,90) 区间的值都是漂移（例如整体 87% 时又出现一个 86%）。
+    STABLE_PERCENTS = STABLE_COVERAGE_PERCENTS
 
     @classmethod
     def setUpClass(cls):
@@ -545,11 +672,120 @@ class TestEnglishReadmeParity(unittest.TestCase):
             f"两版 README 的覆盖率声明不一致：中文 {sorted(set(zh))} vs 英文 {sorted(set(en))}",
         )
 
+    def test_overall_coverage_is_one_number_everywhere(self):
+        """整体覆盖率在**四份文档**里必须是同一个数，且每份内部不得自相矛盾。"""
+        declared: dict[str, set[str]] = {}
+        for rel, lang in self.OVERALL_SOURCES:
+            text = (REPO / rel).read_text(encoding="utf-8")
+            pattern = self.OVERALL_ZH if lang == "zh" else self.OVERALL_EN
+            found = set(pattern.findall(text))
+            with self.subTest(doc=rel):
+                self.assertTrue(
+                    found,
+                    f"{rel} 未用规范写法声明整体覆盖率"
+                    "（中文须写 `整体覆盖率 NN%`，英文须写 `overall coverage NN%`）",
+                )
+                self.assertEqual(
+                    len(found),
+                    1,
+                    f"{rel} 内部对整体覆盖率给出了多个值：{sorted(found)}（存在漏改的一处）",
+                )
+            declared[rel] = found
+        values = {rel: next(iter(v)) for rel, v in declared.items()}
+        self.assertEqual(
+            len(set(values.values())),
+            1,
+            f"整体覆盖率声明不一致：{values}",
+        )
+
+    def test_no_drifting_coverage_percent_on_claim_lines(self):
+        """**负向**漂移扫描：覆盖率关键词行上的低值百分比只能来自固定门禁值。
+
+        只匹配"正确写法"的断言拦不住漏改——第三轮复核里 `currently 86% overall`
+        与正确值 87% 并存却全绿。这里反过来列举所有可能漂移的写法。
+        """
+        overall = self.OVERALL_ZH.findall(self.zh) + self.OVERALL_EN.findall(self.en)
+        allowed = set(overall) | self.STABLE_PERCENTS
+        for name, text in (("README.md", self.zh), ("README.en.md", self.en)):
+            with self.subTest(doc=name):
+                self.assertEqual(
+                    _drifting_coverage_percents(text, allowed),
+                    [],
+                    f"{name} 的覆盖率行里出现了会漂移的百分比（允许值：整体覆盖率与"
+                    f" {sorted(self.STABLE_PERCENTS)}）",
+                )
+
     def test_every_fact_appears_in_both(self):
         missing_zh = [f for f in self.facts if f not in self.zh]
         missing_en = [f for f in self.facts if f not in self.en]
         self.assertEqual(missing_zh, [], f"中文 README 缺少这些事实: {missing_zh}")
         self.assertEqual(missing_en, [], f"英文 README 缺少这些事实（信息不等价）: {missing_en}")
+
+
+class TestStaleNumberGuardsItself(unittest.TestCase):
+    """证明上述"负向漂移扫描"**真的会红**，而不是又一次形同虚设。
+
+    第三轮复核的原始教训就是：断言写好了、也"通过"了，但它匹配不到真正漂移的
+    那句话。因此这里用**真实发生过的**漏改文本做反向用例。
+    """
+
+    ALLOWED = frozenset({"87", "80", "90"})
+
+    def test_catches_the_actual_a4_drift(self):
+        """第三轮复核 A4 原文：正确 87% 与漏改的 `currently 86% overall` 并存。"""
+        leaked = (
+            "**Current status**: 412 tests pass · overall coverage 87% (gate: 80%)\n"
+            "- [x] Coverage thresholds enforced in config (`fail_under = 80`; "
+            "currently 86% overall,\n"
+            "      `cli_generator` 100%, layout engine 99%)\n"
+        )
+        self.assertEqual(
+            _drifting_coverage_percents(leaked, self.ALLOWED),
+            [(2, "86")],
+            "断言必须能抓到 `currently 86% overall` 这种语序（原正则正是此处漏网）",
+        )
+
+    def test_accepts_the_fixed_wording(self):
+        fixed = (
+            "**Current status**: 412 tests pass · overall coverage 87% (gate: 80%)\n"
+            "- [x] Coverage thresholds enforced in config (`fail_under = 80`; "
+            "currently overall coverage 87%,\n"
+            "      `cli_generator` 100%, layout engine 99%); >=90% targets locked\n"
+        )
+        self.assertEqual(_drifting_coverage_percents(fixed, self.ALLOWED), [])
+
+    def test_ignores_historical_values(self):
+        """`72% → 87%` 的箭头左侧、以及"整改前 72%"这类措辞都不是当前声明。"""
+        historical = "整体覆盖率 87%（整改前 72%）\n覆盖率：72% → 87%\n"
+        self.assertEqual(_drifting_coverage_percents(historical, self.ALLOWED), [])
+
+    def test_ignores_module_level_percentages(self):
+        """>=90% 的分模块数值与本规则无关（不参与整体覆盖率漂移判定）。"""
+        module = "coverage 87%; `cli_generator` 100%, layout engine 99%, 目标 ≥90%\n"
+        self.assertEqual(_drifting_coverage_percents(module, self.ALLOWED), [])
+
+    def test_ignores_lines_without_coverage_keyword(self):
+        unrelated = "速度提升 86% · 体积缩小 72%\n"
+        self.assertEqual(_drifting_coverage_percents(unrelated, self.ALLOWED), [])
+
+    def test_changelog_guard_catches_the_actual_a7_drift(self):
+        """第三轮复核 A7 原文：`[0.2.0]` 段被写成当前测试总数。"""
+        text = (
+            "# Changelog\n\n## [Unreleased]\n\n- 412 项测试\n\n"
+            "## [0.2.0] — 2026-09-15\n\n- **测试**：89 → **412** 项\n"
+        )
+        self.assertEqual(_released_sections_with_current_count(text, 412), ["0.2.0"])
+
+    def test_changelog_guard_allows_current_count_in_unreleased(self):
+        text = (
+            "## [Unreleased]\n\n- **测试**：**412** 项\n\n"
+            "## [0.2.0]\n\n- **测试**：89 → **148** 项\n"
+        )
+        self.assertEqual(_released_sections_with_current_count(text, 412), [])
+
+    def test_changelog_guard_does_not_match_inside_longer_numbers(self):
+        text = "## [0.2.0]\n\n- 共 1402 个断言 / 4120 字节\n"
+        self.assertEqual(_released_sections_with_current_count(text, 412), [])
 
 
 if __name__ == "__main__":

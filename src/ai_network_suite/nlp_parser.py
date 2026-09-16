@@ -770,14 +770,30 @@ def generate_topology_spec(
 
     warnings: list[str] = []
     names = [str(d.get("name", "")).strip() for d in devices]
-    if len(names) != len(set(names)) or any(not n for n in names):
-        raise RuntimeError("设备名缺失或重复")
+    blank = [f"devices[{i}]" for i, n in enumerate(names) if not n]
+    seen: set[str] = set()
+    duplicated: list[str] = []
+    for name in names:
+        if name and name in seen and name not in duplicated:
+            duplicated.append(name)
+        seen.add(name)
+    if blank or duplicated:
+        detail = []
+        if blank:
+            detail.append(f"设备名为空：{', '.join(blank)}")
+        if duplicated:
+            detail.append(f"设备名重复：{', '.join(duplicated)}")
+        # 定位信息与 spec_contract 的 devices[i] 风格保持一致，
+        # 这样"模型返回的畸形 spec"与"外部传入的畸形 spec"报错口径相同。
+        raise RuntimeError(f"模型输出的设备名非法（{'；'.join(detail)}）")
     type_of = dict(
         zip(names, [str(d.get("type", "")).strip().lower() for d in devices], strict=False)
     )
-    for n, t in type_of.items():
+    for i, (n, t) in enumerate(type_of.items()):
         if t not in ("switch", "router", "pc", "server"):
-            raise RuntimeError(f"设备 {n} 的类型 {t!r} 不受支持（仅 switch/router/pc/server）")
+            raise RuntimeError(
+                f"devices[{i}].type={t!r} 不受支持（设备 {n}；仅 switch/router/pc/server）"
+            )
 
     clean_links: list[dict[str, str]] = []
     for link in links:

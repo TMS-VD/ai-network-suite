@@ -161,11 +161,27 @@ Test-Path .\tools\unpacket\LICENSE
 # 3) 确认 twofish 版权声明未被移除（必须输出该行）
 Select-String -Path .\tools\unpacket\Decipher\twofish.py -Pattern "must not be removed"
 
-# 4) 确认仓库历史中从未出现过密钥（应为空）
-git log -p --all | Select-String -Pattern "sk-[A-Za-z0-9_-]{16,}"
+# 4) 确认仓库全历史中没有**真实**密钥
+#    注意：这条扫描**必然**有命中——测试夹具里有 3 处合成的假密钥
+#    （形如 `sk-live-9f3a…`，用于验证脱敏与 401 处理；本文件按脱敏写法引用，
+#    因此不会被自己的规则命中），"输出为空"不是正确判据。
+#    下面这条命令把**文件路径**打在每条命中前面，判据是"所有命中都出自 tests/"：
+git rev-list --all | ForEach-Object { git grep -n -E "sk-[A-Za-z0-9_-]{16,}" $_ }
+#    预期：命中的文件只有 tests/test_main.py 与 tests/test_nlp_parser.py
+#    （条数 = 3 处 × 含该路径的提交数，随提交增长，因此不写死行数）。
+#    另注：`.env.example` 在 0.2.0 之前含占位符 `sk-你的密钥`（非真实密钥，已置空）。
+#    真实密钥的完整判据见 SECURITY.md：`sk-*` 不得出现在 `.env`/`config.json`/
+#    日志/CLI 或 GUI 输出中（后两者由 tests/test_main.py 的脱敏用例断言）。
 
-# 5) 确认生产产物未打入测试资产（应无输出）
-Select-String -Path .\NetConfigSuite.spec -Pattern "tests/fixtures"
+# 5) 确认生产产物未打入测试资产（**应无输出**：只看生效的配置行，跳过注释）
+Select-String -Path .\NetConfigSuite.spec -Pattern "tests[/\\]fixtures" |
+    Where-Object { $_.Line -notmatch '^\s*#' }
+#    交叉验证（正反两面）：
+#    · 反向 —— spec 中没有任何**生效**的 tests/fixtures 引用（上面应无输出）。
+#      （第 27 行是注释，说明"不再把 tests/fixtures 打进产物"，故不算引用。）
+#    · 正向 —— 产物内置的是**包资源**夹具，自检能真正读到它：
+Select-String -Path .\dist\selftest.txt -Pattern "topo_read_ok"
+#    预期：`topo_read_ok=PASS  devices=['SW1', 'PC1', 'PC2', 'R1']`
 ```
 
 ---

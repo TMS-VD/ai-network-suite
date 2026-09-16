@@ -131,7 +131,12 @@ def generate_topology(
         :class:`TopologyResult`
 
     Raises:
-        RuntimeError: 未配置 API Key。
+        RuntimeError: 未配置 API Key，或**模型输出**不可用（缺少 `devices`/`links`、
+            设备名为空或重复、`type` 不在 switch/router/pc/server 之内）。这些
+            报错都带 `devices[i]` 定位信息。
+        ValueError: 进入构建阶段前的**规格契约**校验失败（`:func:`spec_contract.validate_spec``），
+            消息形如 `devices[1].type 缺失 …`。与上面的 RuntimeError 区分开：
+            前者是"模型给了不可用的东西"，后者是"规格本身不满足契约"。
         Exception: LLM 调用或构建失败（由调用方决定如何呈现）。
     """
     report = progress or _noop
