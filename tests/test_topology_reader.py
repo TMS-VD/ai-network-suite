@@ -66,6 +66,25 @@ class TestParseXml(unittest.TestCase):
         self.assertEqual(tr._mask_to_prefix("255.255.255.0"), 24)
         self.assertEqual(tr._mask_to_prefix("255.0.0.0"), 8)
 
+    def test_mask_to_prefix_rejects_overlong_octets(self):
+        """超长数字段必须被位数预检拦下，且不得进入 `int()` 的超二次方路径。
+
+        第五轮复核（M4）：去掉这段预检时全量测试仍全绿，因此这条声明没有防线。
+        端口/掩码里出现 5 位以上的数字只可能是畸形或恶意输入——`int()` 在
+        CPython 3.10 上对超长数字是超二次方开销，且持 GIL（可冻结 GUI）。
+        """
+        import time
+
+        # 5 位即视为非法（返回 0 = 无法解析），不参与计数
+        self.assertEqual(tr._mask_to_prefix("99999.0.0.0"), 0)
+        self.assertEqual(tr._mask_to_prefix("255.255.255.0.99999"), 0)
+        self.assertEqual(tr._mask_to_prefix("255.255.255.abc"), 0)
+
+        start = time.perf_counter()
+        self.assertEqual(tr._mask_to_prefix("9" * 400_000 + ".0.0.0"), 0)
+        elapsed = time.perf_counter() - start
+        self.assertLess(elapsed, 1.0, f"超长数字段处理耗时 {elapsed:.2f}s（应快速拒绝）")
+
     def test_multilayerswitch_is_configurable_switch(self):
         """三层交换机（MultiLayerSwitch / 3560）必须归为 switch 并参与配置生成。"""
         self.assertEqual(tr._category("MultiLayerSwitch"), "switch")

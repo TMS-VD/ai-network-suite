@@ -97,9 +97,15 @@ def _decrypt_checked(pkt: bytes) -> bytes:
         )
     # 有界解压：max_length 与头部声明长度一致，等价于"先全解压再切片"的结果，
     # 但解压**输出**被限制在 declared 字节以内（峰值见上面的说明）。
+    # ``declared == 0`` 时不能传 max_length=0——那会让 zlib 一个字节都不消费、
+    # ``eof`` 永远为 False，于是**空载荷**（``encrypt_xml_bytes(b"")`` 的产物）
+    # 会被误判成"流未正常结束"（第五轮复核 B9）。空流没有放大风险，直接全量解压。
     decompressor = zlib.decompressobj()
     try:
-        out = decompressor.decompress(blob[4:], declared) if declared else b""
+        if declared:
+            out = decompressor.decompress(blob[4:], declared)
+        else:
+            out = decompressor.decompress(blob[4:])
     except zlib.error as exc:
         raise ValueError(f"拓扑文件损坏：解压失败（{exc}）") from exc
     # 截断/空流检查（第三轮复核 A13）：``max_length`` 用尽而流未结束时，zlib 会

@@ -721,6 +721,48 @@ class TestHttpRetry(unittest.TestCase):
             nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
         self.assertEqual(post.call_count, 1)
 
+    def test_gateway_status_codes_are_retried(self):
+        """网关临时错误码必须可重试（第三轮 A10 补的 507/520/522/524）。
+
+        第五轮复核指出：全测试目录**零**处提到这几个码，删掉它们时全量测试仍全绿——
+        "补了网关错误码"这句声明没有防线。LLM 网关常挂在 Cloudflare 后面，
+        520/522/524 是高峰期最常见的偶发错误，漏掉它们等于把一次抖动变成一次失败。
+        """
+        for status in (507, 520, 522, 524):
+            with self.subTest(status=status):
+                server = [
+                    FakeResponse("", ok=False, status_code=status),
+                    FakeResponse("{}", ok=True),
+                ]
+                with (
+                    self._post(*server) as post,
+                    mock.patch("ai_network_suite.nlp_parser.time.sleep"),
+                ):
+                    nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
+                self.assertEqual(post.call_count, 2, f"{status} 应重试一次后成功")
+
+    def test_permanent_transport_errors_are_not_retried(self):
+        """证书/代理类传输错误**不重试**（第三轮 A10）。
+
+        它们是 ``ConnectionError`` 的子类，因此会被"传输层可重试"这条规则误收；
+        但证书不受信、代理配置错误重试 4 次也不会变好，只让用户多等约 8 秒。
+        第五轮复核：清空 `_PERMANENT_TRANSPORT` 时全量测试仍全绿 → 这里补上。
+        """
+        import requests
+
+        for exc in (
+            requests.exceptions.SSLError("certificate verify failed"),
+            requests.exceptions.ProxyError("cannot connect to proxy"),
+        ):
+            with self.subTest(exc=type(exc).__name__):
+                with (
+                    self._post(exc) as post,
+                    mock.patch("ai_network_suite.nlp_parser.time.sleep"),
+                    self.assertRaises(RuntimeError),
+                ):
+                    nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
+                self.assertEqual(post.call_count, 1, f"{type(exc).__name__} 不应重试")
+
     def test_does_not_retry_on_non_transport_errors(self):
         """参数/头/URL 类异常**不重试**，且不把 Authorization 值带进错误文本。
 

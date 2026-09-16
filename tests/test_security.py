@@ -158,6 +158,18 @@ class TestPktDecompressionBomb(unittest.TestCase):
         payload = b"<PACKETTRACER5><VERSION>8.2.0.0162</VERSION></PACKETTRACER5>"
         self.assertEqual(pkt_crypto.decrypt_pkt_bytes(_pack_pkt(payload)), payload.decode())
 
+    def test_empty_payload_round_trips(self):
+        """空载荷必须能往返（第五轮复核 B9）。
+
+        新增的"流未正常结束"检查曾把 ``encrypt_xml_bytes(b"")`` 的产物判成损坏：
+        ``declared == 0`` 时若仍传 ``max_length=0``，zlib 一个字节都不消费、
+        ``eof`` 永远为 False。空流没有放大风险，应当直接解压并接受。
+        """
+        self.assertEqual(pkt_crypto.decrypt_pkt_bytes(pkt_crypto.encrypt_xml_bytes(b"")), "")
+        self.assertEqual(
+            pkt_crypto.decrypt_pkt_bytes(pkt_crypto.encrypt_xml_bytes(b"<a/>")), "<a/>"
+        )
+
     def test_declared_size_over_limit_is_rejected_before_decompressing(self):
         """声明长度超限时必须**在解压前**拒绝。
 

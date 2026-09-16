@@ -1,6 +1,6 @@
 # 第三方组件与许可声明（THIRD-PARTY NOTICES）
 
-> **用途**：本项目再分发若干第三方源码与派生资源。本文档按 Apache License 2.0 §4(b)/§4(c)/§4(d) 与 MIT 许可的署名要求，集中声明所有第三方组件的来源、版本、许可与版权人。
+> **用途**：本项目再分发若干第三方源码与派生资源。本文档按 Apache License 2.0 §4(b)/§4(c)/§4(d) 与 MIT 许可的署名要求，集中声明**随本项目分发或再分发**的第三方组件的来源、版本、许可与版权人（开发期工具另见 §4）。
 >
 > **维护要求**：新增或升级任何第三方组件（vendored 源码、随产物分发的依赖、派生素材）时，必须同步更新本文档。
 
@@ -128,7 +128,7 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 
 ## 4. 仅开发期使用（不随发布产物分发）
 
-以下组件仅用于构建、测试、静态检查，**不进入** `NetConfigSuite.exe`：
+以下为本项目**直接使用**的构建/测试/静态检查组件，**不进入** `NetConfigSuite.exe`：
 
 | 包 | 版本 | 许可 | 用途 |
 | --- | --- | --- | --- |
@@ -138,7 +138,16 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 | `pefile` | 2024.8.26 | MIT | 打包（PE 处理） |
 | `pywin32-ctypes` | 0.2.3 | BSD-3-Clause | 打包（Windows） |
 | `packaging` | 26.3 | 未在元数据声明（Apache-2.0 或 BSD-2-Clause 双许可） | 打包依赖 |
+| `pytest` | 9.1.1 | MIT | 测试运行器 |
+| `pytest-cov` | 7.1.0 | MIT | 覆盖率插件 |
+| `coverage` | 7.16.1 | Apache-2.0 | 覆盖率统计 |
+| `ruff` | 0.16.7 | MIT | 静态检查与格式化 |
+| `mypy` | 2.3.1 | MIT | 类型检查 |
 | `setuptools` / `pip` | 84.0.0 / 22.2.1 | MIT | 环境与安装（setuptools 已升级以支持 PEP 660 可编辑安装） |
+
+> 上表只列**直接**使用的工具；它们各自的间接依赖（如 `pytest` → `pluggy`/`iniconfig`/`Pygments`、
+> `mypy` → `mypy_extensions`/`pathspec`、`coverage` → `tomli`）不在此逐条展开——
+> 完整清单请用 §5 的命令现场导出，或 `python -m pip list`。
 
 ---
 
@@ -148,9 +157,15 @@ Unpacket 自身又内嵌了一份第三方 Twofish 实现，构成**二级 vendo
 
 ```powershell
 # 1) 一览当前环境全部包的版本与声明许可
-#    注意：PowerShell 里用双引号包裹整条 -c 参数时，Python 单引号需写成 ''。
-#    （下面这条命令是实测可用的；早先文档里的 \" 转义写法会报语法错误。）
-.\.venv\Scripts\python.exe -c "import importlib.metadata as md; [print(d.metadata[''Name''], d.version, (d.metadata.get(''License'') or '''')[:40]) for d in sorted(md.distributions(), key=lambda x: (x.metadata[''Name''] or '''').lower())]"
+#    用 here-string 把 Python 代码喂给解释器：这样**不需要**任何引号转义，
+#    在 PowerShell 5.1 / 7+ 与 cmd 下都一样。早先文档里那条 `-c "...''Name''..."`
+#    的一行式写法在双引号参数里会把 `''` 原样传给 Python，直接 SyntaxError。
+$code = @'
+import importlib.metadata as md
+for dist in sorted(md.distributions(), key=lambda x: (x.metadata["Name"] or "").lower()):
+    print(dist.metadata["Name"], dist.version, (dist.metadata.get("License") or "")[:40])
+'@
+$code | .\.venv\Scripts\python.exe -
 
 # 1b) 只要版本清单时（更简单）
 .\.venv\Scripts\python.exe -m pip list

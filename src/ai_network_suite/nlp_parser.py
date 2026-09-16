@@ -244,87 +244,87 @@ def _misconfig_hints(cfg: dict[str, str]) -> list[str]:
     return hints
 
 
-#: API Key 中不允许出现的字符：全部 C0/C1 控制字符 + 空白。
-#: 为什么必须提前拦：``requests`` 在头值非法时会把**整个 Authorization 值**写进
-#: 异常文本（``Invalid leading whitespace, reserved character(s), or return
-#: character(s) in header value: 'Bearer sk-…\r\n…'``），而该文本会进入 GUI 输出框
-#: 与 CLI stdout —— 等于应用自己把 Key 打印给用户（对抗式复核 A2 实测）。
+#: API Key 中不允许出现的字符。
 #:
-#: 第三轮复核 A2 补充了两类漏网：
-#:
-#: * ``\x1c``/``\x1d``/``\x1e``/``\x1f``/``\x85`` 等其余 C0/C1 控制字符会被
-#:   urllib3 **原样发到线上**（它只校验首部空白与 ``\r\n``），等于把畸形数据当凭据用；
-#: * ``U+2028``/``U+3000`` 等非 latin-1 字符会让 ``requests`` 抛
-#:   ``UnicodeEncodeError``，而它**不是** ``RequestException``，会逃出
-#:   :func:`_post_with_retry` 的收敛，用户看到的是英文 codec 裸异常。
-#:
-#: 因此判据改为"必须是可打印的 latin-1 且无空白"，而不是黑名单几个字符。
-_KEY_FORBIDDEN_CHARS = ("\r", "\n", "\0", "\t", "\x0b", "\x0c")
-
-
-def _is_printable_latin1(text: str) -> bool:
-    """是否每个字符都可打印（无控制字符/空白）且能编成 latin-1（HTTP 头要求）。"""
-    for ch in text:
+#: 第五轮复核（B3）把判据**与脱敏的字符集对齐**：``redact()`` 的 token 字符集排除了
+#: 空白与 ``"',;)]}`` 这些结构字符，因此 Key 里若含这些字符，掩码只能盖住其中一段、
+#: 剩下的会原样进日志；而 ``requests``/urllib3 对它们的容忍度很高（只拒首部空白与
+#: ``\r\n``），等于畸形 Key 会被真的发到线上。两类问题同一个根因，因此一次性拒绝：
+#: **空白、控制字符（含 C1）、非 latin-1 字符、以及日志结构字符**。
+#: 真 Key 的字符集是 ``[A-Za-z0-9._+/=:-]``，不含以上任何一类。
+def _looks_like_a_paste_artifact(api_key: str) -> bool:
+    """Key 里是否含"粘贴事故"字符（空白/控制字符/非 latin-1/日志结构字符）。"""
+    for ch in api_key:
         if ch.isspace() or unicodedata.category(ch).startswith("C"):
-            return False
+            return True
+        if ch in "\"',;)]}[{(<>\\`|":
+            return True
         try:
             ch.encode("latin-1")
         except UnicodeEncodeError:
-            return False
-    return True
+            return True
+    return False
 
 
 def _validate_api_key(api_key: str) -> str:
-    """校验 API Key 不含控制字符/空白/非 latin-1 字符；不合格则抛可读的中文错误。"""
-    if any(ch in api_key for ch in _KEY_FORBIDDEN_CHARS) or not _is_printable_latin1(api_key):
+    """校验 API Key；含粘贴事故字符则抛可读的中文错误（**不发出任何请求**）。"""
+    if _looks_like_a_paste_artifact(api_key):
         raise RuntimeError(
-            "API Key 中含控制字符、空白或非 ASCII 字符（多是从多行文本里粘贴、"
-            "或复制时带上了看不见的字符导致）。请只复制 Key 本身"
-            "（不含引号、换行、空格）后重新保存。"
+            "API Key 中含空白、控制字符、非 ASCII 字符或引号/分号等结构字符"
+            "（多是从多行文本里粘贴、或复制时带上了看不见的字符导致）。"
+            "请只复制 Key 本身后重新保存。"
         )
     return api_key
 
 
-#: URL 里可能出现凭据的查询参数名。``api_base`` 是用户可编辑字段——把 ``api_key``
-#: 写在 URL 查询串里（``https://host/v1?api_key=sk-…``）是常见做法，而 ``requests``
-#: 在 URL 非法时会把**原始串**回显进异常文本，于是凭据绕过了 ``Authorization`` 头的
-#: 预检与脱敏（第三轮复核 A1 用真实 ``_chat`` 复现）。
-_CREDENTIAL_QUERY_RE = re.compile(
-    r"(?i)\b(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|key)"
-    r"=[^&#\s]*"
+#: URL 里可能出现凭据的参数名（查询串、路径、片段都可能出现）。
+#: ``api_base`` 是用户可编辑字段——把 ``api_key`` 写在 URL 里
+#: （``https://host/v1?api_key=sk-…``）是常见做法，而 ``requests`` 在 URL 非法时会
+#: 把**原始串**回显进异常文本，于是凭据绕过了 ``Authorization`` 头的预检与脱敏
+#: （第三轮复核 A1、第五轮复核 B1 都用真实 ``_chat`` 复现）。
+_CREDENTIAL_NAME = (
+    r"(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|key)"
 )
+#: ``api_key=…`` / ``api_key%3D…``（URL 编码的等号）
+_CREDENTIAL_PAIR_RE = re.compile(rf"(?i)\b{_CREDENTIAL_NAME}\s*(?:=|%3d)[^&#;\s]*")
 
 
 def _sanitize_api_base(api_base: str) -> str:
     """从 ``api_base`` 中剥离凭据，**在拼 URL 之前**执行（从源头不让它进异常文本）。
 
-    处理三处：
-    1. URL 里的 ``userinfo``（``https://user:pass@host``）；
-    2. 查询串中形如 ``api_key=…``/``token=…`` 的参数（整个参数对删掉，含 ``&``）；
-    3. 无法解析成 URL 的畸形串——直接判定不可用，**不把原文留到后续**。
+    第五轮复核（B1）实测：只剥 userinfo 与 ``&`` 分隔的 ``key=value`` 是不够的——
+    凭据还可以待在 **路径**（``/api_key=sk-…/v1``）、**``;`` 分隔的查询串**、
+    **``%3D`` 形式的查询串**、**fragment** 里，而这些位置同样会被 ``requests``
+    回显。因此规则收紧为：
 
-    返回空串表示"没有可用的地址"：调用方据此给中文错误。为什么对畸形串要
-    "宁可判空、不回退截断"：``api_key=sk-… SECRET`` 这类串截掉凭据后剩下的
-    ``SECRET`` 仍会被 ``requests`` 当作主机名回显进异常文本，等于把密钥的后半段
-    带进 GUI/CLI/日志（第三轮复核 A1 用真实 ``_chat`` 复现）。
+    1. 只保留 ``scheme://netloc`` 与**路径**，查询串与 fragment 一律丢弃
+       （合法的 ``api_base`` 只需要到 ``/v1`` 这一层）；
+    2. 路径里若出现 ``api_key=…`` / ``api_key%3D…`` 之类的片段，整段删掉；
+    3. netloc 去掉 userinfo；若 userinfo/路径里仍带有凭据形态的名字，一并删掉；
+    4. 解析失败（例如未闭合的 IPv6 字面量 ``https://[::1/v1``）→ 返回空串，
+       由调用方给**不含原文**的中文错误（不把 ``Invalid IPv6 URL`` 这种英文裸异常
+       抛给用户，第五轮复核 B10）。
+
+    返回空串表示"没有可用地址"。宁可判空也不回退截断：``api_key=sk-… SECRET`` 截掉
+    凭据后剩下的 ``SECRET`` 仍会被当成主机名回显进异常文本。
     """
     if not api_base:
         return api_base
-    parsed = urllib.parse.urlsplit(api_base)
+    try:
+        parsed = urllib.parse.urlsplit(api_base)
+    except ValueError:
+        # https://[::1/v1 之类：URL 解析器自己就报错（第五轮复核 B10）
+        return ""
     if not (parsed.scheme.lower() in ("http", "https") and parsed.netloc):
         return ""
     netloc = parsed.netloc
     if "@" in netloc:
         netloc = netloc.rsplit("@", 1)[1]
-    query = parsed.query
-    if query and _CREDENTIAL_QUERY_RE.search(query):
-        kept = [
-            pair
-            for pair in query.split("&")
-            if pair and not _CREDENTIAL_QUERY_RE.fullmatch(pair.strip())
-        ]
-        query = "&".join(kept)
-    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
+    netloc = _CREDENTIAL_PAIR_RE.sub("", netloc)
+    path = _CREDENTIAL_PAIR_RE.sub("", parsed.path)
+    path = re.sub(r"/{2,}", "/", path).rstrip("/")
+    # 查询串与 fragment 一律丢弃：它们对 API 地址没有作用，却是凭据的高发地
+    return f"{parsed.scheme}://{netloc}{path}"
 
 
 def _chat(

@@ -40,6 +40,7 @@ LLM 返回的 JSON 不可信。对抗式复核（缺陷 B-2 / B-3 / B-4 / B-7）
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Any, NoReturn
 
 __all__ = [
@@ -157,16 +158,28 @@ def validate_spec(
                 if bad is not None:
                     _fail(f"devices[{i}]（{key}）的 {field_name} 含 XML 非法字符（{bad}）")
         config_lines = dev.get("config")
+        if config_lines is not None and not isinstance(config_lines, list):
+            # 第五轮复核 B7：`config` 是**字符串**时，下游 `topology_builder` 会
+            # 逐**字符**写成一行行配置（"hostname SW1" → 11 行单字符），产物静默损坏
+            # 且仍报"生成成功"；是整数/嵌套列表时则抛裸英文 AttributeError。
+            _fail(
+                f"devices[{i}]（{key}）的 config 必须是字符串列表，"
+                f"实际是 {type(config_lines).__name__}"
+            )
         if isinstance(config_lines, list):
             for j, line in enumerate(config_lines):
-                if isinstance(line, str):
-                    bad = _xml_illegal_char(line)
-                    if bad is not None:
-                        _fail(
-                            f"devices[{i}]（{key}）的 config[{j}] 含 XML 非法字符"
-                            f"（{bad}）：该行会被原样写进 running-config，"
-                            "而 XML 无法表示该码位"
-                        )
+                if not isinstance(line, str):
+                    _fail(
+                        f"devices[{i}]（{key}）的 config[{j}] 必须是字符串，"
+                        f"实际是 {type(line).__name__}"
+                    )
+                bad = _xml_illegal_char(line)
+                if bad is not None:
+                    _fail(
+                        f"devices[{i}]（{key}）的 config[{j}] 含 XML 非法字符"
+                        f"（{bad}）：该行会被原样写进 running-config，"
+                        "而 XML 无法表示该码位"
+                    )
 
     links = spec.get("links")
     if links is None and "links" in spec:
@@ -254,21 +267,33 @@ def find_self_loops(spec: dict[str, Any]) -> list[str]:
 #: * 数字部分限长 ``{1,4}``：端口号不可能是五位以上，而 CPython 3.10 的 ``int()``
 #:   对超长数字是超二次方开销（第三轮复核 A4：``int("9"*4M)`` 空转数十秒且持 GIL）。
 #:   限长让"超大数字"直接落到兜底分支，不需要额外的位数预检。
-_PORT_ALIAS_RE = re.compile(r"^\s*(?:f|fa|fast\s*ethernet)\s*0\s*/\s*(\d{1,4})\s*$", re.IGNORECASE)
-_HOST_PORT_RE = re.compile(r"^\s*(?:f|fa|fast\s*ethernet)\s*(\d{1,4})\s*$", re.IGNORECASE)
+_PORT_ALIAS_RE = re.compile(
+    r"^\s*(?:f|fa|fast\s*eth(?:ernet)?|eth(?:ernet)?)\s*0\s*/\s*(\d{1,4})\s*$", re.IGNORECASE
+)
+_HOST_PORT_RE = re.compile(
+    r"^\s*(?:f|fa|fast\s*eth(?:ernet)?|eth(?:ernet)?)\s*(\d{1,4})\s*$", re.IGNORECASE
+)
 
-#: 零宽字符：``str.strip()`` 与 ``\s`` 都不认它，但粘贴端口名时常混进来
-_ZERO_WIDTH = "\u200b\u200c\u200d\ufeff\u2060"
+#: 零宽字符与其它**格式类**字符（``Cf``）：``str.strip()`` 与 ``\s`` 都不认它们，
+#: 但粘贴端口名时经常混进来（``Fa0/1\u200b``）。第五轮复核 B8 把清单扩到"所有
+#: Unicode 格式字符"（含 ``\u200e``/``\u200f``/``\u00ad``/``\u180e``/``\u061c``/
+#: ``\u2066`` 等），因为它们同样能让"同一物理口"被当成两个端口。
+#: 另外做 **NFKC 归一化**：全角 ``ＦａｓｔＥｔｈｅｒｎｅｔ０/１`` 会被折成半角，
+#: 否则又是一条绕过查重的路径。
+
+
+def _clean_port_text(port: str) -> str:
+    """去零宽/格式字符 + NFKC 归一化 + 去首尾空白。"""
+    text = unicodedata.normalize("NFKC", port)
+    kept = [ch for ch in text if unicodedata.category(ch) != "Cf" and ch != "\u00ad"]
+    return "".join(kept).strip()
 
 
 def normalize_port(port: object) -> str:
     """把端口名归一化为可比较的规范形式（无法识别时只做大小写/空白归一）。"""
     if not isinstance(port, str):
         return ""
-    text = port.strip()
-    for ch in _ZERO_WIDTH:
-        text = text.replace(ch, "")
-    text = text.strip()
+    text = _clean_port_text(port)
     if not text:
         return ""
     m = _PORT_ALIAS_RE.match(text)

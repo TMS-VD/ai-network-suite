@@ -707,6 +707,67 @@ class TestSanitizeContract(unittest.TestCase):
         norm = [spec_contract.normalize_port(link["src_port"]) for link in fixed["links"]]
         self.assertEqual(len(set(norm)), 2, f"修复后端口仍重复: {norm}")
 
+    def test_allocator_skips_a_port_occupied_in_another_spelling(self):
+        """分配器必须按**归一化**端口判断"已占用"（第五轮复核 M8/V9）。
+
+        为什么单列一条：`used_ports` 若存**原文**，分配器拿字面量 `FastEthernet0/2`
+        去比，就看不到 `fastethernet0/02` 已被占用 → 把同一个物理口再分配一次，
+        "绝不返回已占用端口"的承诺失效，告警还会自相矛盾。原先的用例只断言
+        "修复后不重复"，而后续去重恰好兜住了它，于是这条防线删掉也不红。
+        这里直接断言分配器**跳过了**那个已被占用的端口。
+        """
+        spec = {
+            "devices": [
+                {"name": "CoreSW", "type": "switch", "model": "3560-24PS"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+                {"name": "PC2", "type": "pc"},
+            ],
+            "links": [
+                # SW1 的 /1 已被占用，但用的是另一种拼写
+                {
+                    "src": "SW1",
+                    "src_port": "fastethernet0/01",
+                    "dst": "PC1",
+                    "dst_port": "FastEthernet0",
+                },
+                # PC2 直连核心交换机 → 会被改接到接入交换机，需要分配一个空闲口
+                {
+                    "src": "PC2",
+                    "src_port": "FastEthernet0",
+                    "dst": "CoreSW",
+                    "dst_port": "FastEthernet0/5",
+                },
+            ],
+        }
+        fixed = tq.sanitize_topology(spec)
+        sw1_ports = []
+        for link in fixed["links"]:
+            if link["src"] == "SW1":
+                sw1_ports.append(spec_contract.normalize_port(link["src_port"]))
+            if link["dst"] == "SW1":
+                sw1_ports.append(spec_contract.normalize_port(link["dst_port"]))
+        self.assertIn("FastEthernet0/1", sw1_ports, "原有链路应保留")
+        self.assertNotIn(
+            sw1_ports.count("FastEthernet0/1"),
+            (2, 3),
+            f"同一个物理口被分配了两次：{sw1_ports}",
+        )
+        self.assertEqual(len(sw1_ports), len(set(sw1_ports)), f"SW1 端口重复: {sw1_ports}")
+
+        # 更强的判据：分配器**自己**就不该给出已占用的端口。若它按原文比较，
+        # 会先分配 /1、再由后续去重"补救"，并留下"被多条链路占用"的告警——
+        # 那说明"绝不返回已占用端口"的承诺实际靠别的机制兜着（第五轮复核 M8）。
+        warnings = fixed.get("warnings") or []
+        self.assertFalse(
+            [w for w in warnings if "被多条链路占用" in w],
+            f"分配器给出了已被占用的端口，靠后续去重兜住：{warnings}",
+        )
+        self.assertTrue(
+            any("FastEthernet0/2" in w for w in warnings),
+            f"分配告警里应出现真正分配到的端口 /2：{warnings}",
+        )
+
     def test_malformed_spec_raises_value_error(self):
         for bad in (None, [1, 2], {"devices": "abc"}, {"devices": [None]}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

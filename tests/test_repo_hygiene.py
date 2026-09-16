@@ -367,6 +367,45 @@ class TestGateCommandsMatchDocs(unittest.TestCase):
         self.assertEqual(stale, [], f"模板里出现了具体测试数（会随版本漂移）：{stale}")
 
 
+class TestExeCommandInDocs(unittest.TestCase):
+    """文档里教用户跑的 exe 自检命令必须**真的能等到结果**。
+
+    第五轮复核（V14 后续）：直接调用 ``.\\dist\\NetConfigSuite.exe --selftest`` 得不到
+    结果——exe 是 GUI 子系统产物（``console=False``），PowerShell 不会等待它，
+    命令 0.2 s 返回、零输出、``$LASTEXITCODE`` 为空。README 当时已修，但
+    ``.github/ISSUE_TEMPLATE/bug_report.md`` 仍在教那个坏写法（它不在门禁命令的
+    扫描范围内，所以没人拦）。这里对**所有** Markdown 做一次统一扫描。
+    """
+
+    def _markdown_files(self) -> list[Path]:
+        found = sorted(REPO.rglob("*.md"))
+        return [
+            p
+            for p in found
+            if not ({"legacy", "build", "dist", ".venv", "out", "tools"} & set(p.parts))
+        ]
+
+    def test_every_exe_selftest_invocation_is_waited_on(self):
+        # 只拦"**指令行**"（整行就是那条命令），不拦正文里解释"为什么不能这么写"
+        # 的引用——CHANGELOG 与 §故障排查 都合法地提到过坏写法。
+        instruction = re.compile(
+            r"^(?:&\s*)?\.?[\\/]?dist[\\/]NetConfigSuite\.exe\s+--selftest\s*$",
+            re.IGNORECASE,
+        )
+        offenders: list[str] = []
+        for path in self._markdown_files():
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                code = line.strip().split(" #", 1)[0].strip()
+                if instruction.match(code):
+                    offenders.append(f"{path.relative_to(REPO)}:{lineno}: {code[:80]}")
+        self.assertEqual(
+            offenders,
+            [],
+            "这些文档仍在教『直接调用 exe 自检』（PowerShell 不会等待 GUI 子系统产物）："
+            f"{offenders}。请改用 Start-Process -PassThru -Wait 并读报告文件。",
+        )
+
+
 class TestDependencyBounds(unittest.TestCase):
     """主题名依赖的第三方库必须有上界，避免上游删名后界面直接起不来。"""
 

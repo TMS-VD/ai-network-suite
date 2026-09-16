@@ -27,6 +27,7 @@ import os
 import re
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from . import paths
@@ -36,27 +37,41 @@ __all__ = ["LOG_FILE_ENV", "LOG_LEVEL_ENV", "get_logger", "redact", "setup_loggi
 LOG_LEVEL_ENV = "AI_NETWORK_SUITE_LOG_LEVEL"
 LOG_FILE_ENV = "AI_NETWORK_SUITE_LOG_FILE"
 
+
 #: 带厂商前缀的密钥形态（前缀本身就是强信号，因此长度阈值取 3）。
 #: 对抗式复核（B-5 / A15）实测：原实现只认小写 ``sk-`` 且要求 ≥6 字符，于是
 #: ``SK-ABCDEF123456``、``sk-abc``、``xoxb-…``、``ghp_…``、``AIza…``、
 #: ``hf_…``、``npm_…``、``pypi-…`` 全部原样泄漏。
+#:
+#: 第五轮复核（B2）补了一条**误伤**约束：``sk-``/``rk-`` 前缀是大小写不敏感的，
+#: 于是**生成的 IOS 配置**里 ``hostname SK-CORE-SW1`` 会被掩成 ``hostname ***``——
+#: 界面显示与导出的 .txt 内容不一致，用户看到的配置是错的。因此 sk/rk 这一条改为
+#: "前缀 + 本体必须像密钥"：本体需含小写字母，或长度 ≥ 12（真 Key 至少这么长）。
+#: 其余前缀（xoxb-/ghp_/AIza/AKIA/glpat-/hf_/npm_/pypi-）的形态本身就很强，不需要
+#: 这条约束。
+def _looks_like_secret_body(body: str) -> bool:
+    """``sk-``/``rk-`` 后面的本体是否像密钥（避免误伤 ``SK-CORE-SW1`` 这类名字）。"""
+    if len(body) >= 12:
+        return True
+    return any(ch.islower() for ch in body)
+
+
 _PREFIX_PATTERNS = (
-    # OpenAI / Anthropic 风格：sk-、sk_live_、rk-
-    re.compile(r"\b(?:sk|rk)[-_][A-Za-z0-9_\-]{3,}", re.IGNORECASE),
-    # Slack：xoxb-/xoxp-/xoxa-/xoxr-/xoxs-
-    re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{3,}", re.IGNORECASE),
-    # GitHub：ghp_/gho_/ghu_/ghs_/ghr_
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{3,}", re.IGNORECASE),
+    # OpenAI / Anthropic 风格：sk-、sk_live_、rk-（带"像密钥"约束，见上面的说明）
+    (re.compile(r"\b(?:sk|rk)[-_]([A-Za-z0-9_\-]{3,})", re.IGNORECASE), _looks_like_secret_body),
+    # 其余形态：前缀本身即强信号，无附加约束
+    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{3,}", re.IGNORECASE), None),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
     # Google API Key（大小写敏感：AIza + 33 字符）
-    re.compile(r"\bAIza[A-Za-z0-9_\-]{3,}"),
+    (re.compile(r"\bAIza[A-Za-z0-9_\-]{3,}"), None),
     # AWS Access Key ID
-    re.compile(r"\bAKIA[0-9A-Z]{4,}"),
+    (re.compile(r"\bAKIA[0-9A-Z]{4,}"), None),
     # GitLab personal access token
-    re.compile(r"\bglpat-[A-Za-z0-9_\-]{3,}", re.IGNORECASE),
+    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{3,}", re.IGNORECASE), None),
     # HuggingFace / npm / PyPI 令牌
-    re.compile(r"\bhf_[A-Za-z0-9]{3,}", re.IGNORECASE),
-    re.compile(r"\bnpm_[A-Za-z0-9]{3,}", re.IGNORECASE),
-    re.compile(r"\bpypi-[A-Za-z0-9_\-]{3,}", re.IGNORECASE),
+    (re.compile(r"\bhf_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
+    (re.compile(r"\bnpm_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
+    (re.compile(r"\bpypi-[A-Za-z0-9_\-]{3,}", re.IGNORECASE), None),
 )
 
 #: ``Authorization: Bearer <token>``。
@@ -89,13 +104,55 @@ _SEPARATED_SECRET_RE = re.compile(r"\b(?:sk|rk)[-_]\s+[A-Za-z0-9_\-]{6,}", re.IG
 #: 掩码**后面**还跟着一段"像密钥继续写下去"的内容
 #: （``Bearer *** SUPERSECRETKEYMATERIAL9876``）。token 字符集必须排除空白，
 #: 否则 ``Bearer <token>"}`` 会把结构化日志的收尾一起吃掉，所以密钥里一旦有空格，
-#: 掩码就只覆盖到空格为止。这里补一条**启发式**兜底：掩码之后若紧跟 ≥8 个 token
-#: 字符**且其中同时含字母与数字**，则一并掩掉——普通英文单词与中文不会同时满足
-#: 这两个条件，因此误伤概率很低；而按本模块"宁可多掩码"的既定取舍，
-#: 万一误伤也只是日志可读性下降，不会放真密钥进日志。
-_MASK_TAIL_RE = re.compile(r"(\*\*\*)(\s+)(?=[A-Za-z0-9_\-]*\d)([A-Za-z0-9_\-]{8,})")
+#: 掩码就只覆盖到空格为止。这里补一条**启发式**兜底。
+#:
+#: 判据（第五轮复核 B3 修正过一版）：尾巴必须**看起来像密钥的延续**——
+#: 含数字、或含小写字母、或全大写且长度 ≥16。原先只认"含数字"，于是
+#: ``Bearer sk-AAAA SUPERSECRETKEYMATERIALXYZ``（纯大写、无数字）整段泄漏；
+#: 而放宽之后普通英文单词（``response``：无数字、小写）仍然不会被误伤——
+#: 注意"含小写字母"这一条不能单独用，否则 ``response`` 会被吃掉，
+#: 因此它与长度一起判断：**含数字 或（全大写 且 ≥16）**。
+_MASK_TAIL_RE = re.compile(r"(\*\*\*)(\s+)([A-Za-z0-9_\-]{8,})")
+
+
+def _looks_like_secret_tail(match: re.Match[str]) -> str:
+    """判定 ``*** <tail>`` 里的尾巴是否像密钥延续；像则一并掩掉。
+
+    刻意排除"日期/时间"形态（``2026-09-16T12:09:52``）：它含数字、看起来像密钥，
+    但把前半段掩掉会得到 ``***:09:52`` 这种**被改坏**的时间戳——掩码宁可漏一点，
+    也不该把可读信息切成碎片（第五轮复核 S1）。
+    """
+    tail = match.group(3)
+    if re.match(r"\d{4}-\d{2}-\d{2}", tail):
+        return match.group(0)
+    masked = f"{match.group(1)}{match.group(2)}***"
+    if len(tail) >= 12 and any(ch.isdigit() for ch in tail):
+        return masked
+    if tail.isupper() and len(tail) >= 16:
+        return masked
+    if len(tail) >= 20:
+        return masked
+    return match.group(0)
+
 
 _configured = False
+
+
+def _sub_with_predicate(
+    pattern: re.Pattern[str],
+    text: str,
+    predicate: Callable[[str], bool],
+) -> str:
+    """按 ``predicate`` 决定是否把匹配替换成 ``***``（本体不像密钥时保持原样）。
+
+    抽成具名函数而不是内联 lambda：mypy 无法推断带默认参数的 lambda 类型
+    （``Cannot infer type of lambda``），而且具名函数在这里更好读。
+    """
+
+    def _replace(match: re.Match[str]) -> str:
+        return "***" if predicate(match.group(1)) else match.group(0)
+
+    return pattern.sub(_replace, text)
 
 
 def redact(text: str) -> str:
@@ -106,6 +163,13 @@ def redact(text: str) -> str:
     类赋值（含 ``os.environ["api_key"] = …``、``"key": "…"``、``AccountKey=…``）。
     宁可多掩码（把可疑串变成 ``***``），也不放真密钥进日志/界面。
 
+    **但掩码不能改坏正常内容**（第五轮复核 B2）：`redact()` 会被用在"展示生成的
+    IOS 配置"的出口上，而配置里合法地存在 ``hostname SK-CORE-SW1`` 这类名字——
+    它曾被 ``sk-`` 前缀规则误掩成 ``hostname ***``，导致界面显示的配置与导出的
+    ``.txt`` 不一致。因此带前缀的规则只掩"看起来像密钥"的本体
+    （见 :func:`_looks_like_secret_body`），并有 ``test_config_text_is_not_corrupted``
+    把这条约束钉住。
+
     注意范围：本函数只保证**它被调用的出口**（本模块安装的 handler、CLI 打印、
     GUI 输出区）已脱敏；若调用方自己先用 ``logging.basicConfig`` 装了别的 handler，
     那个 handler 不受本模块控制——因此正确做法是让本模块负责日志初始化。
@@ -113,14 +177,17 @@ def redact(text: str) -> str:
     if not text:
         return text
     out = text
-    for pattern in _PREFIX_PATTERNS:
-        out = pattern.sub("***", out)
+    for pattern, predicate in _PREFIX_PATTERNS:
+        if predicate is None:
+            out = pattern.sub("***", out)
+        else:
+            out = _sub_with_predicate(pattern, out, predicate)
     out = _SEPARATED_SECRET_RE.sub("***", out)
     out = _BEARER_RE.sub(r"\1***", out)
     out = _BASIC_RE.sub(r"\1***", out)
     out = _ASSIGN_RE.sub(r"\1***", out)
     # 最后处理"掩码没覆盖到的尾巴"（见 _MASK_TAIL_RE 的说明）
-    return _MASK_TAIL_RE.sub(r"\1\2***", out)
+    return _MASK_TAIL_RE.sub(_looks_like_secret_tail, out)
 
 
 class _RedactingFormatter(logging.Formatter):

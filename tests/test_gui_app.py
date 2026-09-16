@@ -259,6 +259,48 @@ class TestGuiSafety(_AppTestCase):
         )
         self.assertLessEqual(gui_app._MIN_OUT_TEXT_H, 400, "阈值过大反而会误判正常窗口")
 
+    def test_config_text_is_not_corrupted_by_redaction(self):
+        """脱敏不能改坏生成的 IOS 配置（第五轮复核 B2）。
+
+        界面输出区与"复制"按钮都会过 ``_redact_out``，而配置里合法地存在
+        ``hostname SK-CORE-SW1`` 这类名字——``sk-`` 前缀规则曾是大小写不敏感的，
+        于是它被掩成 ``hostname ***``：界面显示的配置与导出的 ``.txt`` 不一致，
+        用户复制到 CPT 里的内容就是错的。
+        """
+        config = "\n".join(
+            [
+                "hostname SK-CORE-SW1",
+                "enable secret 5 $1$abcd$EFGH",
+                "interface FastEthernet0/1",
+                " switchport mode access",
+            ]
+        )
+        self.assertEqual(gui_app._redact_out(config), config, "配置文本被脱敏改坏了")
+        # 但真正的密钥形态仍然要掩掉
+        secret = "sk-live-9f3a2b7c8d1e4f5a6b0c"
+        self.assertNotIn(secret, gui_app._redact_out(f"k={secret}"))
+
+    def test_selftest_report_does_not_leak_api_base_credentials(self):
+        """自检报告是唯一不经 `_redact_out` 的明文落盘口（第五轮复核 B6）。
+
+        报告会写进 exe 同目录的 `selftest.txt` 并 print 到 stdout，因此 `api_base`
+        里的凭据必须先脱敏。（这里打桩"已保存的配置"来注入凭据。）
+        """
+        secret = "sk-live-9f3a2b7c8d1e4f5a6b0c"
+        with mock.patch.object(
+            gui_app.app_config,
+            "load_app_config",
+            return_value={
+                "api_base": f"https://h/v1?api_key={secret}",
+                "api_key": "",
+                "provider": "deepseek",
+            },
+        ):
+            report, ok = gui_app.run_selftest()
+        self.assertIn("api_base=", report, "报告里应仍有一行 api_base")
+        self.assertNotIn(secret, report, "自检报告里出现了凭据原文")
+        self.assertIsInstance(ok, bool)
+
     def test_every_user_visible_sink_redacts(self):
         """写进界面的文本必须过脱敏（第三轮复核 G1：``_redact_out`` 零测试）。"""
         secret = "sk-abcdef123456"
@@ -338,6 +380,25 @@ class TestGuiSafety(_AppTestCase):
             gui_app.NetConfigGenApp._refresh_models(self.app)
         self.assertTrue(thr.called, "失败一次之后按钮仍开不出线程")
         self.assertTrue(self.app._refreshing_models)
+
+    def test_test_connection_worker_releases_latch_on_any_baseexception(self):
+        """ "测试连接"的 worker 同样不许漏掉非 Exception（第五轮复核 B4）。
+
+        另外三个 worker 都改了 `BaseException`，唯独 `_work_test_connection` 没有：
+        `SystemExit` 会逃出 worker、队列里没有任何消息 → 主线程的
+        `_testing_connection` 闩锁永久为 True，"测试连接"按钮从此按不动且无提示。
+        """
+        self.app._testing_connection = True
+        with mock.patch.object(gui_app.nlp_parser, "_chat", side_effect=SystemExit(3)):
+            gui_app.NetConfigGenApp._work_test_connection(
+                self.app, {"api_base": "http://x/v1", "api_key": "sk-a", "model": "m"}
+            )
+        # 队列里必须有消息（worker 不许"静默逃出"），且主线程处理后闩锁复位
+        self.assertFalse(self.app.q.empty(), "worker 崩溃后队列里没有任何消息")
+        gui_app.NetConfigGenApp._poll_queue(self.app)
+        self.assertFalse(self.app._testing_connection, "闩锁未复位 → 按钮永久失效")
+        shown = self.app.out_text.get("1.0", "end")
+        self.assertIn("SystemExit", shown, f"输出区未给出非 Exception 的类型名：{shown!r}")
 
     def test_worker_failure_of_any_baseexception_kind_still_releases_the_latch(self):
         """worker 抛非 ``Exception``（如 ``SystemExit``）也必须解锁（第三轮复核 G5）。

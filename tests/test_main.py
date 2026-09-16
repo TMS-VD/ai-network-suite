@@ -277,6 +277,41 @@ class TestErrorPresentation(unittest.TestCase):
         self.assertIn("***", out)
 
 
+class TestRootLauncherExitCode(unittest.TestCase):
+    """根启动脚本 `python main.py …` 必须把失败变成**非零进程退出码**。
+
+    第五轮复核 B5：`main.py` 直接 `main()`（丢弃返回值），于是 README 记录的
+    CLI 用法失败时退出码恒为 0——`_handle_error` 的修复在 `python -m` 与
+    console-script 两条入口上有效，唯独这个兼容入口被绕过，CI/脚本察觉不到失败。
+    这里跑**真实子进程**，因此覆盖的是"进程退出码"而不是函数返回值。
+    """
+
+    def test_failing_run_exits_nonzero(self):
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        repo = Path(__file__).resolve().parent.parent
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(repo / "main.py"),
+                "--topology",
+                str(repo / "definitely_missing.pkt"),
+                "--input",
+                "需求",
+            ],
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        )
+        self.assertNotEqual(proc.returncode, 0, "根启动脚本失败时退出码仍为 0")
+        self.assertIn("[错误]", proc.stdout + proc.stderr)
+
+
 class TestPackageEntryGuards(unittest.TestCase):
     """`python -m ai_network_suite` 是 **GUI** 入口：写错参数要立刻提示退出。
 
@@ -297,6 +332,28 @@ class TestPackageEntryGuards(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 2)
         gui_main.assert_not_called()
         self.assertIn("main.py --help", err.getvalue())
+
+    def test_positional_argument_also_exits_with_code_2(self):
+        """**位置参数**同样要拦（第三轮 A11 的那一半，第五轮复核指出无测试）。
+
+        原先只拦 `-` 开头的参数，于是 `python -m ai_network_suite some_file.pkt`
+        仍然静默开窗挂住（复核实测 12 s 未返回）——而"防止把 CLI 参数写进 GUI 入口"
+        正是该守卫的目的。上面的用例传的全是带 `-` 的参数，因此删掉"位置参数也拦"
+        这一行时测试依然全绿；这条把它钉住。
+        """
+        from ai_network_suite import __main__ as pkg_main
+
+        for argv in (["prog", "x.pkt"], ["prog", "需求文本"], ["prog", "x.pkt", "--selftest"]):
+            with (
+                self.subTest(argv=argv),
+                mock.patch("sys.argv", argv),
+                mock.patch.object(pkg_main.gui_app, "main") as gui_main,
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as ctx,
+            ):
+                pkg_main.main()
+            self.assertEqual(ctx.exception.code, 2, f"{argv} 未被拦下")
+            gui_main.assert_not_called()
 
     def test_gui_flags_are_forwarded(self):
         from ai_network_suite import __main__ as pkg_main

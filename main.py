@@ -23,4 +23,9 @@ if _SRC.is_dir() and str(_SRC) not in sys.path:
 from ai_network_suite.main import main  # noqa: E402  (必须在 sys.path 调整之后)
 
 if __name__ == "__main__":
-    main()
+    # 必须把 main() 的返回值变成进程退出码：`main()` 内部用 `_handle_error` 返回 1
+    # 表示失败，但根启动脚本原先直接丢弃返回值 → `python main.py --gen-topology …`
+    # 失败时退出码恒为 0，CI/脚本根本察觉不到（第五轮复核 B5）。
+    # `python -m ai_network_suite.main` 与 console-script 两条入口本来就是对的，
+    # 只有这个兼容入口漏了。
+    raise SystemExit(main())

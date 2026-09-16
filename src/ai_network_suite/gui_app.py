@@ -532,9 +532,13 @@ class NetConfigGenApp:
                 json_mode=False,
             )
             self.q.put(("test_ok", f"✓ 测试连接成功（模型响应: {content.strip()!r}）"))
-        except Exception as exc:
+        except BaseException as exc:
+            # 第五轮复核 B4：这里原本是 `except Exception`，于是 `SystemExit` 之类的
+            # 非 Exception 会**逃出 worker**、队列里没有任何消息 → 主线程的
+            # `_testing_connection` 闩锁永不复位，"测试连接"按钮从此按不动且无提示。
+            # 与另外三个 worker 保持一致（A17 的修复漏了这一处）。
             _log.error("连接测试失败: %s", exc)
-            self.q.put(("test_err", f"测试连接失败: {exc}"))
+            self.q.put(("test_err", f"测试连接失败: {_format_worker_error(exc)}"))
         # 注意：busy 闩锁**只在主线程**（_poll_queue）解除——worker 线程碰 UI 状态
         # 是既有的线程安全边界，且原先 `finally` 里的复位与"处理消息时复位"重复。
 
@@ -941,7 +945,10 @@ def run_selftest() -> tuple[str, bool]:
     cfg = app_config.load_app_config(cfg_path)
     rep.info(f"config_path={cfg_path}")
     rep.info(f"api_key_configured={bool(cfg.get('api_key'))}")
-    rep.info(f"api_base={cfg.get('api_base')}")
+    # 报告会写到 exe 同目录的 selftest.txt（并 print 到 stdout），因此 api_base 必须
+    # 先脱敏：用户可能把凭据写在地址里（`?api_key=…`），而这是唯一一个
+    # 不经过 `_redact_out` 的明文落盘口（第五轮复核 B6）。
+    rep.info(f"api_base={logging_setup.redact(str(cfg.get('api_base') or ''))}")
     rep.info(f"provider={cfg.get('provider')}")
 
     # --- API 提供商注册表 ---

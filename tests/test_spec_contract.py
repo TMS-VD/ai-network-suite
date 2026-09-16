@@ -106,6 +106,74 @@ class TestValidateSpec(unittest.TestCase):
             spec_contract.validate_spec(spec, require_type=True)
         self.assertIn("过长", str(ctx.exception))
 
+    def test_config_must_be_a_list_of_strings(self):
+        """`config` 的类型必须校验（第五轮复核 B7）。
+
+        不校验的后果（复核实测）：`config` 是**字符串**时，下游
+        `topology_builder` 会逐**字符**写成一行行配置（"hostname SW1" → 11 行单字符），
+        产物静默损坏且仍报"生成成功"；是整数/嵌套列表时抛裸英文 `AttributeError`。
+        """
+        for bad_config, expected in (
+            ("hostname SW1", "必须是字符串列表"),
+            (123, "必须是字符串列表"),
+            ([["hostname SW1"]], "必须是字符串"),
+            ([1, 2], "必须是字符串"),
+        ):
+            spec = {"devices": [{"name": "SW1", "type": "switch", "config": bad_config}]}
+            with self.subTest(config=bad_config), self.assertRaises(ValueError) as ctx:
+                spec_contract.validate_spec(spec, require_type=True)
+            self.assertIn(expected, str(ctx.exception))
+            self.assertIn("devices[0]", str(ctx.exception))
+
+    def test_valid_config_still_passes(self):
+        spec = {
+            "devices": [
+                {"name": "SW1", "type": "switch", "config": ["hostname SW1", "vlan 10"]},
+                {"name": "PC1", "type": "pc", "config": []},
+            ],
+            "links": [],
+        }
+        self.assertIs(spec_contract.validate_spec(spec, require_type=True), spec)
+
+    def test_xml_illegal_characters_are_rejected_with_location(self):
+        """XML 1.0 无法表示的码位必须被拒绝（第五轮复核 M6/V7）。
+
+        为什么必须拦：``ElementTree`` 会把这些字符**原样**写进 `.pkt`——写盘"成功"，
+        但 CPT 与任何 XML 解析器都读不回来（``not well-formed``），错误被推迟到用户
+        打开文件那一刻。XML 无法用字符引用表示它们，所以只能拒绝。
+        这里逐字段验证，并把"给出 U+XXXX 定位"钉住（否则短路掉检测也不红）。
+        """
+        cases = (
+            ("name", "PC1\x00X"),
+            ("name", "PC\x0bY"),
+            ("type", "switch\x1f"),
+            ("model", "2960\x7f"),
+            ("config", ["hostname SW1", "banner\x00motd"]),
+        )
+        for field, value in cases:
+            device = {"name": "SW1", "type": "switch"}
+            device[field] = value
+            spec = {"devices": [device], "links": []}
+            with self.subTest(field=field, value=repr(value)), self.assertRaises(ValueError) as ctx:
+                spec_contract.validate_spec(spec, require_type=True)
+            message = str(ctx.exception)
+            self.assertIn("XML 非法字符", message)
+            self.assertIn("U+", message, f"缺少码位定位：{message}")
+
+    def test_normal_unicode_is_not_rejected(self):
+        """正常的中文/emoji/制表符不能被误拒（XML 允许 \\t 与全部可打印 Unicode）。"""
+        spec = {
+            "devices": [
+                {
+                    "name": "核心交换机🚀",
+                    "type": "switch",
+                    "config": ["hostname SW1", "\tswitchport mode access", "banner 中文"],
+                }
+            ],
+            "links": [],
+        }
+        self.assertIs(spec_contract.validate_spec(spec, require_type=True), spec)
+
 
 class TestPortNormalisation(unittest.TestCase):
     """端口名归一化：同一物理端口的不同拼写必须被判为同一端口（复核 A8/B1）。"""
@@ -114,6 +182,33 @@ class TestPortNormalisation(unittest.TestCase):
         for variant in ("FastEthernet0/1", "fastethernet0/1", "Fa0/1", "FastEthernet0/01"):
             with self.subTest(variant=variant):
                 self.assertEqual(spec_contract.normalize_port(variant), "FastEthernet0/1")
+
+    def test_format_characters_and_fullwidth_are_normalised(self):
+        """零宽/格式字符与全角数字不得成为绕过查重的路径（第五轮复核 B8）。
+
+        复核实测：``FastEthernet0/1`` 与 ``FastEthernet0/1\\u200e`` 被判为不同端口，
+        于是 ``build_pkt`` 能把两条电缆写进同一个物理口。这里把
+        "所有 Unicode 格式字符（Cf）+ NFKC 归一化"这条约束钉住。
+        """
+        variants = (
+            "FastEthernet0/1\u200b",
+            "FastEthernet0/1\u200e",
+            "FastEthernet0/1\u200f",
+            "FastEthernet0/1\u00ad",
+            "FastEthernet0/1\u180e",
+            "FastEthernet0/1\u061c",
+            "FastEthernet0/1\u2066",
+            "FastEthernet\uff10/1",  # 全角 0
+            "Fast Eth 0/1",
+            "FastEthernet 0/ 1",
+        )
+        for variant in variants:
+            with self.subTest(variant=repr(variant)):
+                self.assertEqual(
+                    spec_contract.normalize_port(variant),
+                    "FastEthernet0/1",
+                    f"{variant!r} 未被归一成同一物理端口",
+                )
 
     def test_host_port_variants_collapse(self):
         self.assertEqual(spec_contract.normalize_port("FastEthernet0"), "FastEthernet0")

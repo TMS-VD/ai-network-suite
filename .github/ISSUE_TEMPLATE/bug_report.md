@@ -48,9 +48,11 @@ assignees: []
 
 <!--
 涉及生成的 .pkt 时的排查建议：
-  1) 用 --selftest 确认打包产物自身正常：
-     .\dist\NetConfigSuite.exe --selftest
-     退出码非 0 说明产物有问题，请把完整输出附上；
+  1) 用 --selftest 确认打包产物自身正常（**必须等待它跑完**：exe 是 GUI 子系统产物，
+     直接 `& .\dist\NetConfigSuite.exe --selftest` 会立刻返回、无输出、退出码为空）：
+     (Start-Process .\dist\NetConfigSuite.exe -ArgumentList --selftest -PassThru -Wait).ExitCode
+     Get-Content .\dist\selftest.txt | Select-Object -Last 5
+     退出码非 0（或报告里出现 RESULT=FAIL）说明产物有问题，请把完整输出附上；
   2) 说明是"CPT 打不开"还是"能打开但布局/连线不对"；
   3) 若为布局问题，请附上你使用的需求描述，以及期望的设备排布。
 -->

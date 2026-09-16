@@ -1,0 +1,321 @@
+"""定向变异复验：把"删掉这行代码，测试照样全绿"这件事变成可复跑的检查。
+
+背景：独立审查者对提交 `c342dbf` 做了 30 个单行变异，其中 **12 个存活**
+（SURVIVED）——即"该防线没有测试保护"。项目方随后为每一条补了针对性用例，
+本脚本在**临时副本**上重放这些变异，断言现在全部被杀死。
+
+用法（默认对当前仓库工作树取副本，可指定任意目录）：
+    .\\.venv\\Scripts\\python.exe scripts/mutation_check.py [被变异目录]
+    .\\.venv\\Scripts\\python.exe scripts/mutation_check.py out\\frozen_r5
+
+退出码：全部被杀死 → 0；出现存活变异或 HARNESS-ERROR → 1。
+
+约定（两条都很重要）：
+
+* 副本放在临时目录里跑，**不碰**被变异目录本身（否则会留下 `__pycache__`）；
+* 写回一律 UTF-8（无 BOM）+ LF：仓库自己有"LF 卫生"测试，用 CRLF 写回会让
+  每个变异都被它无条件杀掉——那是**假杀**，会掩盖真实的覆盖缺口。
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SNAPSHOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else REPO
+#: 用**当前解释器**跑副本里的测试（venv 或 CI 的 python 都对）
+PY = sys.executable
+
+#: 复制副本时跳过的东西：既省时间，也避免把产物/缓存带进去
+_SKIP = shutil.ignore_patterns(
+    "__pycache__",
+    "*.pyc",
+    ".git",
+    ".venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "out",
+    "build",
+    "dist",
+    "legacy",
+    "*.exe",
+)
+
+#: (说明, 相对路径, 原文, 替换后, 期望被触发的测试目标)
+MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
+    (
+        "P1 解压上限抬到 1<<62",
+        "src/ai_network_suite/pkt_crypto.py",
+        "_MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024",
+        "_MAX_DECOMPRESSED_BYTES = 1 << 62",
+        ["tests/test_security.py"],
+    ),
+    (
+        "P2 有界解压去掉 max_length",
+        "src/ai_network_suite/pkt_crypto.py",
+        "            out = decompressor.decompress(blob[4:], declared)",
+        "            out = decompressor.decompress(blob[4:])",
+        ["tests/test_security.py"],
+    ),
+    (
+        "P6 16 字节边界放宽",
+        "src/ai_network_suite/pkt_crypto.py",
+        "if len(pkt) <= 16:",
+        "if len(pkt) < 16:",
+        ["tests/test_security.py"],
+    ),
+    (
+        "P7 取消头部长度检查",
+        "src/ai_network_suite/pkt_crypto.py",
+        "if len(blob) < 4:",
+        "if len(blob) < 0:",
+        ["tests/test_security.py"],
+    ),
+    (
+        "L2 赋值形态阈值抬到 6",
+        "src/ai_network_suite/logging_setup.py",
+        '_TOKEN_CHARS.replace("{3,}", "{2,}")',
+        '_TOKEN_CHARS.replace("{3,}", "{6,}")',
+        ["tests/test_logging_setup.py"],
+    ),
+    (
+        "N1 取消 Key 的'粘贴事故字符'预检",
+        "src/ai_network_suite/nlp_parser.py",
+        "if _looks_like_a_paste_artifact(api_key):",
+        "if False:",
+        ["tests/test_security.py", "tests/test_nlp_parser.py"],
+    ),
+    (
+        "N4 位数预检阈值放宽到 30",
+        "src/ai_network_suite/nlp_parser.py",
+        "if len(digits) > 3:",
+        "if len(digits) > 30:",
+        ["tests/test_nlp_parser.py"],
+    ),
+    (
+        "G1 GUI 输出不脱敏",
+        "src/ai_network_suite/gui_app.py",
+        "return logging_setup.redact(str(text))",
+        "return str(text)",
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "G2 输出区最小高度阈值清零",
+        "src/ai_network_suite/gui_app.py",
+        "_MIN_OUT_TEXT_H = 120",
+        "_MIN_OUT_TEXT_H = 0",
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "G4 文件名主干上限放宽到 100000",
+        "src/ai_network_suite/gui_app.py",
+        "_MAX_FILENAME_STEM = 100",
+        "_MAX_FILENAME_STEM = 100000",
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "G5 worker 只捕 Exception",
+        "src/ai_network_suite/gui_app.py",
+        "except BaseException as exc:",
+        "except Exception as exc:",
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "G6 model_err 分支不复位闩锁",
+        "src/ai_network_suite/gui_app.py",
+        'self._refreshing_models = False\n                        self.status_var.set(f"拉取模型列表失败:',
+        'self.status_var.set(f"拉取模型列表失败:',
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "V6 type 不做归一化",
+        "src/ai_network_suite/nlp_parser.py",
+        'fixed["type"] = str(dev.get("type", "")).strip().lower()',
+        'fixed["type"] = str(dev.get("type", ""))',
+        ["tests/test_nlp_parser.py", "tests/test_e2e_local_llm.py", "tests/test_layout.py"],
+    ),
+    (
+        "V8 导出文件名不去重",
+        "src/ai_network_suite/gui_app.py",
+        "safe = _dedupe_stem(safe, used_stems)",
+        "pass  # no dedupe",
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "V7 管线不做写盘后回读",
+        "src/ai_network_suite/pipeline.py",
+        "    _verify_written_pkt(spec, out_path)",
+        "    pass  # no verify",
+        ["tests/test_pipeline.py", "tests/test_e2e_local_llm.py"],
+    ),
+    # ---- 第六轮（第五轮复核报告里的突破项）----
+    (
+        "B5 根启动脚本丢弃退出码",
+        "main.py",
+        "raise SystemExit(main())",
+        "main()",
+        ["tests/test_main.py"],
+    ),
+    (
+        "B4 测试连接的 worker 只捕 Exception",
+        "src/ai_network_suite/gui_app.py",
+        "        except BaseException as exc:\n"
+        "            # 第五轮复核 B4：这里原本是 `except Exception`",
+        "        except Exception as exc:\n"
+        "            # 第五轮复核 B4：这里原本是 `except Exception`",
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "B6 selftest 报告不脱敏 api_base",
+        "src/ai_network_suite/gui_app.py",
+        "logging_setup.redact(str(cfg.get('api_base') or ''))",
+        "str(cfg.get('api_base') or '')",
+        ["tests/test_gui_app.py"],
+    ),
+    (
+        "B7 config 不做列表校验",
+        "src/ai_network_suite/spec_contract.py",
+        "if config_lines is not None and not isinstance(config_lines, list):",
+        "if False:",
+        ["tests/test_spec_contract.py", "tests/test_pipeline.py"],
+    ),
+    (
+        "B8 端口归一化不清理 Cf/NFKC",
+        "src/ai_network_suite/spec_contract.py",
+        'kept = [ch for ch in text if unicodedata.category(ch) != "Cf" and ch != "\\u00ad"]',
+        "kept = [ch for ch in text]",
+        ["tests/test_spec_contract.py", "tests/test_quality.py"],
+    ),
+    (
+        "B9 空载荷解压走短路分支",
+        "src/ai_network_suite/pkt_crypto.py",
+        "            out = decompressor.decompress(blob[4:])\n",
+        "            out = b''\n",
+        ["tests/test_security.py"],
+    ),
+    (
+        "B2 redact 误伤配置文本（放开 sk- 本体约束）",
+        "src/ai_network_suite/logging_setup.py",
+        "return any(ch.islower() for ch in body)",
+        "return True",
+        ["tests/test_gui_app.py", "tests/test_logging_setup.py"],
+    ),
+    # ---- 第六轮（docs 复核者独立跑的 8 个存活变异）----
+    (
+        "M1 __main__ 只拦 '-' 开头参数",
+        "src/ai_network_suite/__main__.py",
+        "unknown = [arg for arg in sys.argv[1:] if arg not in _GUI_FLAGS]",
+        "unknown = [a for a in sys.argv[1:] if a.startswith('-') and a not in _GUI_FLAGS]",
+        ["tests/test_main.py"],
+    ),
+    (
+        "M2 重试白名单去掉网关码 507/520/522/524",
+        "src/ai_network_suite/nlp_parser.py",
+        "frozenset({408, 409, 425, 429, 500, 502, 503, 504, 507, 520, 522, 524})",
+        "frozenset({408, 409, 425, 429, 500, 502, 503, 504})",
+        ["tests/test_nlp_parser.py"],
+    ),
+    (
+        "M3 清空 _PERMANENT_TRANSPORT",
+        "src/ai_network_suite/nlp_parser.py",
+        "requests.exceptions.SSLError,\n    requests.exceptions.ProxyError,\n",
+        "",
+        ["tests/test_nlp_parser.py"],
+    ),
+    (
+        "M4 去掉 _mask_to_prefix 位数预检",
+        "src/ai_network_suite/topology_reader.py",
+        "if len(octet) > 4 or not octet.isdigit():",
+        "if not octet.isdigit():",
+        ["tests/test_topology_reader.py"],
+    ),
+    (
+        "M6 短路 XML 非法字符检测",
+        "src/ai_network_suite/spec_contract.py",
+        "    hit = _XML_ILLEGAL_RE.search(text)",
+        "    hit = None",
+        ["tests/test_spec_contract.py"],
+    ),
+    (
+        "M8 used_ports 存原文",
+        "src/ai_network_suite/topology_quality.py",
+        "used_ports[end].add(spec_contract.normalize_port(port) or port.strip())",
+        "used_ports[end].add(port.strip())",
+        ["tests/test_quality.py"],
+    ),
+]
+
+
+def _prepare_copy(tmp: Path) -> Path:
+    """把目标目录复制到临时目录（跳过缓存/产物/.git，省时间也避免污染源目录）。"""
+    dest = tmp / "mut"
+    shutil.copytree(SNAPSHOT, dest, ignore=_SKIP)
+    return dest
+
+
+def _apply(path: Path, old: str, new: str) -> None:
+    raw = path.read_bytes()
+    if b"\r\n" in raw:
+        raise SystemExit(f"[HARNESS-ERROR] {path} 含 CRLF，变异会与 LF 卫生测试混淆，已中止")
+    text = raw.decode("utf-8")
+    if old not in text:
+        raise SystemExit(f"[HARNESS-ERROR] 未找到变异目标片段: {path} :: {old[:60]!r}")
+    path.write_bytes(text.replace(old, new, 1).encode("utf-8"))
+
+
+def main() -> int:
+    if not SNAPSHOT.is_dir():
+        print(f"[错误] 快照目录不存在: {SNAPSHOT}", file=sys.stderr)
+        return 1
+    env = {**os.environ, "PYTHONPATH": "", "COVERAGE_FILE": ""}
+    results: list[tuple[str, str, str]] = []
+    with tempfile.TemporaryDirectory(prefix="ans_mut_") as tmpdir:
+        tmp = Path(tmpdir)
+        for name, rel, old, new, targets in MUTATIONS:
+            work = _prepare_copy(tmp)
+            _apply(work / rel, old, new)
+            env_run = {
+                **env,
+                "PYTHONPATH": str(work / "src"),
+                "COVERAGE_FILE": str(tmp / "cov.dat"),
+            }
+            proc = subprocess.run(
+                [PY, "-m", "pytest", *targets, "-q", "-p", "no:cacheprovider"],
+                cwd=work,
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+                env=env_run,
+            )
+            tail = (proc.stdout or "").strip().splitlines()[-1:] or [""]
+            # pytest -q 的失败汇总行形如 "4 failed, 20 passed"，而 "FAILED ..." 行
+            # 只在带 -r 时输出，因此判据用"退出码非零 **且** 报告里有 failed 计数"。
+            reported_failures = re.search(r"\d+ failed", proc.stdout or "")
+            killed = proc.returncode != 0 and bool(reported_failures)
+            if proc.returncode != 0 and not reported_failures:
+                results.append((name, "HARNESS-ERROR", tail[0]))
+            else:
+                results.append((name, "KILLED" if killed else "SURVIVED", tail[0]))
+            print(f"{name}: {results[-1][1]} :: {results[-1][2]}", flush=True)
+            shutil.rmtree(work, ignore_errors=True)
+
+    survived = [r for r in results if r[1] != "KILLED"]
+    print("\n=== 汇总 ===")
+    print(
+        f"总计 {len(results)} 个变异，KILLED {len(results) - len(survived)}，未杀死 {len(survived)}"
+    )
+    for name, status, tail in survived:
+        print(f"  [{status}] {name} :: {tail}")
+    return 1 if survived else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

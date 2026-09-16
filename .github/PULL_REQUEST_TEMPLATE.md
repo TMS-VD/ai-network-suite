@@ -35,7 +35,7 @@
 .\.venv\Scripts\python scripts/check_doc_numbers.py
 ```
 
-> 这五条与 CI 执行的命令**逐字一致**（由 `tests/test_repo_hygiene.py` 断言）；
+> 其中 ruff / ruff format / mypy / pytest 四条与 CI 执行的命令**逐字一致**（由 `tests/test_repo_hygiene.py` 断言）；
 > 最后一条在覆盖率收集**之后**跑：它核对文档里写的整体覆盖率是否等于实测值
 > （改了覆盖率就必须同步 README ×2 / docs/02 / pyproject.toml 四处数字）。
 > 不要在这里写更窄的范围（例如 `src tests`），否则会出现"文档全绿、CI 变红"。
