@@ -40,6 +40,7 @@ import os
 import re
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import unquote
@@ -98,10 +99,18 @@ _SK_RK_PREFIX = r"(?:[sｓ][kｋ]|[rｒ][kｋ])"
 #: 而 ``requests`` 又会把它百分号编码——两头都对不上时 Key 就整段进了 stdout 与日志
 #: （第九/十轮都在真实 CLI 上复现过）。完备性由
 #: ``test_every_dash_punctuation_char_is_a_separator`` 按类别逐码位验证。
-#: 形似连字符/减号/波浪的**符号与标点**码位——按"类别 ∈ {Sm,So,Sk,Po,Pc} 且名称含
-#: DASH/MINUS/HYPHEN/SWUNG/TILDE/MACRON"机械取全（第十一轮复核按类别扫 `Pd` 找出 16 个
-#: 漏项之后，本轮索性把这一类也按规则取全，免得再来第三轮）。
-#: 由 ``test_every_dash_like_symbol_is_a_separator`` 用 ``unicodedata`` 逐码位复验。
+#: 形似连字符/减号/波浪的**符号与标点**码位——**纯机械推导**，不含任何手工项：
+#: 类别 ∈ {Sm,So,Sk,Po,Pc} 且名称含 DASH/MINUS/HYPHEN/SWUNG/TILDE/MACRON
+#: （第十一轮复核按类别扫 `Pd` 找出 16 个漏项之后，本轮索性把这一类也按规则取全，
+#: 免得再来第三轮）。**共 104 个码位**，由
+#: ``test_every_dash_like_symbol_is_a_separator`` 用 ``unicodedata`` 现场枚举复验。
+#:
+#: **不要把手工项加进这张表**（第十二轮复核 R12-1）：U+2500 曾混在这里，而它的名称
+#: （BOX DRAWINGS LIGHT HORIZONTAL）**不含**任何关键词、并不满足上面的规则——于是
+#: "按注释机械重生成这张表"会**静默**丢掉它的掩码，而反向规则扫描用例照样全绿
+#: （因为那份用例校验的正是"规则 ⊆ 实现"，手工项不在它的射程内）。
+#: 手工补充一律只放 :data:`_DASH_LOOKALIKES`；本表的"纯规则"不变量由本文件底部的
+#: ``assert`` 钉住（含 U+2500 缺席检查）。
 _DASH_LIKE_SYMBOL_RANGES = (
     (0x007E, 0x007E),
     (0x00AF, 0x00AF),
@@ -130,7 +139,6 @@ _DASH_LIKE_SYMBOL_RANGES = (
     (0x236D, 0x236D),
     (0x2371, 0x2372),
     (0x2448, 0x2448),
-    (0x2500, 0x2500),
     (0x2504, 0x250B),
     (0x254C, 0x254F),
     (0x2756, 0x2756),
@@ -190,13 +198,18 @@ _DASH_PUNCTUATION_RANGES = (
     (0x10EAD, 0x10EAD),
 )
 #: 形似连字符/减号但**不在** ``Pd`` 的码位（逐个列出并注明来源类别）。
+#: **手工补充**的"形似分隔符"码位（**规则的射程之外**，因此只能手工维护）。
+#: U+30FC 是唯一的"只此一处"项（名称 KATAKANA-HIRAGANA PROLONGED SOUND MARK 不含任何
+#: 关键词、类别 `Lm` 也不在规则里），其余 6 项与 :data:`_DASH_LIKE_SYMBOL_RANGES` 重复
+#: （放进正则是冗余但**无害**的：重复码位不改变字符类语义）。U+2500 属于手工项，
+#: 第十二轮复核 R12-1 之前它被误放进上面那张"纯规则表"。
 _DASH_LOOKALIKES = (
     "\u02d7"  # Sk MODIFIER LETTER MINUS SIGN
     "\u2043"  # Po HYPHEN BULLET
     "\u2212"  # Sm MINUS SIGN
-    "\u2500"  # So BOX DRAWINGS LIGHT HORIZONTAL
+    "\u2500"  # So BOX DRAWINGS LIGHT HORIZONTAL（**手工**：名称不含关键词）
     "\u2796"  # So HEAVY MINUS SIGN
-    "\u30fc"  # Lm KATAKANA-HIRAGANA PROLONGED SOUND MARK
+    "\u30fc"  # Lm KATAKANA-HIRAGANA PROLONGED SOUND MARK（**手工**：规则完全不覆盖）
     "\uff5e"  # Sm FULLWIDTH TILDE
 )
 #: 把区间摊平成字符串。**``-``（U+002D）必须排在最前**，否则在正则字符类里
@@ -211,6 +224,58 @@ _DASH_SEPARATORS = (
     + _DASH_LOOKALIKES
 )
 assert _DASH_SEPARATORS[0] == "-", "连字符族必须让 ASCII 连字符排在最前（字符类区间陷阱）"
+
+#: "规则的射程"——与 ``test_every_dash_like_symbol_is_a_separator`` 里的现场枚举判据
+#: **逐字相同**（类别与关键词元组是同一套口径）。
+_DASH_RULE_CATEGORIES = frozenset({"Sm", "So", "Sk", "Po", "Pc"})
+_DASH_RULE_NAME_KEYWORDS = ("DASH", "MINUS", "HYPHEN", "SWUNG", "TILDE", "MACRON")
+
+#: 允许出现在 :data:`_DASH_LIKE_SYMBOL_RANGES` 里的"非规则派生"码位（**手工例外清单**）。
+#: 目前为空——表里出现任何新例外都会让下面的断言在 import 期**大声失败**。
+#: 例外之所以要显式登记：第十二轮复核 R12-1 抓到 U+2500 曾静默混在这张"纯规则表"里，
+#: 而按注释机械重生成这张表就会**丢掉**它的掩码，且反向规则扫描用例照样全绿。
+_DASH_RULE_MANUAL_EXCEPTIONS: tuple[int, ...] = ()
+
+
+def _dash_rule_codepoints() -> frozenset[int]:
+    """按规则现场枚举候选码位。
+
+    存在的意义只有一个：让 :data:`_DASH_LIKE_SYMBOL_RANGES` 的"**纯规则**"不变量
+    可被机器检查（第十二轮复核 R12-1）。表里混进手工项时，按注释机械重生成这张表
+    会**静默**丢掉那些掩码——而反向规则扫描用例只校验"规则 ⊆ 实现"，抓不到它。
+
+    **版本敏感性**：枚举结果取决于运行时的 ``unicodedata`` 版本（3.10→13.0.0、
+    3.12→15.0.0）。因此这里只做**单向**校验（表 ⊆ 规则 ∪ 手工例外），不做相等——
+    较新的 Unicode 若新增了带关键词的码位，本模块照常导入，而"表落后了"由仓库用例
+    ``test_every_dash_like_symbol_is_a_separator``（规则 ⊆ 实现）在 CI 上红出来。
+    另外这里守"表不能比规则**少**"，防止表被误删成空表仍全绿。
+    """
+    found: set[int] = set()
+    for cp in range(0x110000):
+        char = chr(cp)
+        if unicodedata.category(char) not in _DASH_RULE_CATEGORIES:
+            continue
+        if any(k in unicodedata.name(char, "") for k in _DASH_RULE_NAME_KEYWORDS):
+            found.add(cp)
+    return frozenset(found)
+
+
+_dash_rule_expected = _dash_rule_codepoints()
+_dash_rule_table = frozenset(cp for lo, hi in _DASH_LIKE_SYMBOL_RANGES for cp in range(lo, hi + 1))
+#: 表里任何"不是规则派生、也不在手工例外清单里"的码位 = R12-1 那种静默地雷。
+_dash_rule_strays = _dash_rule_table - _dash_rule_expected - set(_DASH_RULE_MANUAL_EXCEPTIONS)
+assert not _dash_rule_strays, (
+    "符号表只能装规则派生的码位（第十二轮复核 R12-1）："
+    f"多出 {[hex(cp) for cp in sorted(_dash_rule_strays)]}。"
+    "手工项请放进 _DASH_LOOKALIKES，或显式登记进 _DASH_RULE_MANUAL_EXCEPTIONS"
+)
+assert len(_dash_rule_table) >= 100, (
+    f"符号表只剩 {len(_dash_rule_table)} 个码位（规则派生的应有约 104 个）——"
+    "表被误删或被按旧规则重生成，必须在 import 期红出来"
+)
+assert 0x2500 not in _dash_rule_table, "U+2500 是手工项（名称不含任何关键词），不属于规则表"
+assert chr(0x2500) in _DASH_SEPARATORS, "U+2500 必须仍作为分隔符生效（只能在 _DASH_LOOKALIKES 里）"
+assert chr(0x30FC) in _DASH_SEPARATORS, "U+30FC 只能靠手工表兜住，不许被重生成丢掉"
 #: **下划线族**分隔符（与连字符族分开：它决定粘连形态走"标识符"还是"密钥"分支）。
 _UNDERSCORE_SEPARATORS = "_\uff3f"
 #: 分隔符的 **UTF-8 百分号编码**形态：`requests` 会把 URL 里的非 ASCII 分隔符编码

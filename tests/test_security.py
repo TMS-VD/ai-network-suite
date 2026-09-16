@@ -951,11 +951,32 @@ class TestSecretRedaction(unittest.TestCase):
         **反向规则扫描**：用 ``unicodedata.name`` + ``category`` 现场列出所有形似
         破折号/减号的码位，逐一断言"前缀 + 该字符 + 本体"仍被掩。规则一旦扩表未跟上，
         这个用例会直接红。
+
+        **方向性说明（第十二轮复核 R12-1）**：本用例只保证"**规则 ⊆ 实现**"
+        （漏掩会红），抓不到"手工项混进规则表"（过量收录）——U+2500 就曾这么混进去，
+        而它一旦被按注释机械重生成就会**静默**丢掉掩码。那一侧由
+        ``logging_setup._DASH_LIKE_SYMBOL_RANGES`` 的 import 期断言
+        （表 ⊆ 规则 ∪ 手工例外清单）与下面的表纯度自检共同把关。
         """
         import unicodedata
 
         roots = ("DASH", "MINUS", "HYPHEN", "SWUNG", "TILDE", "MACRON")
         categories = {"Pd", "Sm", "So", "Sk", "Po", "Pc"}
+
+        # 表纯度自检：规则表里不许有"非规则派生"的码位（否则机械重生成会静默丢掩码）
+        strays = sorted(
+            set(logging_setup._dash_rule_table)
+            - logging_setup._dash_rule_codepoints()
+            - set(logging_setup._DASH_RULE_MANUAL_EXCEPTIONS)
+        )
+        self.assertEqual(
+            strays,
+            [],
+            f"符号表里混进了非规则派生的码位 {[hex(cp) for cp in strays]}："
+            "手工项必须放 _DASH_LOOKALIKES（或登记进 _DASH_RULE_MANUAL_EXCEPTIONS），"
+            "否则按注释机械重生成这张表会静默丢掉它们的掩码",
+        )
+
         checked = 0
         missing: list[str] = []
         for codepoint in range(0x110000):
