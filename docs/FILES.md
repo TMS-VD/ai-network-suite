@@ -69,11 +69,14 @@
 | `tests/test_docs_claims.py` | **文档声明 vs 代码事实**：测试数、布局指标数字、路径可达性、CI 矩阵与版本一致性、中英文 README 信息等价 | 这类声明最容易漂移，必须机器校验 |
 | `tests/test_layout.py` | 布局质量断言 + 3 个基准场景 | 断言的是**可量化指标**（交叉数/重叠/对齐/确定性），不是坐标字面量 |
 | `tests/test_security.py` | XML 实体膨胀/XXE 拒绝（`fromstring` 与**文件入口** `parse` 两条路）、密钥脱敏、中文角色识别 | — |
-| `tests/test_spec_contract.py` | 畸形规格 → 带定位信息的 `ValueError`；重复端口检测 | — |
-| `tests/test_repo_hygiene.py` | 仓库工程卫生：无 BOM/LF、覆盖率阈值真实存在、CI 命令与文档一致、打包脚本带超时 | — |
+| `tests/test_spec_contract.py` | 畸形规格 → 带定位信息的 `ValueError`；重复端口检测；端口归一化（大小写/前导零/零宽格式字符/全角/别名）；XML 非法码位拒绝 | — |
+| `tests/test_e2e_local_llm.py` | **真实 HTTP** 端到端：本地脚本化 OpenAI 兼容服务 → 真 `.pkt`，覆盖请求拼装、429 重试/401 不重试、截断、畸形规格定位、产物可解密回读 | 不依赖外网与 API Key 配额 |
+| `tests/test_repo_hygiene.py` | 仓库工程卫生：无 BOM/LF（含声明为 LF 的文本扩展名）、覆盖率阈值真实存在、CI 命令与文档一致、打包脚本带超时、长行棘轮、分模块覆盖率不得被 skip 放行 | — |
 | `tests/test_screenshot_freshness.py` | 界面截图与布局对比图必须能由脚本**逐像素复现** | 无图形/无 Pillow/无中日韩字体时跳过；防止"文档里的图过期" |
-| `scripts/screenshot_gui.py` | 生成 `docs/images/gui-main.png`（用产品入口建窗 + `PrintWindow` 抓本窗口，不抓桌面） | 依赖 dev 组的 Pillow；不进运行时依赖；`--out` 可指定输出路径 |
+| `scripts/screenshot_gui.py` | 生成 `docs/images/gui-main.png`（用产品入口建窗 + `PrintWindow` 抓本窗口，不抓桌面；**建窗前先把指针挪开**，否则 hover 高亮会让"同一界面"差出成片像素） | 依赖 dev 组的 Pillow；不进运行时依赖；`--out` 可指定输出路径 |
 | `scripts/make_layout_comparison.py` | 生成 `docs/images/layout-comparison.png`（旧网格 vs 分层布局，指标由布局引擎现场计算） | 同上；无中日韩字体时标签退回英文 |
+| `scripts/check_doc_numbers.py` | **第 5 道门禁**：文档里写的整体覆盖率必须等于 `pytest --cov` 的实测值（读 `.coverage` 与四份文档比对） | 必须在覆盖率收集**之后**跑；CI 已挂载 |
+| `scripts/mutation_check.py` | **第 6 道门禁**：对每个被点名过的防线施加单行变异，断言对应用例会红（当前 28/28 KILLED） | 在临时副本里跑、不改源目录；约 2 分钟，CI 只在 ubuntu+3.12 跑一次 |
 | `scripts/verify_readonly_exe.ps1` | 只读目录端到端验证：产物不得挂死、只读时 `--gui-smoke` 必须非零退出 | 仅用于发布前本地验证（需要改 ACL），不进 CI |
 | `tools/unpacket/` | vendored Unpacket（MIT，**未修改**） | 不要改其中的源码，以保持与上游字节一致 |
 | `docs/` | 详细文档 | 不参与 ruff 格式化（`extend-exclude`） |
