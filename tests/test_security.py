@@ -867,6 +867,18 @@ class TestSecretRedaction(unittest.TestCase):
         ):
             with self.subTest(text=text):
                 self.assertIn("***", logging_setup.redact(text), "分隔符在本体内部时漏掩")
+        # 分段切分用 `_SEGMENT_SPLIT_RE`（连字符族 + 下划线族）——第十一轮 N16 变异把
+        # 它退回 ASCII 时会存活，因为粘连密钥即便不切分也仍像密钥；真正的差异在
+        # **破折号形态的设备名**上：切分后是"多段设备名"→ 保留；不切分则整段不成词 → 被掩。
+        for text in (
+            "SK\u2014Core\u2014Switch",
+            "sk\u2013access\u2013switch",
+            "SK\u2015CORE\u2015SW1",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    logging_setup.redact(text), text, "破折号形态的设备名被误掩（N16 类）"
+                )
         # 对照：破折号形态的英文复合词仍不能被误掩
         for text in (
             "risk\u2014assessment",
@@ -1173,7 +1185,13 @@ class TestSecretRedaction(unittest.TestCase):
         # N19 的"数字位置"边界：数字在最后 19 个字符里 → 不算高熵（与旧正则支路等价）
         self.assertTrue(nlp_parser._is_high_entropy_segment("1" + "a" * 19))
         self.assertFalse(nlp_parser._is_high_entropy_segment("a" * 19 + "1"))
+        # 第十一轮复核的自写变异打出了三个存活项，这三条把它们钉死：
+        #   长度门槛 20 → 19
         self.assertFalse(nlp_parser._is_high_entropy_segment("1" + "a" * 18))
+        #   "数字位置窗口" 再放宽一个字符（`length - 20 + 1` → `+2`）
+        self.assertFalse(nlp_parser._is_high_entropy_segment("a1" + "a" * 18))
+        #   字符集检查恒真（含非法字符的分段不该算高熵）
+        self.assertFalse(nlp_parser._is_high_entropy_segment("1" + "a" * 18 + "!"))
         # 第十轮 R10-4：纯字母长分段必须**线性**处理（旧正则会二次回溯，16k ≈ 3.9 s）
         import time
 
