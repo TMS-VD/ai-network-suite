@@ -286,7 +286,24 @@ _CREDENTIAL_NAME = (
     r"(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|key)"
 )
 #: ``api_key=…`` / ``api_key%3D…``（URL 编码的等号）
-_CREDENTIAL_PAIR_RE = re.compile(rf"(?i)\b{_CREDENTIAL_NAME}\s*(?:=|%3d)[^&#;\s]*")
+_CREDENTIAL_PAIR_RE = re.compile(rf"(?i){_CREDENTIAL_NAME}\s*(?:=|%3d)[^&#;\s]*")
+
+#: "像密钥"的路径分段：含厂商前缀令牌（``sk-…``/``xoxb-…``/``ghp_…``/``AIza…``…）
+#: 或长的高熵字母数字串（≥20 字符且含数字）。第七轮验收 B-1 实测：把 Key 与地址
+#: **粘连**（少写一个 ``/``，``https://host/v1sk-live-0123…``）时，路径里既没有
+#: 键名也没有分隔符，仅靠 ``键名=值`` 规则剥不掉，而 ``requests`` 会把整条 URL
+#: 回显进异常文本 → CLI/GUI/日志全部泄漏。
+_SECRETISH_SEGMENT_RE = re.compile(
+    rf"(?:{_CREDENTIAL_NAME}|(?:sk|rk)[-_]|xox[abposr]-|gh[pousr]_|AIza|AKIA"
+    r"|glpat-|hf_|npm_|pypi-|[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]{{19,}})",
+    re.IGNORECASE,
+)
+
+
+def _strip_secretish_segments(path: str) -> str:
+    """把路径里"像密钥"的分段整段删掉（见 :data:`_SECRETISH_SEGMENT_RE`）。"""
+    segments = [seg for seg in path.split("/") if seg and not _SECRETISH_SEGMENT_RE.search(seg)]
+    return "/" + "/".join(segments) if segments else ""
 
 
 def _sanitize_api_base(api_base: str) -> str:
@@ -295,13 +312,15 @@ def _sanitize_api_base(api_base: str) -> str:
     第五轮复核（B1）实测：只剥 userinfo 与 ``&`` 分隔的 ``key=value`` 是不够的——
     凭据还可以待在 **路径**（``/api_key=sk-…/v1``）、**``;`` 分隔的查询串**、
     **``%3D`` 形式的查询串**、**fragment** 里，而这些位置同样会被 ``requests``
-    回显。因此规则收紧为：
+    回显。第七轮验收（B-1）又补了**粘连**形态：``/v1sk-live-0123…`` 里既没有键名
+    也没有分隔符。因此规则收紧为：
 
     1. 只保留 ``scheme://netloc`` 与**路径**，查询串与 fragment 一律丢弃
        （合法的 ``api_base`` 只需要到 ``/v1`` 这一层）；
     2. 路径里若出现 ``api_key=…`` / ``api_key%3D…`` 之类的片段，整段删掉；
-    3. netloc 去掉 userinfo；若 userinfo/路径里仍带有凭据形态的名字，一并删掉；
-    4. 解析失败（例如未闭合的 IPv6 字面量 ``https://[::1/v1``）→ 返回空串，
+    3. 路径里"像密钥"的分段（厂商前缀或长高熵串）整段删掉；
+    4. netloc 去掉 userinfo；若 userinfo/路径里仍带有凭据形态的名字，一并删掉；
+    5. 解析失败（例如未闭合的 IPv6 字面量 ``https://[::1/v1``）→ 返回空串，
        由调用方给**不含原文**的中文错误（不把 ``Invalid IPv6 URL`` 这种英文裸异常
        抛给用户，第五轮复核 B10）。
 
@@ -322,6 +341,8 @@ def _sanitize_api_base(api_base: str) -> str:
         netloc = netloc.rsplit("@", 1)[1]
     netloc = _CREDENTIAL_PAIR_RE.sub("", netloc)
     path = _CREDENTIAL_PAIR_RE.sub("", parsed.path)
+    path = re.sub(r"/{2,}", "/", path)
+    path = _strip_secretish_segments(path)
     path = re.sub(r"/{2,}", "/", path).rstrip("/")
     # 查询串与 fragment 一律丢弃：它们对 API 地址没有作用，却是凭据的高发地
     return f"{parsed.scheme}://{netloc}{path}"
@@ -487,7 +508,12 @@ def _post_with_retry(
     hints = _misconfig_hints(cfg)
     suffix = "\n提示: " + "；".join(hints) if hints else ""
     retried = f"（已尝试 {attempts} 次）" if attempts > 1 else ""
-    raise RuntimeError(f"DeepSeek 接口调用失败{retried}: {last_exc}{suffix}") from last_exc
+    # 这里必须再过一次 redact：``requests`` 会把**整条 URL**（可能含用户写在
+    # api_base 里的凭据）回显进异常文本，而这个 RuntimeError 会一路走到
+    # CLI stdout / GUI 输出区 / 日志文件。出口处虽然也脱敏，但那是"最后一层"，
+    # 在源头抹掉才能保证任何新的调用方都不会拿到明文（第七轮验收 B-1）。
+    detail = logging_setup.redact(str(last_exc))
+    raise RuntimeError(f"DeepSeek 接口调用失败{retried}: {detail}{suffix}") from last_exc
 
 
 def parse_with_llm(

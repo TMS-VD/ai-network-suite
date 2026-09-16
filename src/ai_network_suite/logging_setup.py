@@ -18,6 +18,11 @@
 
 1. 所有日志出口经 :func:`redact` 过滤；
 2. ``requests``/``urllib3`` 的日志级别被压到 WARNING，避免把请求头整体打进日志。
+
+**这句声明的边界（第七轮验收 B-4 如实收窄）**：:func:`redact` 认的是**已知形态**
+（厂商前缀令牌、``Bearer``/``Basic`` 头、``键名=值`` 赋值），它保证的是"应用自己
+打印密钥"这条路被堵住，而不是"从任意文本里识别高熵字符串"。因此准确的表述是
+**"已知形态的密钥不会进日志出口"**，而不是"日志里永远不会出现密钥"。
 """
 
 from __future__ import annotations
@@ -43,35 +48,64 @@ LOG_FILE_ENV = "AI_NETWORK_SUITE_LOG_FILE"
 #: ``SK-ABCDEF123456``、``sk-abc``、``xoxb-…``、``ghp_…``、``AIza…``、
 #: ``hf_…``、``npm_…``、``pypi-…`` 全部原样泄漏。
 #:
-#: 第五轮复核（B2）补了一条**误伤**约束：``sk-``/``rk-`` 前缀是大小写不敏感的，
-#: 于是**生成的 IOS 配置**里 ``hostname SK-CORE-SW1`` 会被掩成 ``hostname ***``——
-#: 界面显示与导出的 .txt 内容不一致，用户看到的配置是错的。因此 sk/rk 这一条改为
-#: "前缀 + 本体必须像密钥"：本体需含小写字母，或长度 ≥ 12（真 Key 至少这么长）。
-#: 其余前缀（xoxb-/ghp_/AIza/AKIA/glpat-/hf_/npm_/pypi-）的形态本身就很强，不需要
-#: 这条约束。
-def _looks_like_secret_body(body: str) -> bool:
-    """``sk-``/``rk-`` 后面的本体是否像密钥（避免误伤 ``SK-CORE-SW1`` 这类名字）。"""
-    if len(body) >= 12:
+#: 第五轮复核（B2）补了一条**误伤**约束：``sk-``/``rk-`` 是大小写不敏感的，于是
+#: **生成的 IOS 配置**里 ``hostname SK-CORE-SW1`` 会被掩成 ``hostname ***``——
+#: 界面显示与导出的 .txt 内容不一致，用户看到的配置是错的。
+#:
+#: 第七轮验收（B-1/B-3）又改了两处：
+#:
+#: * **去掉 ``\b`` 词边界**。密钥与前面的字符粘连时（``/v1sk-live-0123456789abcdef``、
+#:   ``\t``/``\n`` 被 ``urlsplit`` 吃掉后粘连）没有词边界 → 原先整段原样泄漏，
+#:   而这个字符串会经 ``requests`` 的 URL 回显进 CLI/GUI/日志。
+#: * 误伤判据改为**按前缀大小写分流**：小写 ``sk-``/``rk-`` 几乎是密钥（主机名极少
+#:   用小写前缀），直接掩码；大写 ``SK-``/``RK-`` 常见于配置里的主机名
+#:   （``SK-Core-SW1``/``SK-Distribution-SW1``），只在"本体确实像密钥"时掩码——
+#:   即某个 ``-``/``_`` 分段 ≥16 字符，或 ≥8 字符且含数字（``ABCDEF123456``），
+#:   或整体 ≥24 字符。
+def _looks_like_prefixed_secret(match: re.Match[str]) -> bool:
+    """``(sk|rk)[-_]`` 匹配到的整串是否该被掩码（见上面的分流规则）。"""
+    text = match.group(0)
+    separator = min(
+        (i for i in (text.find("-"), text.find("_")) if i >= 0),
+        default=len(text),
+    )
+    prefix, body = text[:separator], text[separator + 1 :]
+    # 紧贴在字母/数字/下划线后面的形态（``/v1sk-live-…``、``netwo|rk_suite``）：
+    # 既可能是粘连的密钥，也可能只是普通标识符（``ai_network_suite``、
+    # ``task_runner``），因此**不能**因为"小写前缀"就一律掩码——那会把日志里的
+    # logger 名字改成 ``ai_netwo***``。此时一律走"本体必须像密钥"的判据。
+    glued = match.start() > 0 and (
+        match.string[match.start() - 1].isalnum() or match.string[match.start() - 1] == "_"
+    )
+    if prefix.islower() and not glued:
+        return True  # 独立的 sk-/rk-：几乎必然是密钥
+    if len(body) >= 24:
         return True
-    return any(ch.islower() for ch in body)
+    return any(
+        len(segment) >= 16 or (len(segment) >= 8 and any(ch.isdigit() for ch in segment))
+        for segment in re.split(r"[-_]", body)
+    )
 
 
 _PREFIX_PATTERNS = (
-    # OpenAI / Anthropic 风格：sk-、sk_live_、rk-（带"像密钥"约束，见上面的说明）
-    (re.compile(r"\b(?:sk|rk)[-_]([A-Za-z0-9_\-]{3,})", re.IGNORECASE), _looks_like_secret_body),
-    # 其余形态：前缀本身即强信号，无附加约束
-    (re.compile(r"\bxox[abposr]-[A-Za-z0-9\-]{3,}", re.IGNORECASE), None),
-    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
+    # OpenAI / Anthropic 风格：sk-、sk_live_、rk-（带大小写分流约束，见上面的说明）
+    (
+        re.compile(r"(?:sk|rk)[-_][A-Za-z0-9_\-]{3,}", re.IGNORECASE),
+        _looks_like_prefixed_secret,
+    ),
+    # 其余形态：前缀本身即强信号，无附加约束（同样不加 \b：粘连时也必须掩）
+    (re.compile(r"xox[abposr]-[A-Za-z0-9\-]{3,}", re.IGNORECASE), None),
+    (re.compile(r"gh[pousr]_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
     # Google API Key（大小写敏感：AIza + 33 字符）
-    (re.compile(r"\bAIza[A-Za-z0-9_\-]{3,}"), None),
+    (re.compile(r"AIza[A-Za-z0-9_\-]{3,}"), None),
     # AWS Access Key ID
-    (re.compile(r"\bAKIA[0-9A-Z]{4,}"), None),
+    (re.compile(r"AKIA[0-9A-Z]{4,}"), None),
     # GitLab personal access token
-    (re.compile(r"\bglpat-[A-Za-z0-9_\-]{3,}", re.IGNORECASE), None),
+    (re.compile(r"glpat-[A-Za-z0-9_\-]{3,}", re.IGNORECASE), None),
     # HuggingFace / npm / PyPI 令牌
-    (re.compile(r"\bhf_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
-    (re.compile(r"\bnpm_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
-    (re.compile(r"\bpypi-[A-Za-z0-9_\-]{3,}", re.IGNORECASE), None),
+    (re.compile(r"hf_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
+    (re.compile(r"npm_[A-Za-z0-9]{3,}", re.IGNORECASE), None),
+    (re.compile(r"pypi-[A-Za-z0-9_\-]{3,}", re.IGNORECASE), None),
 )
 
 #: ``Authorization: Bearer <token>``。
@@ -99,7 +133,8 @@ _ASSIGN_RE = re.compile(
 #: ``sk- ABCDEF123456``）。紧邻的形态由 :data:`_PREFIX_PATTERNS` 覆盖，这里补
 #: "被拆开"的情况——粘贴密钥时混进换行/空格很常见，而原正则要求前缀后**紧跟**
 #: 3 个以上 token 字符，于是整段原样泄漏（第三轮复核 A1 实测）。
-_SEPARATED_SECRET_RE = re.compile(r"\b(?:sk|rk)[-_]\s+[A-Za-z0-9_\-]{6,}", re.IGNORECASE)
+#: 第七轮验收同样去掉了 ``\b``（粘连形态也要掩）。
+_SEPARATED_SECRET_RE = re.compile(r"(?:sk|rk)[-_]\s+[A-Za-z0-9_\-]{6,}", re.IGNORECASE)
 
 #: 掩码**后面**还跟着一段"像密钥继续写下去"的内容
 #: （``Bearer *** SUPERSECRETKEYMATERIAL9876``）。token 字符集必须排除空白，
@@ -141,16 +176,16 @@ _configured = False
 def _sub_with_predicate(
     pattern: re.Pattern[str],
     text: str,
-    predicate: Callable[[str], bool],
+    predicate: Callable[[re.Match[str]], bool],
 ) -> str:
-    """按 ``predicate`` 决定是否把匹配替换成 ``***``（本体不像密钥时保持原样）。
+    """按 ``predicate`` 决定是否把匹配替换成 ``***``（不像密钥时保持原样）。
 
     抽成具名函数而不是内联 lambda：mypy 无法推断带默认参数的 lambda 类型
     （``Cannot infer type of lambda``），而且具名函数在这里更好读。
     """
 
     def _replace(match: re.Match[str]) -> str:
-        return "***" if predicate(match.group(1)) else match.group(0)
+        return "***" if predicate(match) else match.group(0)
 
     return pattern.sub(_replace, text)
 
@@ -166,13 +201,18 @@ def redact(text: str) -> str:
     **但掩码不能改坏正常内容**（第五轮复核 B2）：`redact()` 会被用在"展示生成的
     IOS 配置"的出口上，而配置里合法地存在 ``hostname SK-CORE-SW1`` 这类名字——
     它曾被 ``sk-`` 前缀规则误掩成 ``hostname ***``，导致界面显示的配置与导出的
-    ``.txt`` 不一致。因此带前缀的规则只掩"看起来像密钥"的本体
-    （见 :func:`_looks_like_secret_body`），并有 ``test_config_text_is_not_corrupted``
+    ``.txt`` 不一致。因此带前缀的规则按"前缀大小写 + 本体形态"分流
+    （见 :func:`_looks_like_prefixed_secret`），并有 ``test_config_text_is_not_corrupted``
     把这条约束钉住。
 
-    注意范围：本函数只保证**它被调用的出口**（本模块安装的 handler、CLI 打印、
-    GUI 输出区）已脱敏；若调用方自己先用 ``logging.basicConfig`` 装了别的 handler，
-    那个 handler 不受本模块控制——因此正确做法是让本模块负责日志初始化。
+    **能力边界（如实说明，第七轮验收 B-4）**：本函数只认**已知形态**——
+    厂商前缀令牌、``Bearer``/``Basic`` 头、``键名=值`` 赋值。**没有任何前缀、
+    也没有键名的裸 token 不保证被掩掉**；它针对的是"应用自己把 Key 打印出来"，
+    而不是"从任意文本里识别高熵字符串"。因此对外声明只能说
+    "已知形态的密钥不会进日志"，不能说"永不出现在日志里"。
+    另外它只保证**它被调用的出口**（本模块安装的 handler、CLI 打印、GUI 输出区）
+    已脱敏；若调用方自己先用 ``logging.basicConfig`` 装了别的 handler，那个 handler
+    不受本模块控制——因此正确做法是让本模块负责日志初始化。
     """
     if not text:
         return text

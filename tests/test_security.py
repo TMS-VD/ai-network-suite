@@ -396,6 +396,81 @@ class TestSecretRedaction(unittest.TestCase):
         out = logging_setup.redact("Bearer *** response is invalid")
         self.assertEqual(out, "Bearer *** response is invalid")
 
+    def test_tail_rule_spares_dates_and_times(self):
+        """尾巴兜底的**日期豁免**必须有用例（第七轮验收 B-6 / 存活变异 X6）。
+
+        时间戳（``2026-09-16T12:09:52``）含数字、看起来像密钥延续，但掩掉前半段
+        会得到 ``***:09:52`` 这种被改坏的信息——掩码宁可漏一点，也不该把可读信息
+        切成碎片。删掉这条豁免时全量测试仍然全绿，因此单列一条。
+        """
+        for text, expected in (
+            ("Bearer *** 2026-09-16T12:09:52", "Bearer *** 2026-09-16T12:09:52"),
+            ("Bearer *** 2026-09-16", "Bearer *** 2026-09-16"),
+            ("Bearer *** gpt-4o-mini", "Bearer *** gpt-4o-mini"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), expected)
+        # 反过来：真正像密钥的尾巴仍然要掩
+        self.assertEqual(
+            logging_setup.redact("Bearer *** SUPERSECRETKEYMATERIALXYZ"),
+            "Bearer *** ***",
+        )
+
+    def test_glued_secret_is_still_masked(self):
+        """密钥与前面的字符**粘连**时也必须掩（第七轮验收 B-1）。
+
+        最自然的触发：``api_base`` 少写一个 ``/``，变成 ``.../v1sk-live-0123…``；
+        或 Key 前有 ``\\t``/``\\n``，被 ``urlsplit`` 吃掉后与路径粘连。原正则要求
+        ``\\b`` 词边界，于是整段原样泄漏，而 ``requests`` 会把这条 URL 回显进异常。
+        """
+        for text, secret in (
+            ("v1sk-live-0123456789abcdef", "sk-live-0123456789abcdef"),
+            ("/v1sk-live-0123456789abcdef/chat/completions", "sk-live-0123456789abcdef"),
+            ("url: https://h/v1\tsk-live-0123456789abcdef", "sk-live-0123456789abcdef"),
+            ("prefix-xoxb-1234567890-abcdef", "xoxb-1234567890-abcdef"),
+            ("ghp_abcdefghij1234", "ghp_abcdefghij1234"),
+        ):
+            with self.subTest(text=text):
+                out = logging_setup.redact(text)
+                self.assertNotIn(secret, out, f"粘连形态未掩码: {out!r}")
+                self.assertIn("***", out)
+
+    def test_hostname_shaped_sk_names_are_not_masked(self):
+        """``SK-Core-SW1``/``SK-Distribution-SW1`` 这类配置名字不能被误掩（B-3）。
+
+        第五轮只钉住了 ``SK-CORE-SW1`` 一种拼写，于是大小写混排的主机名
+        （``SK-Core-SW1``）仍会被掩成 ``***``——界面显示的配置与导出的 .txt 不一致。
+        """
+        for name in (
+            "hostname SK-CORE-SW1",
+            "hostname SK-Core-SW1",
+            "hostname SK-Distribution-SW1",
+            "hostname RK-Core-SW1",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(logging_setup.redact(name), name, "主机名被误掩")
+        # 但真 Key 形态仍然要掩（含大写前缀的 12 位十六进制样式）
+        self.assertEqual(logging_setup.redact("SK-ABCDEF123456"), "***")
+        self.assertEqual(logging_setup.redact("sk-abc"), "***")
+
+    def test_ordinary_identifiers_containing_sk_or_rk_are_not_masked(self):
+        """含 ``sk_``/``rk_`` 的普通标识符不能被误掩（第七轮 B-1 修复引入的回归）。
+
+        为了堵住粘连泄漏，前缀规则去掉了 ``\\b``；若同时保留"小写前缀一律掩码"，
+        日志里的 logger 名字会被改成 ``ai_netwo***.main``（实测），
+        ``task_runner``/``risk_assessment``/``disk_usage`` 也会被吃掉。
+        因此"粘连 + 小写前缀"必须走"本体像密钥"的判据。
+        """
+        for text in (
+            "ai_network_suite.main",
+            "2026-09-16 ERROR ai_network_suite.pipeline: 完成",
+            "task_runner 开始",
+            "risk_assessment",
+            "disk_usage",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), text, "普通标识符被误掩")
+
     def test_rejects_keys_that_would_raise_unicode_encode_error(self):
         """控制字符/空白/非 latin-1 的 Key 必须**提前**拦下（第三轮复核 A2）。
 
@@ -446,6 +521,48 @@ class TestSecretRedaction(unittest.TestCase):
                 self.assertNotIn("sk-AAAA", message)
                 # 无论走哪个分支，错误文本都必须经得起"直接给用户看"
                 self.assertEqual(message, logging_setup.redact(message))
+
+    def test_path_and_glued_credentials_are_stripped_before_the_request(self):
+        """**路径里的凭据**与**粘连形态**也要被剥掉（第七轮验收 B-1/B-2）。
+
+        为什么单列一条：`_CREDENTIAL_PAIR_RE.sub("", parsed.path)` 这行原先没有任何
+        用例——删掉它时全套测试仍然全绿（存活变异 X2）。而它挡的恰恰是最自然的
+        误操作：把 Key 接在地址后面少写一个 `/`（`https://host/v1sk-live-0123…`）。
+        这里断言"真正发出的 URL 里不含秘密"，因此不依赖出口是否脱敏。
+        """
+        import requests
+
+        from ai_network_suite import nlp_parser
+
+        secret = "sk-live-0123456789abcdef"
+        # 短值也要覆盖：它不像密钥，只能靠"键名=值"这条规则删掉，
+        # 否则 `api_key=abc123` 会原样留在 URL 里（存活变异 X2）。
+        short = "abc123"
+        seen_urls: list[str] = []
+
+        def _capture(url, **_kwargs):
+            seen_urls.append(url)
+            raise requests.exceptions.InvalidURL("stop here")
+
+        for bad_base, forbidden in (
+            (f"https://host/v1{secret}", secret),  # 粘连：少写一个 /
+            (f"https://host/{secret}/v1", secret),  # 秘密独占一段
+            (f"https://host/api_key={secret}/v1", secret),  # 键名=值 形态
+            (f"https://host/api_key={short}/v1", short),  # 键名=短值（不像密钥）
+            (f"https://host/token={short}/v1", short),  # 另一种键名
+            (f"https://host/v1?token={secret}", secret),  # 查询串
+            (f"https://user:{secret}@host/v1", secret),  # userinfo
+        ):
+            seen_urls.clear()
+            cfg = {"api_base": bad_base, "api_key": "sk-ok", "model": "m"}
+            with (
+                self.subTest(api_base=bad_base),
+                mock.patch.object(nlp_parser.requests, "post", side_effect=_capture),
+                self.assertRaises(RuntimeError),
+            ):
+                nlp_parser._chat([{"role": "user", "content": "hi"}], cfg, 5)
+            self.assertEqual(len(seen_urls), 1, "应发出一次请求（非重试型错误）")
+            self.assertNotIn(forbidden, seen_urls[0], f"发出的 URL 里含凭据: {seen_urls[0]}")
 
 
 class TestRoleKeywordsExtended(unittest.TestCase):

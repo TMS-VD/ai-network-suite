@@ -64,16 +64,22 @@ class SpecValidationError(ValueError):
 #: CPT 名称字段）的麻烦，因此在校验层直接拒绝。
 _MAX_DEVICE_NAME = 128
 
-#: XML 1.0 **无法表示**的字符：C0 里除 ``\t``/``\n``/``\r`` 之外的全部控制字符、
-#: ``\x7f``-``\x9f``（DEL 与 C1）、孤立代理项、``U+FFFE``/``U+FFFF``。
+#: XML 1.0 **无法表示**的字符。
+#:
+#: 依据 XML 1.0 的 ``Char`` 产生式：合法字符是 ``#x9 | #xA | #xD | [#x20-#xD7FF]
+#: | [#xE000-#xFFFD] | [#x10000-#x10FFFF]``。因此**非法**集合正是
+#: C0 里除 ``\t``/``\n``/``\r`` 之外的全部控制字符 + 孤立代理项 + ``U+FFFE``/``U+FFFF``。
 #:
 #: 为什么必须在规格层拦下（第三轮复核 A8）：``ElementTree`` 会**照原样**把
 #: ``\x00``/``\x0b``/``\x1f`` 写进文件，产物在磁盘上"生成成功"，但 CPT/任何
 #: XML 解析器都读不回来（``not well-formed``）——错误被推迟到用户打开文件那一刻。
 #: XML 无法用字符引用表示这些码位，因此只能拒绝，不能转义。
-_XML_ILLEGAL_RE = re.compile(
-    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]"
-)
+#:
+#: **第七轮验收 B-7 修正**：``\x7f``-``\x9f``（DEL 与 C1）在 **XML 1.0 里是合法**的
+#: （只有 XML 1.1 才限制它们），实测 ``ElementTree`` 能写入并回读。此前把它们一并
+#: 拒绝，理由写的是"XML 无法表示"——理由不成立，而且会误拒从 Windows-1252 粘贴
+#: 进来的合法文本（如 ``\x92`` 代表右单引号）。因此按规范只拒真正非法的码位。
+_XML_ILLEGAL_RE = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 
 def _xml_illegal_char(text: str) -> str | None:
@@ -289,6 +295,29 @@ def _clean_port_text(port: str) -> str:
     return "".join(kept).strip()
 
 
+#: 其它常见端口族的前缀别名折叠表（第七轮验收 B-8）。
+#: ``Gi0/1``、``GigE0/1``、``GE0/1``、``GigabitEthernet0/1`` 指的是同一个物理口，
+#: 而兜底分支只做小写归一 → 它们会被判成不同端口，让 ``build_pkt`` 写出"同口两条电缆"。
+#: 这里把族名折叠成规范拼写；顺序敏感（长前缀在前，``ge`` 必须放在 ``gi``/``gig`` 之后）。
+_PORT_FAMILY_FOLD = (
+    (
+        re.compile(r"^(?:gigabitethernet|gigabite|gigabit|gige|gig|gi|ge)\s*", re.IGNORECASE),
+        "gigabitethernet",
+    ),
+    (re.compile(r"^(?:fastethernet|fasteth|fast|fa|f)\s*", re.IGNORECASE), "fastethernet"),
+    (re.compile(r"^(?:serial|ser|s)\s*", re.IGNORECASE), "serial"),
+    (re.compile(r"^(?:management|mgmt|ma)\s*", re.IGNORECASE), "management"),
+)
+
+
+def _fold_port_family(text: str) -> str:
+    """把 ``Gi``/``GigE``/``Fa`` 之类的前缀折叠成族名规范拼写。"""
+    for pattern, canonical in _PORT_FAMILY_FOLD:
+        if pattern.match(text):
+            return pattern.sub(canonical, text, count=1)
+    return text
+
+
 def normalize_port(port: object) -> str:
     """把端口名归一化为可比较的规范形式（无法识别时只做大小写/空白归一）。"""
     if not isinstance(port, str):
@@ -302,7 +331,10 @@ def normalize_port(port: object) -> str:
     m = _HOST_PORT_RE.match(text)
     if m is not None:
         return f"FastEthernet{int(m.group(1))}"
-    # 其它形式（Serial0/0/0、GigabitEthernet0/1 …）：只做大小写与空白归一，避免误判。
-    # 注意要用正则压掉全部 Unicode 空白（``\xa0``/``\u3000`` 等），
-    # 否则 "GigabitEthernet 0/1" 与 "GigabitEthernet0/1" 会被当成两个端口。
-    return re.sub(r"\s+", "", text).lower()
+    # 其它形式（Serial0/0/0、GigabitEthernet0/1 …）：先压掉全部 Unicode 空白、
+    # 把 Windows 风格的 `\` 当作 `/`，再折叠族名前缀，最后统一小写。
+    # 否则 "Gi0/1" 与 "GigabitEthernet0/1"、"Gigabit ethernet 0/1" 与
+    # "GigabitEthernet0/1" 会被当成两个端口（第七轮验收 B-8）。
+    compact = re.sub(r"\s+", "", text).replace("\\", "/")
+    folded = _fold_port_family(compact).rstrip(".").lower()
+    return re.sub(r"/{2,}", "/", folded)

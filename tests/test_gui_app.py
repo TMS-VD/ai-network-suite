@@ -296,10 +296,15 @@ class TestGuiSafety(_AppTestCase):
                 "provider": "deepseek",
             },
         ):
-            report, ok = gui_app.run_selftest()
+            report, _ok = gui_app.run_selftest()
         self.assertIn("api_base=", report, "报告里应仍有一行 api_base")
         self.assertNotIn(secret, report, "自检报告里出现了凭据原文")
-        self.assertIsInstance(ok, bool)
+        # 更强的判据（第七轮验收 B-11）：那一行必须**确实被掩码**，而不是因为其它
+        # 检查失败、报告提前结束才恰好没出现——原先只断言 isinstance(ok, bool)，
+        # 在 mock 下 ok 恒为 False，等于什么都没验证。
+        api_lines = [ln for ln in report.splitlines() if ln.startswith("api_base=")]
+        self.assertEqual(len(api_lines), 1, f"api_base 行异常: {api_lines}")
+        self.assertIn("***", api_lines[0], f"api_base 未被脱敏: {api_lines[0]}")
 
     def test_every_user_visible_sink_redacts(self):
         """写进界面的文本必须过脱敏（第三轮复核 G1：``_redact_out`` 零测试）。"""

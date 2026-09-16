@@ -147,7 +147,7 @@ class TestValidateSpec(unittest.TestCase):
             ("name", "PC1\x00X"),
             ("name", "PC\x0bY"),
             ("type", "switch\x1f"),
-            ("model", "2960\x7f"),
+            ("model", "2960\x0e"),
             ("config", ["hostname SW1", "banner\x00motd"]),
         )
         for field, value in cases:
@@ -173,6 +173,22 @@ class TestValidateSpec(unittest.TestCase):
             "links": [],
         }
         self.assertIs(spec_contract.validate_spec(spec, require_type=True), spec)
+
+    def test_xml10_legal_c1_characters_are_not_rejected(self):
+        """``\\x7f``-``\\x9f`` 在 XML 1.0 里**是合法字符**，不得误拒（第七轮验收 B-7）。
+
+        依据 XML 1.0 的 ``Char`` 产生式（``#x20-#xD7FF`` 合法），DEL 与 C1 控制区
+        都属于合法范围；实测 ``ElementTree`` 能写入并原样回读。此前把它们一并拒绝，
+        理由写的是"XML 无法表示"——理由不成立，而且会误拒从 Windows-1252 粘贴进来
+        的常见文本（``\\x92`` 是右单引号）。这里把"只拒真正非法的码位"钉住。
+        """
+        for ch in ("\x7f", "\x85", "\x92", "\x9f"):
+            spec = {
+                "devices": [{"name": "SW1", "type": "switch", "config": [f"banner{ch}motd"]}],
+                "links": [],
+            }
+            with self.subTest(char=repr(ch)):
+                self.assertIs(spec_contract.validate_spec(spec, require_type=True), spec)
 
 
 class TestPortNormalisation(unittest.TestCase):
@@ -218,6 +234,54 @@ class TestPortNormalisation(unittest.TestCase):
         self.assertEqual(spec_contract.normalize_port("Serial0/0/0"), "serial0/0/0")
         self.assertEqual(spec_contract.normalize_port(None), "")
         self.assertEqual(spec_contract.normalize_port("  "), "")
+
+    def test_port_family_abbreviations_collapse(self):
+        """``Gi0/1`` / ``GigE0/1`` / ``GigabitEthernet0/1`` 是同一个物理口（B-8）。
+
+        第七轮验收实测：兜底分支只做小写归一，于是这几种拼写被判成不同端口，
+        ``build_pkt``（文档化的公共 API）能把两条电缆写进同一个口。产品主流程
+        由 `_fix_port` 先行规范化兜住，但公共 API 必须自己成立。
+        """
+        groups = {
+            "gigabitethernet0/1": (
+                "GigabitEthernet0/1",
+                "Gi0/1",
+                "GigE0/1",
+                "GE0/1",
+                "gigabit ethernet 0/1",
+                "GigabitEthernet0/1.",
+                "GigabitEthernet0//1",
+                "GigabitEthernet0\\1",
+            ),
+            "serial0/0/0": ("Serial0/0/0", "S0/0/0", "Ser 0/0/0"),
+            "management0": ("Management0", "Mgmt0", "Ma0"),
+        }
+        for expected, variants in groups.items():
+            for variant in variants:
+                with self.subTest(variant=variant):
+                    self.assertEqual(
+                        spec_contract.normalize_port(variant),
+                        expected,
+                        f"{variant!r} 未折叠成 {expected!r}",
+                    )
+
+    def test_duplicate_detection_sees_family_abbreviations(self):
+        """查重必须把族名缩写视为同一端口（与上一条配套的端到端判据）。"""
+        spec = {
+            "links": [
+                {"src": "SW1", "src_port": "Gi0/1", "dst": "PC1", "dst_port": "FastEthernet0"},
+                {
+                    "src": "SW1",
+                    "src_port": "GigabitEthernet0/1",
+                    "dst": "PC2",
+                    "dst_port": "FastEthernet0",
+                },
+            ]
+        }
+        self.assertTrue(
+            spec_contract.find_duplicate_ports(spec),
+            "Gi0/1 与 GigabitEthernet0/1 未被判为重复端口",
+        )
 
 
 class TestSelfLoopDetection(unittest.TestCase):

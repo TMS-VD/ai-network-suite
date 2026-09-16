@@ -203,9 +203,9 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "B2 redact 误伤配置文本（放开 sk- 本体约束）",
         "src/ai_network_suite/logging_setup.py",
-        "return any(ch.islower() for ch in body)",
-        "return True",
-        ["tests/test_gui_app.py", "tests/test_logging_setup.py"],
+        "    if len(body) >= 24:\n        return True",
+        "    return True",
+        ["tests/test_gui_app.py", "tests/test_security.py"],
     ),
     # ---- 第六轮（docs 复核者独立跑的 8 个存活变异）----
     (
@@ -249,6 +249,67 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         "used_ports[end].add(spec_contract.normalize_port(port) or port.strip())",
         "used_ports[end].add(port.strip())",
         ["tests/test_quality.py"],
+    ),
+    # ---- 第七轮（最终验收）----
+    (
+        # 这两条规则是**同一目的的纵深防御**（键名=值 与 像密钥的分段），去掉任一条
+        # 仍被另一条覆盖；只有一起去掉才会漏，因此变异也一起改。
+        "X2/X3 路径凭据对与像密钥分段两条规则一起去掉",
+        "src/ai_network_suite/nlp_parser.py",
+        '    path = _CREDENTIAL_PAIR_RE.sub("", parsed.path)\n'
+        '    path = re.sub(r"/{2,}", "/", path)\n'
+        "    path = _strip_secretish_segments(path)\n",
+        "    path = parsed.path\n",
+        ["tests/test_security.py"],
+    ),
+    (
+        "X3 路径里像密钥的分段不删（单独）",
+        "src/ai_network_suite/nlp_parser.py",
+        "    path = _strip_secretish_segments(path)\n",
+        "",
+        ["tests/test_security.py"],
+    ),
+    (
+        "X4 前缀规则加回词边界（粘连形态漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        're.compile(r"(?:sk|rk)[-_][A-Za-z0-9_\\-]{3,}", re.IGNORECASE),',
+        're.compile(r"\\b(?:sk|rk)[-_][A-Za-z0-9_\\-]{3,}", re.IGNORECASE),',
+        ["tests/test_security.py"],
+    ),
+    (
+        "X5 主机名误伤判据放开（大写前缀一律掩）",
+        "src/ai_network_suite/logging_setup.py",
+        "    if prefix.islower():  # 小写 sk-/rk-：不可能是主机名\n        return True",
+        "    return True",
+        ["tests/test_security.py", "tests/test_gui_app.py"],
+    ),
+    (
+        "X6 尾巴规则的日期豁免去掉",
+        "src/ai_network_suite/logging_setup.py",
+        '    if re.match(r"\\d{4}-\\d{2}-\\d{2}", tail):\n        return match.group(0)\n',
+        "",
+        ["tests/test_security.py"],
+    ),
+    (
+        "X7 XML 非法码位放宽到 XML 1.1 口径",
+        "src/ai_network_suite/spec_contract.py",
+        '"[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\ud800-\\udfff\\ufffe\\uffff]"',
+        '"[\\x7f-\\x9f]"',
+        ["tests/test_spec_contract.py"],
+    ),
+    (
+        "X8 端口族名不折叠",
+        "src/ai_network_suite/spec_contract.py",
+        "    for pattern, canonical in _PORT_FAMILY_FOLD:",
+        "    for pattern, canonical in ():",
+        ["tests/test_spec_contract.py"],
+    ),
+    (
+        "X9 端口空白/反斜杠/尾随点不归一",
+        "src/ai_network_suite/spec_contract.py",
+        'compact = re.sub(r"\\s+", "", text).replace("\\\\", "/")',
+        "compact = text",
+        ["tests/test_spec_contract.py"],
     ),
 ]
 
