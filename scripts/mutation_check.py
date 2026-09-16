@@ -272,8 +272,8 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "X4 前缀规则加回词边界（粘连形态漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",',
-        'rf"(\\b{_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",',
+        'rf"((?:[{_BODY_CHAR_CLASS}]|{_ENCODED_SEPARATOR_ALTERNATIVES}){{3,}})",',
+        'rf"((?:[A-Za-z0-9_\\-]|%2[dD]){{3,}})",',
         ["tests/test_security.py"],
     ),
     (
@@ -354,8 +354,8 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "X15 本体字符类退回 ASCII（分隔符出现在本体内部时截断 → 漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",',
-        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\\-]|%2[dD]){{3,}})",',
+        'rf"((?:[{_BODY_CHAR_CLASS}]|{_ENCODED_SEPARATOR_ALTERNATIVES}){{3,}})",',
+        'rf"((?:[A-Za-z0-9_\\-]){{3,}})",',
         ["tests/test_security.py"],
     ),
     (
@@ -373,10 +373,10 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         ["tests/test_security.py"],
     ),
     (
-        "X18 _separator_is_dash 不认 %2D（url 编码分隔的粘连形态漏掩）",
+        "X18 分隔符不做百分号解码（编码形态的粘连密钥漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        '    return separator in _DASH_SEPARATORS or separator in ("%2D", "%2d")',
-        "    return separator in _DASH_SEPARATORS",
+        "    return unquote(separator) in _DASH_SEPARATORS",
+        "    return False",
         ["tests/test_security.py"],
     ),
 ]
