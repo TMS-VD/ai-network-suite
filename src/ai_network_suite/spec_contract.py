@@ -39,7 +39,6 @@ LLM 返回的 JSON 不可信。对抗式复核（缺陷 B-2 / B-3 / B-4 / B-7）
 
 from __future__ import annotations
 
-import contextlib
 import re
 from typing import Any, NoReturn
 
@@ -63,6 +62,25 @@ class SpecValidationError(ValueError):
 #: 设备名长度上限：真实设备名远短于此，超长名字只会带来下游（导出文件名、
 #: CPT 名称字段）的麻烦，因此在校验层直接拒绝。
 _MAX_DEVICE_NAME = 128
+
+#: XML 1.0 **无法表示**的字符：C0 里除 ``\t``/``\n``/``\r`` 之外的全部控制字符、
+#: ``\x7f``-``\x9f``（DEL 与 C1）、孤立代理项、``U+FFFE``/``U+FFFF``。
+#:
+#: 为什么必须在规格层拦下（第三轮复核 A8）：``ElementTree`` 会**照原样**把
+#: ``\x00``/``\x0b``/``\x1f`` 写进文件，产物在磁盘上"生成成功"，但 CPT/任何
+#: XML 解析器都读不回来（``not well-formed``）——错误被推迟到用户打开文件那一刻。
+#: XML 无法用字符引用表示这些码位，因此只能拒绝，不能转义。
+_XML_ILLEGAL_RE = re.compile(
+    "[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x84\x86-\x9f\ud800-\udfff\ufffe\uffff]"
+)
+
+
+def _xml_illegal_char(text: str) -> str | None:
+    """返回文本里第一个 XML 非法字符（用于拼出可定位的中文错误），无则 ``None``。"""
+    hit = _XML_ILLEGAL_RE.search(text)
+    if hit is None:
+        return None
+    return f"U+{ord(hit.group()):04X}"
 
 
 def _fail(message: str) -> NoReturn:
@@ -114,6 +132,12 @@ def validate_spec(
         if len(key) > _MAX_DEVICE_NAME:
             # 超长设备名既没有现实意义，又会让导出文件名/CPT 名称字段出问题
             _fail(f"devices[{i}] 的名称过长（{len(key)} 字符，上限 {_MAX_DEVICE_NAME}）")
+        bad = _xml_illegal_char(key)
+        if bad is not None:
+            _fail(
+                f"devices[{i}] 的名称含 XML 非法字符（{bad}）："
+                "XML 1.0 无法表示该码位，写进 .pkt 后 CPT 将无法打开"
+            )
         if key in first_index:
             # 重名会让"按名查表"的布局/连线静默丢设备（对抗式复核 B-7），必须拦下
             _fail(f"devices[{i}] 的名称 {key!r} 与 devices[{first_index[key]}] 重复")
@@ -125,6 +149,24 @@ def validate_spec(
         model = dev.get("model")
         if model is not None and not isinstance(model, str):
             _fail(f"devices[{i}]（{key}）的 model 必须是字符串或省略")
+        # type / model / config 同样会被写进 XML（ENGINE/TYPE 属性与 RUNNINGCONFIG/LINE）
+        for field_name in ("type", "model"):
+            value = dev.get(field_name)
+            if isinstance(value, str):
+                bad = _xml_illegal_char(value)
+                if bad is not None:
+                    _fail(f"devices[{i}]（{key}）的 {field_name} 含 XML 非法字符（{bad}）")
+        config_lines = dev.get("config")
+        if isinstance(config_lines, list):
+            for j, line in enumerate(config_lines):
+                if isinstance(line, str):
+                    bad = _xml_illegal_char(line)
+                    if bad is not None:
+                        _fail(
+                            f"devices[{i}]（{key}）的 config[{j}] 含 XML 非法字符"
+                            f"（{bad}）：该行会被原样写进 running-config，"
+                            "而 XML 无法表示该码位"
+                        )
 
     links = spec.get("links")
     if links is None and "links" in spec:
@@ -204,9 +246,19 @@ def find_self_loops(spec: dict[str, Any]) -> list[str]:
     return found
 
 
-#: 端口名等价归一化用的正则（交换机带槽位号 / 主机只有端口号两种形态）
-_PORT_ALIAS_RE = re.compile(r"^\s*(?:fa|fastethernet)\s*0\s*/\s*(\d+)\s*$", re.IGNORECASE)
-_HOST_PORT_RE = re.compile(r"^\s*(?:fa|fastethernet)\s*(\d+)\s*$", re.IGNORECASE)
+#: 端口名等价归一化用的正则（交换机带槽位号 / 主机只有端口号两种形态）。
+#:
+#: * 别名覆盖 ``FastEthernet`` / ``Fast Ethernet`` / ``Fa`` / ``Fa0`` / ``f0``
+#:   ——第三轮复核 A15 实测 ``f0/1``、``Fast Ethernet0/1``、``Fa0/1\u200b``
+#:   都曾绕过查重，让两条链路写进同一个物理口；
+#: * 数字部分限长 ``{1,4}``：端口号不可能是五位以上，而 CPython 3.10 的 ``int()``
+#:   对超长数字是超二次方开销（第三轮复核 A4：``int("9"*4M)`` 空转数十秒且持 GIL）。
+#:   限长让"超大数字"直接落到兜底分支，不需要额外的位数预检。
+_PORT_ALIAS_RE = re.compile(r"^\s*(?:f|fa|fast\s*ethernet)\s*0\s*/\s*(\d{1,4})\s*$", re.IGNORECASE)
+_HOST_PORT_RE = re.compile(r"^\s*(?:f|fa|fast\s*ethernet)\s*(\d{1,4})\s*$", re.IGNORECASE)
+
+#: 零宽字符：``str.strip()`` 与 ``\s`` 都不认它，但粘贴端口名时常混进来
+_ZERO_WIDTH = "\u200b\u200c\u200d\ufeff\u2060"
 
 
 def normalize_port(port: object) -> str:
@@ -214,14 +266,18 @@ def normalize_port(port: object) -> str:
     if not isinstance(port, str):
         return ""
     text = port.strip()
+    for ch in _ZERO_WIDTH:
+        text = text.replace(ch, "")
+    text = text.strip()
     if not text:
         return ""
-    with contextlib.suppress(ValueError):
-        m = _PORT_ALIAS_RE.match(text)
-        if m is not None:
-            return f"FastEthernet0/{int(m.group(1))}"
-        m = _HOST_PORT_RE.match(text)
-        if m is not None:
-            return f"FastEthernet{int(m.group(1))}"
-    # 其它形式（Serial0/0/0、GigabitEthernet0/1 …）：只做大小写与空白归一，避免误判
-    return text.replace(" ", "").lower()
+    m = _PORT_ALIAS_RE.match(text)
+    if m is not None:
+        return f"FastEthernet0/{int(m.group(1))}"
+    m = _HOST_PORT_RE.match(text)
+    if m is not None:
+        return f"FastEthernet{int(m.group(1))}"
+    # 其它形式（Serial0/0/0、GigabitEthernet0/1 …）：只做大小写与空白归一，避免误判。
+    # 注意要用正则压掉全部 Unicode 空白（``\xa0``/``\u3000`` 等），
+    # 否则 "GigabitEthernet 0/1" 与 "GigabitEthernet0/1" 会被当成两个端口。
+    return re.sub(r"\s+", "", text).lower()

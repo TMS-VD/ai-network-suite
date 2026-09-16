@@ -191,7 +191,13 @@ def sanitize_topology(spec: dict[str, Any]) -> dict[str, Any]:
             (link.get("dst"), link.get("dst_port")),
         ):
             if end in used_ports and isinstance(port, str) and port.strip():
-                used_ports[end].add(port.strip())
+                # 必须存**归一化**端口（第三轮复核 A14）：分配器按
+                # ``FastEthernet0/2`` 这样的字面量比较，若这里存的是原文
+                # （``FastEthernet0/02``、``f0/2``、``Fa 0/2``），分配器就会把
+                # 已经占用的物理口再分配一次，"绝不返回已占用端口"的承诺失效，
+                # 告警还会自相矛盾（"已改接到 SW1 的 FastEthernet0/2"，
+                # 而 SW1 的 FastEthernet0/02 本就占着）。
+                used_ports[end].add(spec_contract.normalize_port(port) or port.strip())
 
     def allocate(candidates: list[str], host: str) -> tuple[str, str]:
         """在候选交换机里找一台有空闲端口的，返回 ``(交换机, 端口)``。

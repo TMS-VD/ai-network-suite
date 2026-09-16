@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-422-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-444-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -227,7 +227,7 @@ You can verify that the program itself works without any API key, using offline 
 
 ```powershell
 .\.venv\Scripts\python main.py --offline --input "两台PC连到交换机，划分VLAN 10"
-.\dist\NetConfigSuite.exe --selftest
+(Start-Process .\dist\NetConfigSuite.exe -ArgumentList --selftest -PassThru -Wait).ExitCode
 ```
 
 ---
@@ -334,7 +334,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # compat fixture: synthetic topology in a real encrypted .pkt
-├── tests/                         # 422 tests
+├── tests/                         # 444 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -404,7 +404,7 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 422 tests pass · overall coverage 87% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 444 tests pass · overall coverage 87% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
@@ -439,9 +439,12 @@ can be generated. To add a model (ASA firewall, printer, wireless controller, �
 
 ### The generated `.pkt` will not open in CPT
 
-1. Confirm the artifact itself is healthy: `.\dist\NetConfigSuite.exe --selftest`
-   (a non-zero exit means the packaged build is at fault — please include the full output
-   in your issue).
+1. Confirm the artifact itself is healthy:
+   `(Start-Process .\dist\NetConfigSuite.exe -ArgumentList --selftest -PassThru -Wait).ExitCode`
+   then read `dist\selftest.txt` (a non-zero exit means the packaged build is at fault —
+   please include the full output in your issue). Note that a plain
+   `& .\dist\NetConfigSuite.exe --selftest` returns immediately with no output, because the
+   exe is a GUI-subsystem build (`console=False`) that PowerShell does not wait for.
 2. Confirm your CPT version is **8.2.x**; newer CPT builds may not read 8.2.0 files.
 3. An *Incompatible* message usually means an unverified format value was used — please
    include your request text and the exact steps.
@@ -473,7 +476,7 @@ can be generated. To add a model (ASA firewall, printer, wireless controller, �
 
 ```powershell
 .\.venv\Scripts\python main.py --offline --input "两台PC连到交换机，划分VLAN 10"
-.\dist\NetConfigSuite.exe --selftest
+(Start-Process .\dist\NetConfigSuite.exe -ArgumentList --selftest -PassThru -Wait).ExitCode
 ```
 
 ### Where are the logs?

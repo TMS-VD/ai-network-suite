@@ -594,6 +594,28 @@ class TestFixPort(unittest.TestCase):
         self.assertEqual(port, "FastEthernet0/1")
         self.assertLess(elapsed, 1.0, f"超长数字串处理耗时 {elapsed:.2f}s（应快速拒绝）")
 
+    def test_digit_precheck_threshold_is_exactly_three_digits(self):
+        """位数预检的阈值是 3 位（第三轮复核 N4）。
+
+        变异实测：阈值从 ``> 3`` 放宽到 ``> 30`` 时全套测试仍然全绿——现有用例
+        只用 6 位（``/99``）与 40 万位两个极端，中间的 4~30 位没人管。阈值语义
+        必须是"最多 3 位才进 int()"：4 位就已经不是合法端口号。
+        """
+        # 3 位以内仍走"数值截断"分支：/999 → /24
+        port, note = nlp_parser._fix_port("switch", "FastEthernet0/999")
+        self.assertEqual(port, "FastEthernet0/24")
+        self.assertIsNotNone(note)
+        # 4 位及以上走"超长即拒绝"分支：直接给默认端口，而不是截断成 /24
+        for digits in ("9999", "9" * 20):
+            with self.subTest(digits=digits):
+                port, note = nlp_parser._fix_port("switch", f"FastEthernet0/{digits}")
+                self.assertEqual(
+                    port,
+                    "FastEthernet0/1",
+                    f"{len(digits)} 位端口号未被位数预检拦下（被截断成了 {port}）",
+                )
+                self.assertIn("超出范围", note or "")
+
     def test_valid_ports_pass_through(self):
         for port in ("FastEthernet0/1", "FastEthernet0/24"):
             with self.subTest(port=port):

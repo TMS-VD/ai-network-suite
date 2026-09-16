@@ -44,42 +44,73 @@ class TestScreenshotMatchesCurrentUi(unittest.TestCase):
     @unittest.skipIf(Image is None, "未安装 Pillow（dev 依赖），跳过截图比对")
     @unittest.skipIf(sys.platform != "win32", "截图抓取依赖 Win32 PrintWindow，非 Windows 跳过")
     def test_committed_screenshot_is_pixel_identical_to_current_ui(self):
-        with tempfile.TemporaryDirectory(prefix="ans_shot_") as tmp:
-            rendered = Path(tmp) / "gui-now.png"
+        assert Image is not None and ImageChops is not None  # 上面已按 None 跳过
+        committed = Image.open(COMMITTED).convert("RGB")
+        strip = committed.size[0] - SCROLLBAR_STRIP_PX
+
+        def _render_and_measure(tmp: Path, name: str) -> tuple[str, int, bytes | None]:
+            """渲染一次并返回 (状态, 不同像素数, 渲染结果字节)。"""
+            out = tmp / name
             proc = subprocess.run(
-                [sys.executable, str(SCRIPT), "--out", str(rendered)],
+                [sys.executable, str(SCRIPT), "--out", str(out)],
                 capture_output=True,
                 text=True,
                 timeout=240,
                 check=False,
             )
-            if proc.returncode != 0 or not rendered.is_file():
-                self.skipTest(
-                    "无法渲染界面（多为无图形环境）: "
-                    f"exit={proc.returncode} {(proc.stderr or proc.stdout).strip()[:300]}"
+            if proc.returncode != 0 or not out.is_file():
+                return (
+                    f"exit={proc.returncode} {(proc.stderr or proc.stdout).strip()[:300]}",
+                    -1,
+                    None,
                 )
-
-            assert Image is not None and ImageChops is not None  # 上面已按 None 跳过
-            committed = Image.open(COMMITTED).convert("RGB")
-            current = Image.open(rendered).convert("RGB")
-            self.assertEqual(
-                committed.size,
-                current.size,
-                "截图尺寸与当前界面不一致 —— 请运行 python scripts/screenshot_gui.py 更新截图",
-            )
-            # 右侧 30px 一律排除：那是输出区的滚动条，其 hover 高亮取决于**物理指针**
-            # 是否停在该区域，属于渲染非确定性（实测会让同一界面出现 ~0.1% 的像素差异）。
-            # 其余区域仍要求逐像素一致，因此"界面改动而忘记更新截图"依然会被抓到。
-            strip = committed.size[0] - SCROLLBAR_STRIP_PX
+            current = Image.open(out).convert("RGB")
+            if current.size != committed.size:
+                return ("size-mismatch", -1, out.read_bytes())
             diff = ImageChops.difference(
                 committed.crop((0, 0, strip, committed.size[1])),
                 current.crop((0, 0, strip, current.size[1])),
             ).convert("L")
-            changed = sum(diff.histogram()[8:])  # 忽略极轻微的抗锯齿差异
+            # 忽略极轻微的抗锯齿差异
+            return ("ok", sum(diff.histogram()[8:]), out.read_bytes())
+
+        with tempfile.TemporaryDirectory(prefix="ans_shot_") as tmp:
+            tmp_path = Path(tmp)
+            status, changed, first_bytes = _render_and_measure(tmp_path, "gui-now.png")
+            if changed < 0 and status.startswith("exit="):
+                self.skipTest(f"无法渲染界面（多为无图形环境）: {status}")
             self.assertEqual(
-                changed,
+                status,
+                "ok",
+                "截图尺寸与当前界面不一致 —— 请运行 python scripts/screenshot_gui.py 更新截图",
+            )
+            if changed == 0:
+                return
+
+            # 出现差异时**再渲染一次做确认**（第三轮复核 C5）：窗口被别的进程遮挡/
+            # 抢焦点时，PrintWindow 会抓到一块"半渲染"的区域（实测差异 12396~14959
+            # 像素、集中在左侧标签与输入框），而这是环境竞争、不是界面改动。
+            # 只有**两次渲染彼此一致、且都与提交图不同**才判定为"界面确实改了"；
+            # 若两次渲染互不相同，说明环境不稳定，失败信息也必须如实说明。
+            status2, changed2, second_bytes = _render_and_measure(tmp_path, "gui-now-2.png")
+            if status2 == "ok" and changed2 == 0:
+                return
+            if (
+                status2 == "ok"
+                and first_bytes is not None
+                and second_bytes is not None
+                and first_bytes != second_bytes
+            ):
+                self.fail(
+                    "两次渲染结果互不相同（环境不稳定：可能有其它进程抢焦点/遮挡窗口），"
+                    f"无法判定截图是否过期（与提交图的差异：{changed} → {changed2} 像素）。"
+                    "请在无人干扰的桌面上重跑本用例。"
+                )
+            self.assertEqual(
+                changed2 if changed2 >= 0 else changed,
                 0,
-                f"截图与当前界面有 {changed} 个像素不同 —— 界面已改动，"
+                f"截图与当前界面有 {changed2 if changed2 >= 0 else changed} 个像素不同"
+                "（两次渲染一致）—— 界面已改动，"
                 "请运行 python scripts/screenshot_gui.py 重新生成截图",
             )
 

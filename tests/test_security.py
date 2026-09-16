@@ -117,6 +117,36 @@ def _pack_pkt(payload: bytes) -> bytes:
     return obf_stage1(encrypt_pkt(obf_stage2(compress_qt(payload))))
 
 
+def _pack_raw_blob(blob: bytes) -> bytes:
+    """把**已构造好的** ``4 字节长度 + zlib 流`` 载荷加密成合法容器（不压缩）。
+
+    用于构造"头部声明撒谎"的样本：容器本身合法，内部结构由调用方给定。
+    """
+    from ai_network_suite._vendor import load_crypto
+
+    _decrypt, _compress_qt, obf_stage2, encrypt_pkt, obf_stage1 = load_crypto()
+    return obf_stage1(encrypt_pkt(obf_stage2(blob)))
+
+
+def _pack_pkt_with_incomplete_stream(declared: int, partial: bytes) -> bytes:
+    """构造"头部声明完整、实际压缩流未结束"的合法容器（第三轮复核 A13 用）。
+
+    qCompress 的布局是 ``4 字节大端长度 + zlib 流``。这里用 ``Z_SYNC_FLUSH``
+    写出一个**没有结束标记**的 zlib 流，并把头部长度写成完整的 ``declared``：
+    容器本身合法（EAX 标签是对真实字节算的），但解压出来的字节数少于声明值。
+    """
+    import struct
+    import zlib as _zlib
+
+    from ai_network_suite._vendor import load_crypto
+
+    compressor = _zlib.compressobj()
+    body = compressor.compress(partial) + compressor.flush(_zlib.Z_SYNC_FLUSH)
+    blob = struct.pack(">I", declared) + body
+    _decrypt, _compress_qt, obf_stage2, encrypt_pkt, obf_stage1 = load_crypto()
+    return obf_stage1(encrypt_pkt(obf_stage2(blob)))
+
+
 class TestPktDecompressionBomb(unittest.TestCase):
     """`.pkt` 是"压缩+加密"容器，必须防解压炸弹（第二轮复核 A3）。
 
@@ -167,6 +197,48 @@ class TestPktDecompressionBomb(unittest.TestCase):
             with self.subTest(size=len(blob)), self.assertRaises(ValueError):
                 pkt_crypto.decrypt_pkt_bytes(blob)
 
+    def test_length_boundary_and_missing_header_are_explicit_value_errors(self):
+        """两条"短输入"检查必须给出自己的 ValueError（第三轮复核 P6/P7）。
+
+        变异实测：把 ``<= 16`` 放宽成 ``< 16``、或取消 ``len(blob) < 4`` 的头部检查，
+        全套测试仍然全绿——因为下游的 ``struct.error`` / EAX 异常恰好也是"抛异常"。
+        这里断言**错误类型与消息**，让这两条守卫各自有防线。
+        """
+        # 恰好 16 字节：必须由"长度不足以包含 EAX tag"这条守卫拦下
+        with self.assertRaises(ValueError) as ctx:
+            pkt_crypto.decrypt_pkt_bytes(b"x" * 16)
+        self.assertIn("长度不足", str(ctx.exception))
+
+        # 解密后不足 4 字节（头部长度字段缺失）：必须是 ValueError 而不是 struct.error。
+        # 用桩替换 vendored 原语，直接构造"解密后只有 0/2 字节"的中间态——
+        # 真实容器受混淆层填充影响，无法从外部把 blob 压到 4 字节以下。
+        class _FakeEax:
+            def __init__(self, _cipher):
+                pass
+
+            def decrypt(self, *, nonce, ciphertext, tag):
+                return b""
+
+        class _FakeTwofish:
+            def __init__(self, _key):
+                pass
+
+            def encrypt(self, data: bytes) -> bytes:
+                return data
+
+        def _identity(data: bytes) -> bytes:
+            return data
+
+        with mock.patch.object(
+            pkt_crypto,
+            "load_crypto_parts",
+            return_value=(_identity, _identity, None, _FakeEax, _FakeTwofish),
+        ):
+            for blob in (b"\x00\x00", b""):
+                with self.assertRaises(ValueError, msg=f"blob={blob!r}") as inner:
+                    pkt_crypto.decrypt_pkt_bytes(b"y" * 32)
+                self.assertIn("头部长度字段", str(inner.exception))
+
     def test_oversized_input_file_is_rejected(self):
         with tempfile.TemporaryDirectory(prefix="ans_test_sec_") as d:
             p = Path(d) / "huge.pkt"
@@ -174,6 +246,96 @@ class TestPktDecompressionBomb(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 topology_reader.decrypt_pkt_to_xml(str(p))
             self.assertIn("过大", str(ctx.exception))
+
+    def test_truncated_stream_is_not_silently_accepted(self):
+        """压缩流未结束时必须报错，而不是返回部分数据（第三轮复核 A13）。
+
+        ``zlib.decompressobj().decompress(data, max_length)`` 在 ``max_length``
+        用尽而流未结束时**静默返回部分数据**；若不检查 ``eof``/``unconsumed_tail``，
+        损坏文件会被当成合法拓扑，且与"与 vendored 逐字节一致"的声明矛盾。
+        """
+        payload = b"<PACKETTRACER5>" + b"A" * 50_000 + b"</PACKETTRACER5>"
+        lying = _pack_pkt_with_incomplete_stream(len(payload), payload)
+        with self.assertRaises(ValueError) as ctx:
+            pkt_crypto.decrypt_pkt_bytes(lying)
+        self.assertIn("损坏", str(ctx.exception))
+        # 声明 1024 字节、实际能展开几十 KB 的"说谎头部"同样必须被拒
+        big = b"B" * 200_000
+        lying_big = _pack_pkt_with_incomplete_stream(1024, big)
+        with self.assertRaises(ValueError):
+            pkt_crypto.decrypt_pkt_bytes(lying_big)
+
+    def test_bounded_decompress_really_passes_max_length(self):
+        """有界解压必须**真的**把 ``max_length`` 传下去（第三轮复核 C1）。
+
+        为什么需要结构断言：删掉 ``max_length`` 参数后，行为上只会"多花内存/时间"，
+        任何基于结果的用例都仍然通过——于是这道唯一的实质防线可以静默消失
+        （复核者实测：删掉后 402 项测试全绿）。这里用探针记录真实调用参数。
+        """
+        real_decompressobj = pkt_crypto.zlib.decompressobj
+        recorded: list[object] = []
+
+        class _Spy:
+            def __init__(self) -> None:
+                self._inner = real_decompressobj()
+
+            def decompress(self, data: bytes, max_length: int = 0):
+                recorded.append(max_length)
+                return self._inner.decompress(data, max_length)
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        payload = b"<a>ok</a>" * 100
+        with mock.patch.object(pkt_crypto.zlib, "decompressobj", _Spy):
+            self.assertEqual(pkt_crypto.decrypt_pkt_bytes(_pack_pkt(payload)), payload.decode())
+        self.assertEqual(
+            recorded,
+            [len(payload)],
+            "有界解压必须把头部声明的长度作为 max_length 传给 zlib（否则防线形同虚设）",
+        )
+
+    def test_decompression_limit_is_a_sane_value(self):
+        """解压上限本身要有防线（第三轮复核 C2）：把常量抬到 1<<62 时不得全绿。"""
+        self.assertLessEqual(
+            pkt_crypto._MAX_DECOMPRESSED_BYTES,
+            1024 * 1024 * 1024,
+            "解压上限被抬得过大，等于没有防线（内存可被单文件吃光）",
+        )
+        self.assertGreaterEqual(
+            pkt_crypto._MAX_DECOMPRESSED_BYTES,
+            8 * 1024 * 1024,
+            "上限过小会把正常拓扑文件误判为炸弹",
+        )
+        # 声明值刚超过上限即拒（边界必须是真的在比较，而不是永不触发）
+        blob = pkt_crypto.struct.pack(">I", pkt_crypto._MAX_DECOMPRESSED_BYTES + 1)
+        fake = _pack_raw_blob(blob + b"\x00" * 32)
+        with self.assertRaises(ValueError) as ctx:
+            pkt_crypto.decrypt_pkt_bytes(fake)
+        self.assertIn("解压体积异常", str(ctx.exception))
+
+    def test_all_pkt_entry_points_share_the_size_limit(self):
+        """``.pkt`` 的**每个**入口都必须先做体积预检（第三轮复核 A3）。
+
+        原先只有 ``topology_reader`` 检查：``verify_pkt`` 与
+        ``export_device_templates``（``collect_templates.py`` CLI 可达）
+        对同一个 64 MB+1 的文件会一路解密下去（实测 40 s 仍在跑）。
+        """
+        from ai_network_suite import topology_builder
+
+        with tempfile.TemporaryDirectory(prefix="ans_test_sec_") as d:
+            p = Path(d) / "huge.pkt"
+            p.write_bytes(b"\x00" * (pkt_crypto.MAX_PKT_FILE_BYTES + 1))
+            with self.assertRaises(ValueError) as ctx1:
+                topology_builder.verify_pkt(str(p))
+            self.assertIn("过大", str(ctx1.exception))
+            with self.assertRaises(ValueError) as ctx2:
+                topology_builder.export_device_templates(str(p), out_dir=str(Path(d) / "tpl"))
+            self.assertIn("过大", str(ctx2.exception))
+            # 三个入口共用同一个上限数字，避免"三套阈值漂移"
+            self.assertEqual(
+                topology_reader._MAX_TOPOLOGY_FILE_BYTES, pkt_crypto.MAX_PKT_FILE_BYTES
+            )
 
 
 class TestSecretRedaction(unittest.TestCase):
@@ -196,6 +358,82 @@ class TestSecretRedaction(unittest.TestCase):
 
     def test_empty_input(self):
         self.assertEqual(logging_setup.redact(""), "")
+
+    def test_masks_secret_tail_after_a_split(self):
+        """密钥里混进空格/换行时，掩码不得只盖住前半段（第三轮复核 A1）。
+
+        token 字符集必须排除空白（否则会把结构化日志的收尾一起吃掉），
+        于是 ``sk-AAAA SUPERSECRETKEYMATERIAL9876`` 原先只掩到空格为止，
+        后半段原样进 GUI/CLI/日志。
+        """
+        for text in (
+            "api_key=sk-AAAA SUPERSECRETKEYMATERIAL9876",
+            "Authorization: Bearer sk-AAAA SUPERSECRETKEYMATERIAL9876",
+            "sk-\nABCDEF123456",
+            "sk- ABCDEF123456",
+            "api_key%3Dsk-ABCDEF123456",
+        ):
+            with self.subTest(text=text):
+                out = logging_setup.redact(text)
+                self.assertNotIn("SUPERSECRETKEYMATERIAL9876", out)
+                self.assertNotIn("ABCDEF123456", out)
+                self.assertIn("***", out)
+
+    def test_does_not_eat_ordinary_prose_after_a_mask(self):
+        """掩码的"尾巴兜底"不能把普通英文句子一起掩掉（可读性约束）。"""
+        out = logging_setup.redact("Bearer *** response is invalid")
+        self.assertEqual(out, "Bearer *** response is invalid")
+
+    def test_rejects_keys_that_would_raise_unicode_encode_error(self):
+        """控制字符/空白/非 latin-1 的 Key 必须**提前**拦下（第三轮复核 A2）。
+
+        ``requests`` 对这些 Key 会抛 ``UnicodeEncodeError``——它不是
+        ``RequestException``，会逃出 :func:`nlp_parser._post_with_retry` 的收敛，
+        用户看到的是英文 codec 裸异常；而 ``\\x1c`` 这类控制字符会被 urllib3
+        原样发到线上（它只校验首部空白与 CR/LF）。
+        """
+        from ai_network_suite import nlp_parser
+
+        for bad in ("sk-a\u2028b", "sk-a\u3000b", "sk-a\x1cb", "sk-a b", "sk-a\x85b", "密钥"):
+            with self.subTest(key=repr(bad)), self.assertRaises(RuntimeError):
+                nlp_parser._validate_api_key(bad)
+        self.assertEqual(nlp_parser._validate_api_key("sk-ok-123"), "sk-ok-123")
+
+    def test_api_base_credential_never_reaches_the_error_text(self):
+        """``api_base`` 里的凭据必须在拼 URL 前剥离（第三轮复核 A1）。
+
+        真实通道：``nlp_parser._chat`` 用用户可编辑的 ``api_base`` 拼地址，
+        URL 不可解析时 ``requests`` 会把**原始串**回显进异常，而该异常会进
+        GUI 输出框、CLI stdout 与日志文件。
+
+        这里用 ``requests.post`` 的桩模拟"回显 URL"这一真实行为（而不是真的去
+        连网——那会走 4 次退避重试、让单个用例跑几十秒）。
+        """
+        import requests
+
+        from ai_network_suite import nlp_parser
+
+        def _echo_url(url, **_kwargs):
+            raise requests.exceptions.InvalidURL(f"Invalid URL {url!r}: No host supplied")
+
+        leaked = "SUPERSECRETKEYMATERIAL9876"
+        for bad_base in (
+            f"api_key=sk-AAAA {leaked}",
+            f"https://host/v1?api_key=sk-AAAA-{leaked}",
+            f"https://user:{leaked}@host/v1",
+        ):
+            with self.subTest(api_base=bad_base):
+                cfg = {"api_base": bad_base, "api_key": "sk-ok", "model": "m"}
+                with (
+                    mock.patch.object(nlp_parser.requests, "post", side_effect=_echo_url),
+                    self.assertRaises(RuntimeError) as ctx,
+                ):
+                    nlp_parser._chat([{"role": "user", "content": "hi"}], cfg, 5)
+                message = str(ctx.exception)
+                self.assertNotIn(leaked, message, "凭据被回显进了错误文本")
+                self.assertNotIn("sk-AAAA", message)
+                # 无论走哪个分支，错误文本都必须经得起"直接给用户看"
+                self.assertEqual(message, logging_setup.redact(message))
 
 
 class TestRoleKeywordsExtended(unittest.TestCase):

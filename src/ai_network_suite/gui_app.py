@@ -65,6 +65,30 @@ def _safe_filename(name: str, fallback: str = "device") -> str:
     return (cleaned or fallback)[:_MAX_FILENAME_STEM]
 
 
+def _dedupe_stem(stem: str, used: set[str]) -> str:
+    """保证同一批导出里文件名主干**互不相同**（第三轮复核 A7）。
+
+    消毒/截断会把不同设备名映射成同一个主干（``PC/1`` 与 ``PC_1``、``///`` 与
+    ``***`` 都 → ``device``），而 ``open(..., "w")`` 会静默覆盖前一个文件——
+    用户看到"已导出 4 个文件"，磁盘上却只有 3 个。这里对重复主干追加 ``-2``/``-3``
+    序号；``used`` 由调用方在整批导出期间复用。
+    """
+    if stem not in used:
+        used.add(stem)
+        return stem
+    index = 2
+    while True:
+        suffix = f"-{index}"
+        base = stem
+        if len(base) + len(suffix) > _MAX_FILENAME_STEM:
+            base = stem[: _MAX_FILENAME_STEM - len(suffix)]
+        candidate = f"{base}{suffix}"
+        if candidate not in used:
+            used.add(candidate)
+            return candidate
+        index += 1
+
+
 #: 文件名主干长度上限（保留扩展名与序号的空间）
 _MAX_FILENAME_STEM = 100
 
@@ -706,10 +730,16 @@ class NetConfigGenApp:
             return
         exported = 0
         failed: list[str] = []
+        # 文件名去重（第三轮复核 A7）：消毒与截断会把不同设备名映射到同一个主干
+        # （`PC/1` 与 `PC_1`、`///` 与 `***` 都 → `device`、超长名截断后相撞），
+        # 而原实现对同名文件**静默覆盖**——磁盘上少一个文件，状态栏却仍报
+        # "已导出 N 个文件"，用户以为配置齐了。这里改为追加 `-2`/`-3` 序号。
+        used_stems: set[str] = set()
         for dev in self.last_cfg_result["devices"]:
             # 设备名来自 LLM 输出，必须消毒后再拼路径：否则形如 "..\\x" 的名字
             # 可以写到用户所选目录之外（评估缺陷 F-17/REQ-D-10）。
             safe = _safe_filename(str(dev.get("name", "")))
+            safe = _dedupe_stem(safe, used_stems)
             content = "\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)"
             try:
                 with open(os.path.join(out_dir, f"{safe}.txt"), "w", encoding="utf-8") as f:
@@ -789,6 +819,10 @@ class NetConfigGenApp:
                                 self.model_var.set(models[0])
                             self.status_var.set(f"✓ 已刷新模型列表（{len(models)} 个）")
                     elif kind == "model_err":
+                        # 失败路径同样要解除闩锁（第三轮复核 A6：原先只有成功分支
+                        # `models` 复位，一次失败后按钮永久失效——Ollama 没启动时
+                        # 这是最常见的状态，"刷新模型"从此按不动）
+                        self._refreshing_models = False
                         self.status_var.set(f"拉取模型列表失败: {_redact_out(item[1])}")
                     else:
                         raise ValueError(f"未知的消息类型: {kind!r}")

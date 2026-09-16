@@ -189,6 +189,85 @@ class TestGuiSafety(_AppTestCase):
         self.assertLessEqual(len(safe), gui_app._MAX_FILENAME_STEM)
         self.assertTrue(safe)
 
+    def test_safe_filename_result_is_really_writable(self):
+        """不只断言"小于常量"——真的把它落到文件系统上（第三轮复核 G4）。
+
+        原用例只写 ``assertLessEqual(len(safe), _MAX_FILENAME_STEM)``，属于**自指**
+        断言：把常量改成 100000 它照样通过，而超长名字在 Windows 上会让
+        ``open`` 抛 ``OSError Errno 22``（正是第二轮 A16 修的那个坑）。
+        这里同时钉住"低于操作系统上限"与"确实写得进去"。
+        """
+        with tempfile.TemporaryDirectory(prefix="ans_gui_name_") as d:
+            for name in ("A" * 300, "B" * 5000, "PC/" + "C" * 400):
+                safe = gui_app._safe_filename(name)
+                with self.subTest(length=len(name)):
+                    self.assertLessEqual(len(safe), 255, "文件名主干必须低于文件系统的单段上限")
+                    target = Path(d) / f"{safe}.txt"
+                    target.write_text("ok", encoding="utf-8")
+                    self.assertEqual(target.read_text(encoding="utf-8"), "ok")
+
+    def test_dedupe_stem_prevents_silent_overwrite(self):
+        """消毒后同名的主干必须各自成文件（第三轮复核 A7）。
+
+        真实场景：``PC/1`` 与 ``PC_1``、``///`` 与 ``***`` 都会消毒成同一个主干，
+        而 ``open(..., "w")`` 静默覆盖 → 状态栏报"已导出 4 个文件"，磁盘上只有 3 个。
+        """
+        used: set[str] = set()
+        stems = [
+            gui_app._dedupe_stem(gui_app._safe_filename(n), used)
+            for n in ("PC/1", "PC_1", "///", "***", "device")
+        ]
+        self.assertEqual(len(set(stems)), len(stems), f"主干出现重复: {stems}")
+        self.assertEqual(stems[0], "PC_1")
+        self.assertEqual(stems[2], "device")
+
+    def test_export_writes_one_file_per_device_even_with_colliding_names(self):
+        """同名消毒结果的设备必须各写一个文件（端到端版 A7 回归）。"""
+        self.app.last_cfg_result = {
+            "devices": [
+                {"name": "PC/1", "types": "pc", "config": ["hostname A"]},
+                {"name": "PC_1", "types": "pc", "config": ["hostname B"]},
+                {"name": "///", "types": "pc", "config": ["hostname C"]},
+                {"name": "***", "types": "pc", "config": ["hostname D"]},
+            ]
+        }
+        with tempfile.TemporaryDirectory(prefix="ans_gui_export_") as d:
+            with mock.patch.object(gui_app.filedialog, "askdirectory", return_value=d):
+                gui_app.NetConfigGenApp.export_configs(self.app)
+            files = sorted(p.name for p in Path(d).glob("*.txt"))
+        self.assertEqual(len(files), 4, f"应导出 4 个文件，实际 {files}")
+        self.assertEqual(len(set(files)), 4)
+        self.assertIn("PC_1.txt", files)
+        self.assertIn("PC_1-2.txt", files)
+        self.assertIn("device.txt", files)
+        self.assertIn("device-2.txt", files)
+
+    def test_output_area_min_height_has_an_absolute_anchor(self):
+        """输出区最小可用高度的阈值必须有绝对锚点（第三轮复核 G2）。
+
+        原用例断言 ``_MIN_OUT_TEXT_H - 1``（同比缩放），把常量改成 0 它照样通过——
+        于是"输出区被压成 4px"这个 A5 回归的防线可以被静默关闭
+        （CI 里的 GUI 冒烟又是 continue-on-error，不阻断）。
+        """
+        self.assertGreaterEqual(
+            gui_app._MIN_OUT_TEXT_H, 100, "输出区最小高度被设得过小，等于没有防线"
+        )
+        self.assertLessEqual(gui_app._MIN_OUT_TEXT_H, 400, "阈值过大反而会误判正常窗口")
+
+    def test_every_user_visible_sink_redacts(self):
+        """写进界面的文本必须过脱敏（第三轮复核 G1：``_redact_out`` 零测试）。"""
+        secret = "sk-abcdef123456"
+        for text in (
+            f"Authorization: Bearer {secret}",
+            f"api_key={secret}",
+            f"https://x/v1?api_key={secret}",
+        ):
+            with self.subTest(text=text):
+                out = gui_app._redact_out(text)
+                self.assertNotIn(secret, out, "GUI 输出区泄漏了密钥")
+                self.assertIn("***", out)
+        self.assertEqual(gui_app._redact_out(""), "")
+
     def test_export_loop_continues_after_one_failure(self):
         """单个设备导出失败不应中断其余设备（原实现直接 return）。"""
         self.app.last_cfg_result = {
@@ -223,6 +302,56 @@ class TestGuiSafety(_AppTestCase):
             gui_app.NetConfigGenApp.export_configs(self.app)
         self.assertEqual(len(written), 1, "另一个设备仍应被导出")
         err.assert_called_once()
+
+    def test_model_refresh_latch_is_released_on_failure(self):
+        """ "刷新模型"失败后按钮必须能再按（第三轮复核 A6/G6）。
+
+        原实现只在成功分支复位 ``_refreshing_models``，所以**一次失败**（Ollama
+        没启动是最常见的状态）就把按钮永久锁死：``_refresh_models`` 直接 return，
+        连线程都不再开。这条用例把两个分支都走一遍。
+        """
+        # 失败分支
+        self.app._refreshing_models = True
+        self.app.q.put(("model_err", "connection refused"))
+        gui_app.NetConfigGenApp._poll_queue(self.app)
+        self.assertFalse(self.app._refreshing_models, "model_err 分支未解除闩锁 → 按钮永久失效")
+        # 成功分支
+        self.app._refreshing_models = True
+        provider_id = self.app._current_provider_id()
+        self.app.q.put(("models", (provider_id, ["m1", "m2"])))
+        gui_app.NetConfigGenApp._poll_queue(self.app)
+        self.assertFalse(self.app._refreshing_models)
+
+    def test_refresh_models_starts_a_thread_after_a_failure(self):
+        """失败之后再次点击必须真的开线程（闩锁是可复位的，不只是变量为 False）。"""
+        self.app._refreshing_models = True
+        self.app.q.put(("model_err", "boom"))
+        gui_app.NetConfigGenApp._poll_queue(self.app)
+        provider = next(p for p in gui_app.api_providers.PROVIDERS.values() if p.get("dynamic"))
+        self.app.provider_var.set(provider["name"])
+        with mock.patch("ai_network_suite.gui_app.threading.Thread") as thr:
+            gui_app.NetConfigGenApp._refresh_models(self.app)
+        self.assertTrue(thr.called, "失败一次之后按钮仍开不出线程")
+        self.assertTrue(self.app._refreshing_models)
+
+    def test_worker_failure_of_any_baseexception_kind_still_releases_the_latch(self):
+        """worker 抛非 ``Exception``（如 ``SystemExit``）也必须解锁（第三轮复核 G5）。
+
+        ``except Exception`` 会漏掉 ``SystemExit``/``KeyboardInterrupt``，于是
+        "忙碌闩锁永不解除"，按钮永久禁用。这里直接跑真实 worker 方法，断言
+        队列里一定有一条 ``*_err`` 消息。
+        """
+        self.app._testing_connection = True
+        with mock.patch.object(
+            gui_app.api_providers, "models_for", side_effect=SystemExit("worker 自杀")
+        ):
+            gui_app.NetConfigGenApp._work_refresh_models(self.app, "ollama")
+        kind, payload = self.app.q.get_nowait()
+        self.assertEqual(kind, "model_err")
+        self.assertIn("SystemExit", payload, "非 Exception 的错误必须带类型名")
+        self.app.q.task_done()
+        gui_app.NetConfigGenApp._poll_queue(self.app)
+        self.assertFalse(self.app._refreshing_models)
 
     def test_layout_selector_maps_to_strategy(self):
         """界面下拉项应能映射回布局策略标识（REQ-C-12）。"""

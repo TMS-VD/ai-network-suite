@@ -47,6 +47,64 @@
 
 ---
 
+### Security
+
+- **密钥可能经 ``api_base`` 进入错误文本**：`api_base` 是用户可编辑字段，把凭据写在
+  查询串（`?api_key=…`）或 userinfo（`https://user:pass@host`）里时，URL 非法会让
+  `requests` 把**原始串**回显进异常，而该异常会进 GUI 输出框、CLI stdout 与日志。
+  现在在拼 URL **之前**剥离 userinfo 与凭据型查询参数；地址不是完整 http(s) 时给出
+  不含原文的中文错误（第三轮复核 A1）。
+- `redact()` 补两类漏网形态：前缀与密钥本体之间被空白/换行拆开（`sk-\nABCDEF123456`）、
+  以及掩码之后仍跟着的密钥尾巴（`Bearer sk-AAAA SUPERSECRET…`）；赋值形态同时认
+  URL 编码的 `%3D`。
+- API Key 预检从"6 个控制字符黑名单"改为"必须是无空白、无控制字符的可打印 latin-1"：
+  U+2028/U+3000 这类字符会让 `requests` 抛 `UnicodeEncodeError`（不是
+  `RequestException`，会逃出重试层的收敛），而 `\x1c`-`\x1f` 会被 urllib3 原样发到线上
+  （第三轮复核 A2）。
+- 解压上限（64 MB）从"只在 `topology_reader` 生效"收敛为 `pkt_crypto` 的公共检查，
+  覆盖 `verify_pkt` 与 `export_device_templates`（`collect_templates.py` CLI 可达）；
+  有界解压补 `eof`/`unconsumed_tail`/长度一致性校验，截断流不再静默返回部分数据
+  （第三轮复核 A3/A13）。
+
+### Changed
+
+- 设备 `type` 在进入规格时统一为 `strip().lower()` 的规范值（`has_template` 侧也做
+  防御性归一）：此前 `type="Switch"` 能通过校验、却因查不到模板被当成"缺模板"静默丢弃，
+  告警还把原因归错（第三轮复核 A5）。
+- `validate_spec` 拒绝设备名/型号/type/config 行里的 **XML 非法控制字符**（XML 1.0
+  无法表示这些码位，只能拒绝）；管线在写盘后新增**回读自校验**，不一致就删除产物并报错，
+  不再出现"报生成成功、给出 CPT 打不开的 .pkt"（第三轮复核 A8）。
+- 端口归一化覆盖 `f0/1`、`Fast Ethernet0/1`、`Fa0/1\u200b` 等形态，数字部分限长 4 位
+  （同时消除超长数字串的 `int()` 超二次方开销）；`sanitize_topology` 的已用端口集合
+  改为按归一化值比较，"绝不分配已占用端口"的承诺与实现对得上（第三轮复核 A14/A15/A4）。
+- `_mask_to_prefix` 加位数预检（巨型数字串不再冻结 GUI）。
+- 重试白名单排除 `SSLError`/`ProxyError`（重试无意义的永久性失败），并补 520/522/524/507
+  等网关临时错误。
+- GUI "刷新模型"失败分支同样解除忙碌闩锁（此前一次失败即永久失效）；
+  `setup_logging` 二次传入不同 `log_file` 改为显式报错，不再静默忽略；
+  `python -m ai_network_suite` 连位置参数也拦下（此前会静默开窗挂住）。
+- 导出配置时对消毒后重名的文件名追加 `-2`/`-3` 序号，不再静默覆盖丢文件。
+- 删除 `per-file-ignores "tests/*" = ["S101"]`：`select` 里没有任何 `S*` 规则，
+  这是**死配置**，只会让人误以为"测试里的 assert 已被显式放行"。
+
+### Docs
+
+- README（中英）把 `.\dist\NetConfigSuite.exe --selftest` 改为
+  `Start-Process … -PassThru -Wait` 写法并说明原因：exe 是 GUI 子系统产物
+  （`console=False`），PowerShell 不会等待它，直接调用会立刻返回、无输出、退出码为空。
+
+### Added（测试防线）
+
+- 补上第三轮复核点名的"声明无防线"缺口，每一项都有能杀死对应变异的用例：
+  有界解压**真的**传 `max_length`（探针断言调用参数）、解压上限是合理量级、
+  16 字节边界与头部缺失各自给出明确 `ValueError`、赋值形态 2–5 字符短值掩码、
+  API Key 的 `\t`/`\0`/`\x0b`/`\x0c` 预检、位数预检阈值恰为 3 位、
+  `_redact_out` 的脱敏、`_MIN_OUT_TEXT_H` 绝对锚点、`_safe_filename` 结果**真的可写盘**、
+  文件名去重端到端、闩锁在成功/失败/`BaseException` 三种路径都复位、
+  超长行（E501）棘轮、分模块覆盖率用例不得被 `skipTest` 静默放行。
+- 截图新鲜度用例增加"再渲染一次确认"：环境竞争造成的半渲染（复核实测 1/5 概率、
+  差异集中在左侧标签区）不再误报为"界面已改动"，两次渲染互不相同时也会如实说明是环境问题。
+
 ## [0.2.2] — 2026-09-15
 
 第三轮交付前对抗式复核（**三名独立审查者**分工：声明核对 / 门禁证伪 + 变异测试 /

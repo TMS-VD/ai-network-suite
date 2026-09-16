@@ -18,6 +18,8 @@ import os
 import random
 import re
 import time
+import unicodedata
+import urllib.parse
 from typing import Any
 
 import requests
@@ -242,22 +244,87 @@ def _misconfig_hints(cfg: dict[str, str]) -> list[str]:
     return hints
 
 
-#: API Key 中不允许出现的控制字符。
+#: API Key 中不允许出现的字符：全部 C0/C1 控制字符 + 空白。
 #: 为什么必须提前拦：``requests`` 在头值非法时会把**整个 Authorization 值**写进
 #: 异常文本（``Invalid leading whitespace, reserved character(s), or return
 #: character(s) in header value: 'Bearer sk-…\r\n…'``），而该文本会进入 GUI 输出框
 #: 与 CLI stdout —— 等于应用自己把 Key 打印给用户（对抗式复核 A2 实测）。
+#:
+#: 第三轮复核 A2 补充了两类漏网：
+#:
+#: * ``\x1c``/``\x1d``/``\x1e``/``\x1f``/``\x85`` 等其余 C0/C1 控制字符会被
+#:   urllib3 **原样发到线上**（它只校验首部空白与 ``\r\n``），等于把畸形数据当凭据用；
+#: * ``U+2028``/``U+3000`` 等非 latin-1 字符会让 ``requests`` 抛
+#:   ``UnicodeEncodeError``，而它**不是** ``RequestException``，会逃出
+#:   :func:`_post_with_retry` 的收敛，用户看到的是英文 codec 裸异常。
+#:
+#: 因此判据改为"必须是可打印的 latin-1 且无空白"，而不是黑名单几个字符。
 _KEY_FORBIDDEN_CHARS = ("\r", "\n", "\0", "\t", "\x0b", "\x0c")
 
 
+def _is_printable_latin1(text: str) -> bool:
+    """是否每个字符都可打印（无控制字符/空白）且能编成 latin-1（HTTP 头要求）。"""
+    for ch in text:
+        if ch.isspace() or unicodedata.category(ch).startswith("C"):
+            return False
+        try:
+            ch.encode("latin-1")
+        except UnicodeEncodeError:
+            return False
+    return True
+
+
 def _validate_api_key(api_key: str) -> str:
-    """校验 API Key 不含控制字符；含则抛可读的中文错误。"""
-    if any(ch in api_key for ch in _KEY_FORBIDDEN_CHARS):
+    """校验 API Key 不含控制字符/空白/非 latin-1 字符；不合格则抛可读的中文错误。"""
+    if any(ch in api_key for ch in _KEY_FORBIDDEN_CHARS) or not _is_printable_latin1(api_key):
         raise RuntimeError(
-            "API Key 中含有换行/制表符等控制字符（多是从多行文本里粘贴导致）。"
-            "请只复制 Key 本身（不含引号、换行与空格）后重新保存。"
+            "API Key 中含控制字符、空白或非 ASCII 字符（多是从多行文本里粘贴、"
+            "或复制时带上了看不见的字符导致）。请只复制 Key 本身"
+            "（不含引号、换行、空格）后重新保存。"
         )
     return api_key
+
+
+#: URL 里可能出现凭据的查询参数名。``api_base`` 是用户可编辑字段——把 ``api_key``
+#: 写在 URL 查询串里（``https://host/v1?api_key=sk-…``）是常见做法，而 ``requests``
+#: 在 URL 非法时会把**原始串**回显进异常文本，于是凭据绕过了 ``Authorization`` 头的
+#: 预检与脱敏（第三轮复核 A1 用真实 ``_chat`` 复现）。
+_CREDENTIAL_QUERY_RE = re.compile(
+    r"(?i)\b(?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|token|secret|password|key)"
+    r"=[^&#\s]*"
+)
+
+
+def _sanitize_api_base(api_base: str) -> str:
+    """从 ``api_base`` 中剥离凭据，**在拼 URL 之前**执行（从源头不让它进异常文本）。
+
+    处理三处：
+    1. URL 里的 ``userinfo``（``https://user:pass@host``）；
+    2. 查询串中形如 ``api_key=…``/``token=…`` 的参数（整个参数对删掉，含 ``&``）；
+    3. 无法解析成 URL 的畸形串——直接判定不可用，**不把原文留到后续**。
+
+    返回空串表示"没有可用的地址"：调用方据此给中文错误。为什么对畸形串要
+    "宁可判空、不回退截断"：``api_key=sk-… SECRET`` 这类串截掉凭据后剩下的
+    ``SECRET`` 仍会被 ``requests`` 当作主机名回显进异常文本，等于把密钥的后半段
+    带进 GUI/CLI/日志（第三轮复核 A1 用真实 ``_chat`` 复现）。
+    """
+    if not api_base:
+        return api_base
+    parsed = urllib.parse.urlsplit(api_base)
+    if not (parsed.scheme.lower() in ("http", "https") and parsed.netloc):
+        return ""
+    netloc = parsed.netloc
+    if "@" in netloc:
+        netloc = netloc.rsplit("@", 1)[1]
+    query = parsed.query
+    if query and _CREDENTIAL_QUERY_RE.search(query):
+        kept = [
+            pair
+            for pair in query.split("&")
+            if pair and not _CREDENTIAL_QUERY_RE.fullmatch(pair.strip())
+        ]
+        query = "&".join(kept)
+    return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
 
 
 def _chat(
@@ -286,7 +353,17 @@ def _chat(
             "未配置服务地址（api_base）。请在 GUI「AI 接口设置」里填写，"
             "或在 config.json 中设置 api_base（DeepSeek 官方：https://api.deepseek.com/v1）。"
         )
-    url = f"{api_base.rstrip('/')}/chat/completions"
+    # 先剥离 URL 里的凭据再拼地址：否则 URL 非法时 requests 会把原始串回显进异常，
+    # 而该异常会进 GUI/CLI/日志（第三轮复核 A1）。凭据只应出现在 Authorization 头里。
+    safe_base = _sanitize_api_base(api_base)
+    if not safe_base:
+        # 注意：这条消息**不含** api_base 原文——它可能本身就是一个凭据串
+        raise RuntimeError(
+            "服务地址（api_base）不是可用的 http(s) 地址。请填写形如 "
+            "https://api.deepseek.com/v1 的完整地址；若你把 API Key 填在了这一栏，"
+            "请把它改填到「API Key」字段。"
+        )
+    url = f"{safe_base.rstrip('/')}/chat/completions"
     payload: dict = {
         "model": cfg.get("model") or DEFAULT_MODEL,
         "messages": messages,
@@ -319,15 +396,28 @@ def _chat(
     return content
 
 
-#: 可重试的 HTTP 状态码（限流与临时性服务端错误）
-_RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504})
+#: 可重试的 HTTP 状态码（限流与临时性服务端错误）。
+#: 500/502/503/504 是标准网关错误；520/522/524 是 Cloudflare 的临时性错误
+#: （LLM 网关常挂在 CF 后面），507 是"存储不足"之外的临时容量问题——
+#: 第三轮复核 A10 实测这几个原先**完全不重试**，高峰期一次误报就打断生成。
+_RETRYABLE_STATUS = frozenset({408, 409, 425, 429, 500, 502, 503, 504, 507, 520, 522, 524})
 
 #: 可重试的传输层异常：**仅**连接失败与超时。
 #: 不可重试的同族异常（``InvalidHeader``/``InvalidURL``/``MissingSchema``/
 #: ``TooManyRedirects`` 都是 ``RequestException`` 子类）属请求本身的问题，
 #: 重试 4 次既无意义，又因为 requests 会把整个 Authorization 值写进异常文本，
 #: 而把 Key 打印到错误信息里（对抗式复核 A2）。
+#:
+#: 另外从 :class:`ConnectionError` 里**排除**两类永久性失败（第三轮复核 A10）：
+#: ``SSLError``（证书不受信/协议不匹配）与 ``ProxyError``（代理配置错误）——
+#: 它们重试 4 次也不会变好，只是让用户多等约 8 秒才看到同样的错误。
 _RETRYABLE_TRANSPORT = (requests.exceptions.ConnectionError, requests.exceptions.Timeout)
+
+#: 属于"重试无意义"的传输层异常（命中即立即失败，即使它是 ConnectionError 子类）
+_PERMANENT_TRANSPORT = (
+    requests.exceptions.SSLError,
+    requests.exceptions.ProxyError,
+)
 
 #: 传输层重试次数与退避基数（秒）
 _HTTP_RETRIES = 3
@@ -371,8 +461,11 @@ def _post_with_retry(
             resp = requests.post(url, json=payload, headers=headers, timeout=timeout)
         except requests.RequestException as exc:
             last_exc = exc
-            if not isinstance(exc, _RETRYABLE_TRANSPORT) or attempt >= _HTTP_RETRIES:
-                break  # 参数/头/URL 类错误立即失败，不做无意义重试
+            retryable = isinstance(exc, _RETRYABLE_TRANSPORT) and not isinstance(
+                exc, _PERMANENT_TRANSPORT
+            )
+            if not retryable or attempt >= _HTTP_RETRIES:
+                break  # 参数/头/URL/证书类错误立即失败，不做无意义重试
             _sleep_backoff(attempt, f"接口调用异常（{type(exc).__name__}）")
             continue
 
@@ -809,4 +902,18 @@ def generate_topology_spec(
             warnings.append(f"{dst}: {w2}")
         clean_links.append({"src": src, "src_port": src_port, "dst": dst, "dst_port": dst_port})
 
-    return {"devices": devices, "links": clean_links, "warnings": warnings}
+    # **归一化 type 后再返回**（第三轮复核 A5）：校验层用 ``strip().lower()`` 判定，
+    # 但原实现把**原始** devices 原样返回，于是 ``type="Switch"``/``" pc"`` 一路传到
+    # 下游 —— ``has_template`` 按原文查模板表失败 → 设备被"缺少模板"静默丢弃，
+    # 且告警把原因错误归因为"缺模板"。这里统一成规范值，让"通过校验"与"能被使用"
+    # 是同一个条件。model 同理去掉首尾空白（模板按子串匹配，空白会破坏命中）。
+    normalized: list[dict[str, Any]] = []
+    for dev in devices:
+        fixed = dict(dev)
+        fixed["name"] = str(dev.get("name", "")).strip()
+        fixed["type"] = str(dev.get("type", "")).strip().lower()
+        if isinstance(fixed.get("model"), str):
+            fixed["model"] = fixed["model"].strip()
+        normalized.append(fixed)
+
+    return {"devices": normalized, "links": clean_links, "warnings": warnings}

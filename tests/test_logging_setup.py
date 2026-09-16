@@ -101,6 +101,25 @@ class TestRedact(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(logging_setup.redact(text), text)
 
+    def test_short_assignment_values_are_masked(self):
+        """赋值形态的长度阈值必须真的生效（第三轮复核 L2）。
+
+        变异实测：阈值从 ``{2,}`` 抬到 ``{6,}`` 时全套测试仍然全绿——现有用例里的
+        Key 都很长。这里补 2–5 字符的短值，把"阈值降到 2"这个设计意图钉住
+        （短 Key 在测试夹具与本地部署里很常见）。
+        """
+        for value in ("ab", "abc", "abcd", "abcde"):
+            with self.subTest(value=value):
+                out = logging_setup.redact(f"api_key={value}")
+                self.assertNotIn(value, out, f"短值 {value!r} 未被掩码")
+                self.assertIn("***", out)
+
+    def test_two_to_five_char_values_only_masked_in_assignment_form(self):
+        """短值掩码不能扩散成"见谁掩谁"：普通短词必须原样保留。"""
+        for text in ("key 是 ab", "the cat sat", "a b c"):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), text)
+
     def test_empty_and_none_like(self):
         self.assertEqual(logging_setup.redact(""), "")
 
@@ -182,12 +201,23 @@ class TestSetupLogging(unittest.TestCase):
             path = Path(d) / "once.log"
             first = logging_setup.setup_logging(log_file=path)
             handlers_after_first = len(logging.getLogger().handlers)
-            second = logging_setup.setup_logging(log_file=Path(d) / "twice.log")
-            self.assertEqual(first, second, "重复调用不应改变目标文件")
+            second = logging_setup.setup_logging(log_file=path)
+            self.assertEqual(first, second, "同一路径重复调用不应改变目标文件")
             self.assertEqual(
                 len(logging.getLogger().handlers),
                 handlers_after_first,
                 "重复调用不应重复添加处理器",
+            )
+            # 换成**不同**路径必须显式报错，而不是静默忽略（第三轮复核 A9）：
+            # 原实现直接返回第一次的路径、既不切换也不告警，调用方以为
+            # 自己指定的文件在写，实际那个文件根本没被创建。
+            with self.assertRaises(ValueError) as ctx:
+                logging_setup.setup_logging(log_file=Path(d) / "twice.log")
+            self.assertIn("twice.log", str(ctx.exception))
+            self.assertEqual(
+                len(logging.getLogger().handlers),
+                handlers_after_first,
+                "报错路径不得顺手再挂一个处理器",
             )
             _reset_logging()
 

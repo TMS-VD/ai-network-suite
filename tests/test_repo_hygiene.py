@@ -162,6 +162,55 @@ class TestPerModuleCoverageTargets(unittest.TestCase):
                         "（NFR-03：cli_generator 与布局引擎 ≥90%）",
                     )
 
+    def test_the_skip_path_cannot_be_used_to_silently_pass(self):
+        """``skipTest`` 分支不得成为"悄悄放行"的后门（第三轮复核 C6）。
+
+        第三轮复核指出：本类唯一的用例在子进程失败时会 ``skipTest``，而
+        ``pytest -q`` 默认不把 skip 当成失败——于是"分模块 ≥90% 由测试锁定"
+        这句话可以被一次环境故障静默作废。这里断言 skip 分支**只在缺少
+        pytest-cov 时**才可能出现（其它失败必须让用例真红）。
+        """
+        probe = subprocess.run(
+            [sys.executable, "-c", "import pytest_cov; print(pytest_cov.__name__)"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+        self.assertEqual(
+            probe.returncode,
+            0,
+            "pytest-cov 不可用：分模块覆盖率目标无法被强制（CI 至少要装齐 dev 依赖）",
+        )
+
+
+class TestLongLineRatchet(unittest.TestCase):
+    """行宽（E501）被 ruff 忽略，但不能等于"无人管"——用**棘轮**限制增量。
+
+    第三轮复核指出 `E501` 在 ignore 里（见 docs/02 NFR-06 的如实记录），因此
+    没有任何机制阻止新增超长行。这里把当前实测值钉成上界：只允许变少，不允许
+    变多；确实需要新增时，必须同步把这个数字往下调或说明理由。
+    """
+
+    #: 当前实测的 >100 字符行数（本轮实测 19；第三轮复核在冻结快照 c342dbf 上测得
+    #: 17，差值是解冻后新增的提示词/文档行）。**只许调小。**
+    BASELINE = 19
+
+    def test_long_line_count_does_not_grow(self):
+        offenders: list[str] = []
+        for path in _iter_python_files():
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+                if len(line) > 100:
+                    offenders.append(f"{path.relative_to(REPO)}:{lineno}")
+        self.assertLessEqual(
+            len(offenders),
+            self.BASELINE,
+            f"超长行（>100 字符）从 {self.BASELINE} 增加到 {len(offenders)}："
+            f"{offenders[:10]}。E501 虽被忽略，但请勿新增超长行"
+            "（确有必要时同步下调 tests/test_repo_hygiene.py 的 BASELINE 说明）",
+        )
+
 
 class TestGitAttributesProtectBytes(unittest.TestCase):
     """`.gitattributes` 必须真的让 vendored/二进制资源**不被行尾转换**。

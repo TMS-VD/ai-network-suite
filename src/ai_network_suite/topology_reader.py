@@ -21,7 +21,7 @@ from typing import Any
 
 from defusedxml.common import DefusedXmlException
 
-from . import xml_safe
+from . import pkt_crypto, xml_safe
 from .pkt_crypto import decrypt_pkt_bytes
 
 # 端口类型 -> Cisco 端口名前缀
@@ -36,10 +36,12 @@ _PORT_PREFIX = {
 
 
 #: 单个拓扑文件的大小上限（字节）。
-#: 为什么需要：``.pkt`` 是压缩+加密容器，vendored 解密路径会**先全量解压再切片**，
-#: 因此一个 130 KB 的合法密文可以膨胀成 128 MB（放大 1000 倍）。没有上限时
-#: 一个几十 MB 的恶意/损坏文件就能把进程打爆（对抗式复核 A3 实测）。
-_MAX_TOPOLOGY_FILE_BYTES = 64 * 1024 * 1024
+#: 为什么需要：``.pkt`` 是压缩+加密容器，解密是纯 Python 实现（实测约 176 KB/s），
+#: 且 vendored 解密路径会**先全量解压再切片**，因此一个 130 KB 的合法密文可以膨胀成
+#: 128 MB（放大 1000 倍）。没有上限时一个几十 MB 的恶意/损坏文件就能把进程打爆
+#: （对抗式复核 A3 实测）。
+#: 值取自 :data:`pkt_crypto.MAX_PKT_FILE_BYTES`，使 ``.pkt`` 的所有入口共用同一个数字。
+_MAX_TOPOLOGY_FILE_BYTES = pkt_crypto.MAX_PKT_FILE_BYTES
 
 
 def decrypt_pkt_to_xml(pkt_path: str) -> str:
@@ -265,9 +267,20 @@ def build_topology_summary(data: dict[str, Any]) -> str:
 
 
 def _mask_to_prefix(subnet: str) -> int:
-    """点分十进制掩码 -> 前缀长度（如 255.255.255.0 -> 24）。"""
+    """点分十进制掩码 -> 前缀长度（如 255.255.255.0 -> 24）。
+
+    **位数预检是必需的**：CPython 3.10 的 ``int()`` 对超长数字是超二次方开销，
+    4 MB 的 ``"9"*4M`` 会让 ``int()`` 空转几十秒，而它持 GIL —— 在 GUI 里
+    表现为整个界面冻结且无法取消（第三轮复核 A4 实测：0.5 MB→0.9 s、
+    1 MB→4.6 s、2 MB→18.7 s，每次翻倍×4）。掩码点分十进制的合法值最多 3 位，
+    因此 >4 位直接视为非法并返回 0（与解析失败同一条路径）。
+    """
     try:
-        bits = sum(bin(int(octet)).count("1") for octet in subnet.split("."))
+        bits = 0
+        for octet in subnet.split("."):
+            if len(octet) > 4 or not octet.isdigit():
+                return 0
+            bits += bin(int(octet)).count("1")
         return bits
     except ValueError:
         return 0

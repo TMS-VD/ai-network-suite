@@ -35,7 +35,7 @@ import uuid as _uuid_mod
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from . import layout, paths, roles, spec_contract, xml_safe
+from . import layout, paths, pkt_crypto, roles, spec_contract, xml_safe
 from .pkt_crypto import decrypt_pkt_bytes, encrypt_xml_bytes
 
 # 路径统一由 paths 模块解析：源码运行与打包运行行为一致。
@@ -641,7 +641,12 @@ def export_device_templates(pkt_path: str, out_dir: str = _TEMPLATES_DIR) -> lis
 
     用于扩充设备库：用户用 CPT 保存一个含目标设备（Server/ASA/3560…）的
     8.2 文件，运行本函数即可导入对应型号模板。
+
+    Raises:
+        ValueError: 文件超过 :data:`pkt_crypto.MAX_PKT_FILE_BYTES`
+            （第三轮复核 A3：``collect_templates.py`` 的 CLI 可直达本函数）。
     """
+    pkt_crypto.check_pkt_file_size(pkt_path)
     with open(pkt_path, "rb") as f:
         data = f.read()
     root = xml_safe.fromstring(decrypt_pkt_bytes(data))
@@ -689,7 +694,13 @@ def build_pkt(
 
 
 def verify_pkt(pkt_path: str) -> dict[str, Any]:
-    """把生成的 .pkt 解密回来并统计设备/连接（往返校验）。"""
+    """把生成的 .pkt 解密回来并统计设备/连接（往返校验）。
+
+    Raises:
+        ValueError: 文件超过 :data:`pkt_crypto.MAX_PKT_FILE_BYTES`（第三轮复核 A3：
+            该上限原先只在本模块之外的 ``topology_reader`` 生效）。
+    """
+    pkt_crypto.check_pkt_file_size(pkt_path)
     with open(pkt_path, "rb") as f:
         data = f.read()
     xml_text = decrypt_pkt_bytes(data)
@@ -731,6 +742,12 @@ def has_template(
     Args:
         model: spec 中的 ``model`` 字段；为 None 表示按类型默认型号判断。
     """
+    # 防御性归一化（第三轮复核 A5）：类型/型号来自用户 JSON 或模型输出，大小写与
+    # 首尾空白此前会直接导致"查不到模板"，而调用方会把它归因为"缺少模板"。
+    # 这里统一成与 :func:`spec_contract.validate_spec` 相同的口径。
+    device_type = str(device_type or "").strip().lower()
+    if isinstance(model, str):
+        model = model.strip() or None
     # 先做不需要解密的快速判断（模板银行命中）
     bank = _bank_templates()
     default_hint = _TEMPLATE_HINT.get(device_type, "")

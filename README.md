@@ -6,7 +6,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-422-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-444-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -355,7 +355,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 兼容性夹具（自造拓扑 + 真实 .pkt 加密容器，自检用）
-├── tests/                         # 422 项测试
+├── tests/                         # 444 项测试
 ├── scripts/                       # 可复现截图 + 只读目录验证脚本
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
@@ -409,9 +409,14 @@ cd ai-network-suite
 .\.venv\Scripts\python -m pip install -e . pyinstaller
 .\.venv\Scripts\pyinstaller --noconfirm NetConfigSuite.spec
 
-# 打完包务必手动跑一次自检：
-.\dist\NetConfigSuite.exe --selftest    # 退出码 0 才算通过
-.\dist\NetConfigSuite.exe --gui-smoke   # 退出码 0 才算通过
+# 打完包务必手动跑一次自检。
+# 注意：exe 是 GUI 子系统产物（console=False），**不能**直接 `& .\dist\...exe --selftest`——
+# PowerShell 不会等待它，命令立刻返回、没有任何输出，退出码也为空（第三轮复核实测 0.02s 返回）。
+# 必须用 Start-Process 显式等待，再读报告文件：
+(Start-Process .\dist\NetConfigSuite.exe -ArgumentList --selftest -PassThru -Wait).ExitCode  # 0 才算通过
+Get-Content .\dist\selftest.txt | Select-Object -Last 3
+(Start-Process .\dist\NetConfigSuite.exe -ArgumentList --gui-smoke -PassThru -Wait).ExitCode  # 0 才算通过
+Get-Content .\dist\gui_smoke.txt
 
 # 发布前建议再验一次"exe 放在不可写目录"的场景（真实 ACL，会自行恢复）：
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.ps1
@@ -447,7 +452,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：422 项测试通过 · 整体覆盖率 87%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+**当前状态**：444 项测试通过 · 整体覆盖率 87%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
 ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
@@ -486,10 +491,12 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
 1. 先确认产物本身没坏：
 
    ```powershell
-   .\dist\NetConfigSuite.exe --selftest
+   (Start-Process .\dist\NetConfigSuite.exe -ArgumentList --selftest -PassThru -Wait).ExitCode
+   Get-Content .\dist\selftest.txt | Select-Object -Last 5
    ```
 
    退出码非 0 说明是打包产物的问题，请把完整输出附到 issue 里。
+   （`exit` 码为 0 但 `RESULT=FAIL` 同样算失败；报告文件才是最终判据。）
 
 2. 确认 CPT 版本为 **8.2.x**。9.x 的 CPT 可能无法读取 8.2.0 格式文件。
 3. 若提示 *Incompatible*：通常意味着使用了未经实证的格式取值。
@@ -519,7 +526,7 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
 
 ```powershell
 .\.venv\Scripts\python main.py --offline --input "两台PC连到交换机，划分VLAN 10"
-.\dist\NetConfigSuite.exe --selftest
+(Start-Process .\dist\NetConfigSuite.exe -ArgumentList --selftest -PassThru -Wait).ExitCode
 ```
 
 ### 日志在哪

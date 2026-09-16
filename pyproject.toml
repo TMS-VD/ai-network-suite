@@ -99,18 +99,21 @@ extend-exclude = ["tools/unpacket", "legacy", "build", "dist", "out", "docs", "*
 
 [tool.ruff.lint]
 # 说明：E501（行宽）当前仍有历史超长行（含提示词长句），列在 TODO 中逐步收紧。
+# E501 的实际约束由 tests/test_repo_hygiene.py::TestLongLineRatchet 以"棘轮"
+# 方式守护（只允许变少、不允许变多），因此"忽略"不等于"无人管"。
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF"]
 ignore = [
-  "E501",   # 行宽：历史长行待清理（见 docs/02 NFR-06）
+  "E501",   # 行宽：历史长行待清理（见 docs/02 NFR-06），由棘轮测试限制增量
   "RUF001", # 全角标点：中文文案与注释中的正常用法
   "RUF002",
   "RUF003",
   "SIM108", # 三元表达式：部分分支为可读性保留 if/else
 ]
 
-[tool.ruff.lint.per-file-ignores]
-# 测试允许 assert 与较长函数
-"tests/*" = ["S101"]
+# 注意：这里**曾经**有一份 "tests/*" = ["S101"] 的 per-file-ignores。
+# 那是死配置——select 里没有任何 "S*"（bandit）规则，该条永不生效，却让人以为
+# "测试里的 assert 已被显式放行"。第三轮复核用 `ruff check --show-settings` 证实
+# 启用规则集里不含任何 S 规则，故删除（留着只会造成"配置看起来更严"的错觉）。
 
 [tool.mypy]
 python_version = "3.10"

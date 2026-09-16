@@ -25,6 +25,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 import logging
@@ -62,6 +63,35 @@ def _validated_config(config: Any) -> dict[str, str]:
     if cfg.get("api_base") is None and cfg.get("api_key"):
         raise ValueError("API 配置缺少 api_base（服务地址），例如 https://api.deepseek.com/v1")
     return cfg
+
+
+def _verify_written_pkt(spec: dict[str, Any], out_path: str) -> None:
+    """写盘后把 ``.pkt`` 解密回读，核对设备/链路数量；不一致就删掉产物并报错。
+
+    Raises:
+        RuntimeError: 产物无法解密回读，或设备/链路数量与规格不符。
+    """
+    try:
+        verified = topology_builder.verify_pkt(out_path)
+    except Exception as exc:
+        with contextlib.suppress(OSError):
+            os.remove(out_path)
+        raise RuntimeError(
+            f"生成的 .pkt 无法通过自校验（回读失败：{exc}）。已删除该产物——"
+            "这通常意味着设备名/配置里含 XML 非法字符，请检查后重试。"
+        ) from exc
+    want_devices = len(spec.get("devices") or [])
+    want_links = len(spec.get("links") or [])
+    got_devices = len(verified.get("devices") or [])
+    got_links = len(verified.get("links") or [])
+    if got_devices != want_devices or got_links != want_links:
+        with contextlib.suppress(OSError):
+            os.remove(out_path)
+        raise RuntimeError(
+            "生成的 .pkt 自校验不一致："
+            f"规格 {want_devices} 设备 / {want_links} 链路，回读 {got_devices} 设备 / "
+            f"{got_links} 链路。已删除该产物，请检查规格后重试。"
+        )
 
 
 @dataclass
@@ -173,6 +203,12 @@ def generate_topology(
 
     report("构建并加密 .pkt…")
     topology_builder.build_pkt(spec, out_path=out_path, layout_options=layout_options)
+
+    # 写盘后**自校验**：把刚生成的 .pkt 解密回读，确认设备数与链路数一致。
+    # 为什么必要（第三轮复核 A8）：设备名里若混进 XML 非法控制字符，写盘会成功、
+    # 而解回来直接 "not well-formed" —— 产品路径此前不做回读，于是报"生成成功"
+    # 却给出一个 CPT 打不开的 .pkt。这里宁可自曝其丑：删掉坏产物并报错。
+    _verify_written_pkt(spec, out_path)
 
     quality = topology_quality.check_topology_quality(spec)
     _log.info(

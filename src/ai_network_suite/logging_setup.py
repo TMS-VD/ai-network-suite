@@ -71,13 +71,29 @@ _BASIC_RE = re.compile(r"(Basic\s+)" + _TOKEN_CHARS, re.IGNORECASE)
 #: ``api_key=xxx`` / ``"api_key": "xxx"`` / ``os.environ["api_key"] = "xxx"`` 等赋值形态。
 #: 键名与 ``=``/``:`` 之间允许夹引号、方括号、空格以及控制字符
 #: （``token\x00=abcdef`` 这种形态原实现会漏掉）；长度阈值降到 2，覆盖短测试 Key。
+#: ``%3D`` 是 ``=`` 的 URL 编码形态（``api_key%3Dsk-…``，第三轮复核 A1 实测漏网）。
 _ASSIGN_RE = re.compile(
     r"((?:api[_-]?key|apikey|access[_-]?token|auth[_-]?token|secret|client[_-]?secret"
     r"|password|passwd|accountkey|bearer|token|key)"
-    r"[\"'\]]*[^\w]{0,3}[=:]\s*[\"']?)"
+    r"[\"'\]]*[^\w]{0,3}(?:[=:]|%3[dD])\s*[\"']?)"
     r"(" + _TOKEN_CHARS.replace("{3,}", "{2,}") + r")",
     re.IGNORECASE,
 )
+
+#: 前缀与密钥本体之间被空白/控制字符隔开的形态（``sk-\nABCDEF123456``、
+#: ``sk- ABCDEF123456``）。紧邻的形态由 :data:`_PREFIX_PATTERNS` 覆盖，这里补
+#: "被拆开"的情况——粘贴密钥时混进换行/空格很常见，而原正则要求前缀后**紧跟**
+#: 3 个以上 token 字符，于是整段原样泄漏（第三轮复核 A1 实测）。
+_SEPARATED_SECRET_RE = re.compile(r"\b(?:sk|rk)[-_]\s+[A-Za-z0-9_\-]{6,}", re.IGNORECASE)
+
+#: 掩码**后面**还跟着一段"像密钥继续写下去"的内容
+#: （``Bearer *** SUPERSECRETKEYMATERIAL9876``）。token 字符集必须排除空白，
+#: 否则 ``Bearer <token>"}`` 会把结构化日志的收尾一起吃掉，所以密钥里一旦有空格，
+#: 掩码就只覆盖到空格为止。这里补一条**启发式**兜底：掩码之后若紧跟 ≥8 个 token
+#: 字符**且其中同时含字母与数字**，则一并掩掉——普通英文单词与中文不会同时满足
+#: 这两个条件，因此误伤概率很低；而按本模块"宁可多掩码"的既定取舍，
+#: 万一误伤也只是日志可读性下降，不会放真密钥进日志。
+_MASK_TAIL_RE = re.compile(r"(\*\*\*)(\s+)(?=[A-Za-z0-9_\-]*\d)([A-Za-z0-9_\-]{8,})")
 
 _configured = False
 
@@ -99,10 +115,12 @@ def redact(text: str) -> str:
     out = text
     for pattern in _PREFIX_PATTERNS:
         out = pattern.sub("***", out)
+    out = _SEPARATED_SECRET_RE.sub("***", out)
     out = _BEARER_RE.sub(r"\1***", out)
     out = _BASIC_RE.sub(r"\1***", out)
     out = _ASSIGN_RE.sub(r"\1***", out)
-    return out
+    # 最后处理"掩码没覆盖到的尾巴"（见 _MASK_TAIL_RE 的说明）
+    return _MASK_TAIL_RE.sub(r"\1\2***", out)
 
 
 class _RedactingFormatter(logging.Formatter):
@@ -127,11 +145,26 @@ def setup_logging(level: str | None = None, log_file: str | Path | None = None) 
 
     Returns:
         实际写入的文件路径；**确实**无法写文件时返回 ``None``（此时日志只进 stderr）。
+
+    Raises:
+        ValueError: 已初始化之后又传入一个**不同**的显式 ``log_file``。
+            第三轮复核 A9：原实现直接返回第一次的路径、既不切换也不告警，
+            调用方以为自己指定的文件在写，实际那个文件根本没被创建。切换
+            handler 会牵动全局状态，因此这里选择**显式拒绝**而不是静默成功。
     """
     global _configured
     root = logging.getLogger()
     if _configured:
-        return getattr(root, "_ans_log_file", None)
+        current = getattr(root, "_ans_log_file", None)
+        if log_file is not None:
+            requested = Path(str(log_file)).expanduser()
+            if current is None or requested != Path(current):
+                raise ValueError(
+                    f"日志已初始化为 {current}，无法再切换到 {requested}。"
+                    "请在程序启动时一次性指定 log_file（或在初始化前设置 "
+                    f"环境变量 {LOG_FILE_ENV}）。"
+                )
+        return current
 
     resolved_level = (level or os.environ.get(LOG_LEVEL_ENV) or "INFO").upper()
     root.setLevel(getattr(logging, resolved_level, logging.INFO))

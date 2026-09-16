@@ -22,11 +22,15 @@ _GUI_FLAGS = {"--selftest", "--gui-smoke"}
 
 
 def main() -> None:
-    unknown = [arg for arg in sys.argv[1:] if arg.startswith("-") and arg not in _GUI_FLAGS]
+    # 第三轮复核 A11：原先只拦 `-` 开头的参数，于是
+    # `python -m ai_network_suite some_file.pkt` 仍然静默开窗挂住
+    # （实测 12 s 未返回）——而"防止把 CLI 参数写进 GUI 入口"正是本守卫的目的。
+    # 位置参数同样说明走错了入口，因此**任何**多余参数都拦下。
+    unknown = [arg for arg in sys.argv[1:] if arg not in _GUI_FLAGS]
     if unknown:
         print(
             f"[错误] 无法识别的参数: {' '.join(unknown)}\n"
-            "本入口只启动图形界面（可用 --selftest / --gui-smoke）。\n"
+            "本入口只启动图形界面（可用 --selftest / --gui-smoke），不接受位置参数。\n"
             "命令行用法请改用:  python main.py --help\n"
             f"（版本 {__version__}）",
             file=sys.stderr,
