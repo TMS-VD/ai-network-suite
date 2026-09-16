@@ -297,18 +297,45 @@ _CREDENTIAL_PAIR_RE = re.compile(rf"(?i){_CREDENTIAL_NAME}\s*(?:=|%3d)[^&#;\s]*"
 #: 注意键名**必须**带分隔符（第八轮复核 C7/C8）：写成裸子串会把
 #: ``https://api.example.com/tokenizer/v1``（含 ``token``）与
 #: ``.../password-reset/v1`` 整段误删，把合法地址改成 ``https://api.example.com/v1``。
+#:
+#: **高熵分段那一条不再写进正则**（第十轮复核 R10-4）：`[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]{19,}`
+#: 在纯字母长分段上会二次回溯——16k 字符要 3.9 s，外推 100k ≈150 s；而 `api_base`
+#: 是用户可编辑字段（GUI/config.json），等于一个可远程触发的卡死点。
+#: 现在改成 :func:`_is_high_entropy_segment` 的**线性预检**（长度 + 数字位置 + 字符集），
+#: 语义与那条支路等价。
 _SECRETISH_SEGMENT_RE = re.compile(
     rf"(?:{_CREDENTIAL_NAME}\s*(?:=|:|%3[dD])"
     rf"|(?:{logging_setup._SK_RK_PREFIX}{logging_setup._SK_RK_SEP})"
-    rf"|xox[abposr]-|gh[pousr]_|AIza|AKIA|glpat-|hf_|npm_|pypi-"
-    rf"|[A-Za-z0-9_\-]*\d[A-Za-z0-9_\-]{{19,}})",
+    rf"|xox[abposr]-|gh[pousr]_|AIza|AKIA|glpat-|hf_|npm_|pypi-)",
     re.IGNORECASE,
 )
+
+#: 高熵分段的字符集与最小长度（与上面注释里的原正则支路等价）。
+_HIGH_ENTROPY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+_HIGH_ENTROPY_MIN_LEN = 20
+
+
+def _is_high_entropy_segment(segment: str) -> bool:
+    """分段是否是"无前缀高熵串"：整段都在允许字符集内、≥20 字符、且**数字后面还有
+    ≥19 个字符**。与 ``[A-Za-z0-9_\\-]*\\d[A-Za-z0-9_\\-]{19,}`` 等价，但只扫描一遍
+    （O(n)），不会像正则那样在纯字母长串上回溯。
+    """
+    length = len(segment)
+    if length < _HIGH_ENTROPY_MIN_LEN:
+        return False
+    if not any(ch.isdigit() for ch in segment[: length - _HIGH_ENTROPY_MIN_LEN + 1]):
+        return False
+    return _HIGH_ENTROPY_CHARS.issuperset(segment)
+
+
+def _is_secretish_segment(segment: str) -> bool:
+    """分段是否"像密钥"（键名/厂商前缀命中，或是无前缀高熵串）。"""
+    return bool(_SECRETISH_SEGMENT_RE.search(segment)) or _is_high_entropy_segment(segment)
 
 
 def _strip_secretish_segments(path: str) -> str:
     """把路径里"像密钥"的分段整段删掉（见 :data:`_SECRETISH_SEGMENT_RE`）。"""
-    segments = [seg for seg in path.split("/") if seg and not _SECRETISH_SEGMENT_RE.search(seg)]
+    segments = [seg for seg in path.split("/") if seg and not _is_secretish_segment(seg)]
     return "/" + "/".join(segments) if segments else ""
 
 

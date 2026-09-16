@@ -51,6 +51,40 @@ LOG_LEVEL_ENV = "AI_NETWORK_SUITE_LOG_LEVEL"
 LOG_FILE_ENV = "AI_NETWORK_SUITE_LOG_FILE"
 
 
+#: **格式/控制字符**（"前缀与本体被隔开"的间隔符）：不用枚举，直接按 Unicode
+#: **类别** ``Cf`` 取——第九/十轮复核各枚举一次，每次都能找到没列全的码位
+#: （U+202E 右到左覆盖、U+2060 词连接符、U+061C 阿拉伯字母标记…）。
+#: 这里把 BMP+SMP 里 `Cf` 的**区间**列全，并由
+#: ``tests/test_security.py::test_every_unicode_format_char_is_a_gap`` 用
+#: ``unicodedata.category`` 逐码位验证（枚举式判据必须能被机器复核）。
+_FORMAT_RANGES = (
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+)
+#: 间隔字符类的正则片段：Unicode 空白（``\s`` 已含 Zs/Zl/Zp）+ C0/C1 控制字符 +
+#: 全部 ``Cf`` 区间。
+_GAP_CHAR_CLASS = "\\s\\x00-\\x1f\\x7f-\\x9f" + "".join(
+    rf"\U{lo:08X}-\U{hi:08X}" if lo != hi else rf"\U{lo:08X}" for lo, hi in _FORMAT_RANGES
+)
 #: ``sk``/``rk`` 前缀的各种书写形态：全角字母（NFKC 会折成 ASCII，但脱敏是在
 #: 原文上做的）与 URL 编码的连字符都要认（第八轮复核 A21–A23）。
 _SK_RK_PREFIX = r"(?:[sｓ][kｋ]|[rｒ][kｋ])"
@@ -64,6 +98,14 @@ _DASH_SEPARATORS = "-\u2010\u2011\u2012\u2013\u2014\u2015\u2212\u2500\u30fc\ufe6
 #: **下划线族**分隔符（与连字符族分开：它决定粘连形态走"标识符"还是"密钥"分支）。
 _UNDERSCORE_SEPARATORS = "_\uff3f"
 _SK_RK_SEP = rf"(?:[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]|%2[dD]|%5[fF])"
+#: 分段切分用：与分隔符族同源（**不含** URL 编码形态——那是"整体"匹配用的）。
+_SEGMENT_SPLIT_RE = re.compile(rf"[{_DASH_SEPARATORS}{_UNDERSCORE_SEPARATORS}]")
+#: 密钥**本体**的字符类片段（正则内用）：连字符族 + 字母数字 + 下划线族。
+#: 为什么本体里也要认分隔符族：``xsk—live—0123456789abcdef`` 里破折号出现在**本体内部**，
+#: 若本体类不认它，匹配会在第一个破折号处截断，本体只剩 ``live``（太短）→ 整串漏掩
+#: （第十轮复核 MISS 实测）。连字符族**必须写在整个类的最前面**，否则 ``_-‐`` 会被
+#: 解析成 U+005F–U+2010 的**区间**（会吞掉几千个无关字符）。
+_BODY_CHAR_CLASS = _DASH_SEPARATORS + r"A-Za-z0-9_" + "\uff3f"
 
 #: 第八轮复核（probe_redact）给出的**误伤**清单成了判据的来源：
 #: ``SK-DISTRIBUTION-ACCESS-SWITCH-01``、``sk-core-sw1``、``sk-switch1`` 这些
@@ -127,6 +169,18 @@ def _prefix_is_lowercase(prefix_and_sep: str) -> bool:
     return len(letters) >= 2 and all(ch.islower() for ch in letters[:2])
 
 
+def _prefix_is_uppercase(prefix_and_sep: str) -> bool:
+    """``SK``/``RK`` 两个字母是否都是大写（全角大写 ``ＳＫ`` 也算）。
+
+    与 :func:`_prefix_is_lowercase` 配对使用：**大写**前缀是本项目设备名的书写习惯
+    （``SK-CORE-SW1``），而真实厂商 Key 一律**小写**前缀（``sk-``/``rk-``）。
+    混排（``Sk``/``sK``）两侧都不算——它们既不是设备名习惯也不是厂商写法，按"像不像
+    密钥"处理（第十轮复核的 ``Sk-abcdefghij`` 就落在这条上，仍被掩）。
+    """
+    letters = [ch for ch in prefix_and_sep if ch.isalpha()]
+    return len(letters) >= 2 and all(ch.isupper() for ch in letters[:2])
+
+
 def _is_hostname_shaped(body: str) -> bool:
     """本体是否像"设备名/主机名"（``Core-Switch``、``DISTRIBUTION-ACCESS-SWITCH-01``）。
 
@@ -148,7 +202,7 @@ def _is_hostname_shaped(body: str) -> bool:
        ``sk-ant-api03-<95 位>`` 这种长本体），改用"数字尾 ≥6 位"识别密钥本体
        ——``sk-live-abcdef0123456789`` 因此回到掩码侧。
     """
-    segments = [seg for seg in re.split(r"[-_]", body) if seg]
+    segments = [seg for seg in _SEGMENT_SPLIT_RE.split(body) if seg]
     if not segments:
         return False
     if any(_is_key_like_segment(seg) for seg in segments):
@@ -177,7 +231,7 @@ def _is_secret_shaped(body: str) -> bool:
     第九轮 F-2 残留的 ``risk- Administration`` 都是反例；后者还曾被误吃掉一个空格）。
     全大写或大小写混排的长串仍按密钥处理。
     """
-    for segment in re.split(r"[-_]", body):
+    for segment in _SEGMENT_SPLIT_RE.split(body):
         if len(segment) >= 8 and any(ch.isdigit() for ch in segment):
             return True
         if len(segment) >= 13 and not (
@@ -202,11 +256,16 @@ def _looks_like_prefixed_secret(match: re.Match[str]) -> bool:
         # 独立出现（token 边界）：
         #  ① 小写前缀 + 厂商二级前缀（`sk-proj-…`/`sk_live_…`/`sk-ant-api03-…`）→ 一律掩。
         #     真实厂商 Key 都是小写；`SK-PROJ-01` 这类**大写**设备名不受影响。
-        #  ② 其余：设备名形态放过（`SK-Core-Switch`/`SK-Distribution-Access-Switch-01`），
+        #  ② 大写前缀 + **纯字母**本体（`SK-DISTRIBUTION`/`SK-AAAAAAAAAAAAAAAAAAAAAAAAA`）
+        #     → 设备名，放过。这是本项目的命名习惯（`SK-` 是设备名前缀），而真实厂商 Key
+        #     一律小写前缀；第十轮复核的误掩清单正是这一类（单段、纯字母、无编号）。
+        #  ③ 其余：设备名形态放过（`SK-Core-Switch`/`SK-Distribution-Access-Switch-01`），
         #     不是设备名的一律掩（`sk-abc`/`Sk-abcdefghij`/`SK-ABCDEF123456`/
         #     `sk-live-0123456789abcdef`/`sk-live-abcdef0123456789`）。
         if _prefix_is_lowercase(prefix_and_sep) and _VENDOR_SUBPREFIX_RE.match(body):
             return True
+        if _prefix_is_uppercase(prefix_and_sep) and body.isalpha():
+            return False
         return not _is_hostname_shaped(body)
     is_hyphen = _separator_is_dash(prefix_and_sep)
     if not is_hyphen:
@@ -224,7 +283,7 @@ _PREFIX_PATTERNS = (
     # OpenAI / Anthropic 风格：sk-、sk_live_、rk-（含全角前缀与 %2D 分隔）
     (
         re.compile(
-            rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\-]|%2[dD]){{3,}})",
+            rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",
             re.IGNORECASE,
         ),
         _looks_like_prefixed_secret,
@@ -278,7 +337,7 @@ _ASSIGN_RE = re.compile(
 #: 同时加了"本体必须像密钥"的谓词——否则 ``risk- assessment``（``sk-`` 藏在
 #: ``risk-`` 里）会被误掩成 ``ri*** failed``（第八轮误伤清单 B19/B20）。
 _SEPARATED_SECRET_RE = re.compile(
-    rf"({_SK_RK_PREFIX}{_SK_RK_SEP})[\s\x00-\x1f\u200b-\u200f\u180e\u00ad\ufeff]+"
+    rf"({_SK_RK_PREFIX}{_SK_RK_SEP})[{_GAP_CHAR_CLASS}]+"
     rf"([A-Za-z0-9_\-]{{6,}})",
     re.IGNORECASE,
 )

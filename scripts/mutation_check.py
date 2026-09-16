@@ -272,8 +272,8 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "X4 前缀规则加回词边界（粘连形态漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\\-]|%2[dD]){{3,}})",',
-        'rf"(\\b{_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\\-]|%2[dD]){{3,}})",',
+        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",',
+        'rf"(\\b{_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",',
         ["tests/test_security.py"],
     ),
     (
@@ -337,10 +337,47 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         ["tests/test_security.py"],
     ),
     (
-        "X13 分离规则去掉零宽/格式字符（sk-<ZWSP>… 漏掩）",
+        "X13 间隔类去掉 Cf 区间（sk-<ZWSP>… 等格式字符漏掩）",
         "src/ai_network_suite/logging_setup.py",
-        "[\\s\\x00-\\x1f\\u200b-\\u200f\\u180e\\u00ad\\ufeff]+",
-        "[\\s\\x00-\\x1f]+",
+        '    rf"\\U{lo:08X}-\\U{hi:08X}" if lo != hi else rf"\\U{lo:08X}"'
+        " for lo, hi in _FORMAT_RANGES",
+        '    "" for lo, hi in ()',
+        ["tests/test_security.py"],
+    ),
+    (
+        "X14 去掉'大写前缀 + 纯字母 = 设备名'分支（SK-DISTRIBUTION 被误掩）",
+        "src/ai_network_suite/logging_setup.py",
+        "        if _prefix_is_uppercase(prefix_and_sep) and body.isalpha():\n"
+        "            return False\n",
+        "",
+        ["tests/test_security.py"],
+    ),
+    (
+        "X15 本体字符类退回 ASCII（分隔符出现在本体内部时截断 → 漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[{_BODY_CHAR_CLASS}]|%2[dD]|%5[fF]){{3,}})",',
+        'rf"({_SK_RK_PREFIX}{_SK_RK_SEP})((?:[A-Za-z0-9_\\-]|%2[dD]){{3,}})",',
+        ["tests/test_security.py"],
+    ),
+    (
+        "X16 厂商二级前缀表只留 live|test|proj（svcacct/admin/ant/or-v1 漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        'r"^(?:live|test|proj|svcacct|admin|ant(?:-api\\d+)?|or-v1)[-_]"',
+        'r"^(?:live|test|proj)[-_]"',
+        ["tests/test_security.py"],
+    ),
+    (
+        "X17 厂商二级前缀表去掉 live（sk-live- 短形态漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        'r"^(?:live|test|proj|svcacct|admin|ant(?:-api\\d+)?|or-v1)[-_]"',
+        'r"^(?:test|proj|svcacct|admin|ant(?:-api\\d+)?|or-v1)[-_]"',
+        ["tests/test_security.py"],
+    ),
+    (
+        "X18 _separator_is_dash 不认 %2D（url 编码分隔的粘连形态漏掩）",
+        "src/ai_network_suite/logging_setup.py",
+        '    return separator in _DASH_SEPARATORS or separator in ("%2D", "%2d")',
+        "    return separator in _DASH_SEPARATORS",
         ["tests/test_security.py"],
     ),
 ]

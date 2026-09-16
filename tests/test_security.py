@@ -724,6 +724,14 @@ class TestSecretRedaction(unittest.TestCase):
             "SK-TEST-01",
             "SK-PROJ-01",
             "SK-LIVE-01",
+            # 大写前缀 + 单段纯字母（第十轮复核的误掩清单：这是项目设备名习惯，
+            # 而真实厂商 Key 一律小写前缀）
+            "SK-" + "A" * 25,
+            "SK-" + "C" * 32,
+            "SK-" + "C" * 33,
+            "SK-DISTRIBUTION",
+            "SK-CORE",
+            "RK-CORE",
         )
         for name in legal:
             with self.subTest(legal=name):
@@ -752,6 +760,22 @@ class TestSecretRedaction(unittest.TestCase):
             "sk-test-abc123",
             "sk-live-key123456",
             "sk-ant-api03-" + "A" * 95,
+            # 第十轮 R10-5：厂商二级前缀表里每一条都要有"只靠它才被掩"的用例
+            # （删掉对应分支时这些形态会回到"设备名"侧 → 真 Key 形态漏掩）
+            "sk-svcacct-abcd1234",
+            "sk-admin-abcd1234",
+            "sk-ant-abcd1234",
+            "sk-or-v1-abcd1234",
+            "sk-live-abcd1234",
+            "sk-test-abcd1234",
+            # `%2D` 必须算连字符：`xsk%2Dabc123` 的字母数字分隔形态只有它才掩得住
+            "xsk%2Dabc123",
+            "xsk%2dabc123",
+            # 对照：**小写**前缀 + 单段纯字母仍是密钥侧（只有大写前缀才是设备名）
+            "sk-" + "A" * 25,
+            "rk-" + "C" * 32,
+            "Sk-abcdefghij",
+            "sK-abcdefghij",
         )
         for secret in secrets:
             with self.subTest(secret=secret[:40]):
@@ -817,10 +841,59 @@ class TestSecretRedaction(unittest.TestCase):
                 self.assertIn("***", logging_setup.redact(text), "隔离字符形态未掩（第九轮 F-2）")
         # 隔离字符前面还有空白的情况也要覆盖（`sk- \u200b0123…`）
         self.assertIn("***", logging_setup.redact("sk- \u200b0123456789abcdef"))
+        # **分隔符出现在本体内部**（第十轮复核 MISS）：本体类若不认破折号，匹配会在第一个
+        # 破折号处截断成 `live`（太短）→ 整串漏掩
+        for text in (
+            "xsk\u2014live\u20140123456789abcdef",
+            "v1sk\u2013live\u20130123456789abcdef",
+            "sk\u2014live\u20140123456789abcdef",
+            "xsk\u30fclive\u30fc0123456789abcdef",
+        ):
+            with self.subTest(text=text):
+                self.assertIn("***", logging_setup.redact(text), "分隔符在本体内部时漏掩")
+        # 对照：破折号形态的英文复合词仍不能被误掩
+        for text in (
+            "risk\u2014assessment",
+            "network\u2014attached",
+            "risk\u2013 Assessment",
+            "task\u2014runner started",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(logging_setup.redact(text), text, "破折号版英文复合词被误掩")
         # 对照：下划线族**不含数字**的普通标识符仍不能被误掩
         for text in ("task_runner", "risk_assessment", "disk_usage", "ai_network_suite.main"):
             with self.subTest(identifier=text):
                 self.assertEqual(logging_setup.redact(text), text, "普通标识符被误掩")
+
+    def test_every_unicode_format_char_is_a_gap(self):
+        """**全部** ``Cf`` 码位都要被当作"前缀与本体之间的间隔"（第十轮 R10-2）。
+
+        第九轮只枚举了 8 个常见零宽字符，复核者立刻找出没列全的（U+202E 右到左覆盖、
+        U+2060 词连接符、U+061C 阿拉伯字母标记…），实测完整 Key 进了 stdout 与日志。
+        枚举式判据必然漏，所以这里反过来**按 Unicode 类别穷举**：
+        用 ``unicodedata.category`` 扫 BMP+SMP 的每一个 ``Cf`` 码位，逐一断言它夹在
+        ``sk-`` 与本体之间时整串仍被掩。
+        """
+        import unicodedata
+
+        checked = 0
+        for codepoint in range(0x110000):
+            char = chr(codepoint)
+            if unicodedata.category(char) != "Cf":
+                continue
+            checked += 1
+            text = f"sk-{char}0123456789abcdef"
+            if "***" not in logging_setup.redact(text):
+                self.fail(f"U+{codepoint:04X}（Cf）未被当作间隔符：{text!r}")
+        self.assertGreater(checked, 100, f"只扫到 {checked} 个 Cf 码位，枚举可能失效")
+        # 空白类（Zs/Zl/Zp）与 C1 控制字符同样要认
+        for codepoint in (0x00A0, 0x1680, 0x2007, 0x2028, 0x2029, 0x3000, 0x0085, 0x009F):
+            with self.subTest(codepoint=f"U+{codepoint:04X}"):
+                self.assertIn(
+                    "***",
+                    logging_setup.redact(f"sk-{chr(codepoint)}0123456789abcdef"),
+                    f"U+{codepoint:04X} 未被当作间隔符",
+                )
 
     def test_prefix_judgement_helpers_pin_the_boundary(self):
         """直接钉住两个判据函数的真值表（第八轮 F-1/R3/R4 的根因就在这两行）。
@@ -859,6 +932,12 @@ class TestSecretRedaction(unittest.TestCase):
             "DISTRIBUTION-ACCESS-SWITCH-01-X": True,  # 末段是字母
             "x" * 40: False,  # 单段 40 字母、无编号 → 不是设备名
             "x" * 40 + "-01": False,  # 分段超过 32 → 更像长本体
+            # 第九/十轮（R10-7）边界：分段上限**恰好**是 32
+            "x" * 32 + "-01": True,
+            "x" * 33 + "-01": False,
+            # R10-7：字母 + 数字尾的门槛**恰好**是 6 位
+            "core-abcdef12345": True,  # 5 位数字尾 → 仍是设备名
+            "core-abcdef123456": False,  # 6 位数字尾 → 判为密钥本体
             # 第九轮 Q-8（N04）边界：单段 = "≤6 字母 + 1–4 位编号"
             "ABCDE1234": True,  # 5 字母 + 4 位编号 → 设备名
             "ABCDE12345": False,  # 5 位编号 → 超出
@@ -1002,11 +1081,16 @@ class TestSecretRedaction(unittest.TestCase):
         """
         from ai_network_suite import nlp_parser
 
-        # N14：≥20 字符的长尾巴被掩；短一些的普通单词不被掩
-        self.assertIn("***", logging_setup.redact("api_key=SECRET abcdefghijklmnopqrst"))
+        # N14：≥20 字符的长尾巴被掩——用**不含其它掩码来源**的输入，避免空断言
+        # （第十轮 R10-6 指出 `api_key=SECRET …` 里的 `***` 来自赋值规则，断言恒真）
         self.assertEqual(
-            logging_setup.redact("api_key=SECRET authentication"),
-            "api_key=*** authentication",
+            logging_setup.redact("*** abcdefghijklmnopqrst"),
+            "*** ***",
+            "≥20 字符的长尾巴应被一并掩掉（N14 的真判据）",
+        )
+        self.assertEqual(
+            logging_setup.redact("*** authentication"),
+            "*** authentication",
             "普通英文单词的尾巴不应被掩",
         )
         # N19：路径分段 "含数字且总长 ≥20" 整段删除；19 字符的保留
@@ -1020,6 +1104,17 @@ class TestSecretRedaction(unittest.TestCase):
             "https://host/1abcdefghijklmnopqr/v1",
             "19 字符的分段属于边界内，应保留",
         )
+        # N19 的"数字位置"边界：数字在最后 19 个字符里 → 不算高熵（与旧正则支路等价）
+        self.assertTrue(nlp_parser._is_high_entropy_segment("1" + "a" * 19))
+        self.assertFalse(nlp_parser._is_high_entropy_segment("a" * 19 + "1"))
+        self.assertFalse(nlp_parser._is_high_entropy_segment("1" + "a" * 18))
+        # 第十轮 R10-4：纯字母长分段必须**线性**处理（旧正则会二次回溯，16k ≈ 3.9 s）
+        import time
+
+        started = time.perf_counter()
+        nlp_parser._sanitize_api_base("https://host/" + "a" * 20000 + "/v1")
+        elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 0.5, f"长分段处理耗时 {elapsed:.2f}s，疑似回溯爆炸（R10-4）")
         # 第九轮 F-2 残留：Title 式英文单词（首字母大写）不再被掩
         for text in ("risk- Administration", "risk- administration", "Host- Administration"):
             with self.subTest(text=text):
