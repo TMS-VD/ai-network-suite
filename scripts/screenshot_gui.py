@@ -24,6 +24,7 @@ import ctypes
 import os
 import sys
 import tkinter as tk
+from collections.abc import Callable
 from ctypes import wintypes
 from pathlib import Path
 
@@ -107,8 +108,41 @@ def _parse_out(argv: list[str]) -> Path:
     return OUT
 
 
+def _park_cursor() -> Callable[[], None]:
+    """把鼠标指针移到屏幕左上角并在返回的闭包里还原。
+
+    为什么必须做（第五轮复核 C5 的同类问题）：ttkbootstrap 的按钮/滚动条会按
+    **物理指针位置**渲染 hover 高亮。只要用户（或另一个进程）把鼠标停在界面上，
+    同一次渲染就会与提交的截图差出成片像素——而"逐像素一致"是 README 的承诺，
+    不能取决于指针恰好停在哪里。实测：指针停在"生成配置"按钮上时差异 32459 像素，
+    两次渲染彼此一致，因此看起来像"界面改了"，实际只是 hover。
+    """
+    user32 = ctypes.windll.user32
+    saved = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(saved)):
+        return lambda: None
+    user32.SetCursorPos(0, 0)
+
+    def _restore() -> None:
+        user32.SetCursorPos(saved.x, saved.y)
+
+    return _restore
+
+
 def main(argv: list[str] | None = None) -> int:
     out = _parse_out(list(sys.argv[1:] if argv is None else argv))
+    # **先**把指针挪开再建窗：ttkbootstrap 只在指针进入时打 hover 高亮，但指针
+    # 若本来就在（将来的）控件位置上，控件第一次绘制就已经是 hover 态，之后再
+    # SetCursorPos 并不会自动清除（窗口没收到 <Leave>）。实测：先建窗再挪指针，
+    # 仍有 32783 像素差异；先挪指针再建窗 → 0。
+    restore_cursor = _park_cursor()
+    try:
+        return _render(out)
+    finally:
+        restore_cursor()
+
+
+def _render(out: Path) -> int:
     gui_app._enable_dpi_awareness()
     root = gui_app._create_root()
     gui_app.NetConfigGenApp(root)
@@ -123,11 +157,13 @@ def main(argv: list[str] | None = None) -> int:
     with contextlib.suppress(tk.TclError):
         root.lift()
         root.focus_force()
-    for _ in range(5):  # 让 ttkbootstrap 的惰性绘制完成，避免抓到半张图
-        root.update_idletasks()
-        root.update()
-    image = capture_window(root.winfo_id())
-    root.destroy()
+    try:
+        for _ in range(5):  # 让 ttkbootstrap 的惰性绘制完成，避免抓到半张图
+            root.update_idletasks()
+            root.update()
+        image = capture_window(root.winfo_id())
+    finally:
+        root.destroy()
 
     out.parent.mkdir(parents=True, exist_ok=True)
     image.save(out)

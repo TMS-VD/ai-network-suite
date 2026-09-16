@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import json
 import os
@@ -370,6 +371,44 @@ class TestGateCommandsMatchDocs(unittest.TestCase):
         self.assertTrue(
             (REPO / "scripts" / "check_doc_numbers.py").is_file(),
             "缺少 scripts/check_doc_numbers.py",
+        )
+
+    def test_mutation_checker_is_wired_into_ci(self):
+        """变异复验必须在 CI 里跑，且**清单条数**要与文档里写的数字一致。
+
+        为什么：`docs/02 §0.5` 与 CHANGELOG 都写着"28 个变异 28 KILLED"——这是
+        一句可证伪的声明。脚本入库只是让它可复跑；把它挂进 CI 才是"每次提交都被
+        验证"。条数断言则防止"脚本加了变异、文档没改"这类漂移。
+        """
+        self.assertIn(
+            "scripts/mutation_check.py",
+            self.ci,
+            "CI 未运行 scripts/mutation_check.py：『每条防线都有能杀死变异的用例』没有防线",
+        )
+        script = (REPO / "scripts" / "mutation_check.py").read_text(encoding="utf-8")
+        tree = ast.parse(script)
+        count = 0
+        for node in ast.walk(tree):
+            target: ast.expr | None = None
+            value: ast.expr | None = None
+            if isinstance(node, ast.Assign):
+                target, value = node.targets[0], node.value
+            elif isinstance(node, ast.AnnAssign):  # 形如 `MUTATIONS: list[tuple[...]] = [...]`
+                target, value = node.target, node.value
+            if isinstance(target, ast.Name) and target.id == "MUTATIONS" and value is not None:
+                count = len(getattr(value, "elts", []))
+        self.assertGreater(count, 20, f"变异清单异常（{count} 条），脚本可能没被正确解析")
+        docs = (REPO / "docs" / "02-企业级升级需求分析.md").read_text(encoding="utf-8")
+        self.assertIn(
+            f"**当前 {count} 个变异 {count} KILLED**",
+            docs,
+            f"docs/02 §0.5 的变异条数与脚本（{count}）不一致",
+        )
+        changelog = (REPO / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn(
+            f"**当前 {count}/{count} KILLED**",
+            changelog,
+            f"CHANGELOG 的变异条数与脚本（{count}）不一致",
         )
 
     def test_no_stale_constraint_range_or_test_count_examples(self):

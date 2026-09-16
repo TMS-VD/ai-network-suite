@@ -26,8 +26,12 @@ REPO = Path(__file__).resolve().parent.parent
 COMMITTED = REPO / "docs" / "images" / "gui-main.png"
 SCRIPT = REPO / "scripts" / "screenshot_gui.py"
 
-#: 比对时排除的最右侧像素宽度（输出区滚动条：hover 高亮依赖物理指针位置）
-SCROLLBAR_STRIP_PX = 30
+#: 比对时排除的最右侧像素宽度。
+#: 第五轮复核（C5）后已把指针 hover 的影响从**根上**消除（截图脚本在建窗前先把
+#: 指针挪开），因此这里**不再需要**排除滚动条：全宽逐像素比对同样是 0。
+#: 保留这个常量只是为了让"为什么以前要裁一条"这段历史可追溯——
+#: 现在的判据是全宽比对（更严格）。
+SCROLLBAR_STRIP_PX = 0
 
 try:
     from PIL import Image, ImageChops
@@ -46,6 +50,8 @@ class TestScreenshotMatchesCurrentUi(unittest.TestCase):
     def test_committed_screenshot_is_pixel_identical_to_current_ui(self):
         assert Image is not None and ImageChops is not None  # 上面已按 None 跳过
         committed = Image.open(COMMITTED).convert("RGB")
+        # 全宽比对（SCROLLBAR_STRIP_PX = 0）。指针 hover 已在截图脚本里从根上消除，
+        # 因此不需要再排除右侧滚动条——判据比第五轮更严。
         strip = committed.size[0] - SCROLLBAR_STRIP_PX
 
         def _render_and_measure(tmp: Path, name: str) -> tuple[str, int, bytes | None]:

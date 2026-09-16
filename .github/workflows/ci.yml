@@ -80,6 +80,14 @@ jobs:
       - name: 文档覆盖率声明 vs 实测（check_doc_numbers）
         run: python scripts/check_doc_numbers.py
 
+      # 第 6 步：**防线自身**的证伪——对每个被点名过的防线施加单行变异，断言对应用例会红。
+      # 只在单个组合上跑（约 2 分钟）：它复现的是"用例是否真能杀死变异"，与 OS/Python
+      # 版本无关，不需要 6 个组合都跑。这句声明（docs/02 §0.5）因此从"人工跑过一次"
+      # 变成每次 CI 都验证。
+      - name: 防线变异复验（mutation_check）
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        run: python scripts/mutation_check.py
+
       - name: 上传覆盖率报告
         if: always()
         uses: actions/upload-artifact@v4

@@ -706,6 +706,29 @@ class TestEnglishReadmeParity(unittest.TestCase):
             "英文 README 的章节数与中文版不一致（疑似漏译整节）",
         )
 
+    def test_table_of_contents_lists_every_section(self):
+        """两版 README 的目录条目数必须一致，且覆盖所有二级标题。
+
+        第五轮复核：中文版目录漏了 ``## 致谢``（英文版有对应条目），属于"两版信息
+        不等价"的具体形态——章节数一致掩盖了目录的漏项。这里按二级标题逐条核对。
+        """
+        for name, text in (("README.md", self.zh), ("README.en.md", self.en)):
+            headings = re.findall(r"^## (.+)$", text, re.MULTILINE)
+            # 目录本身也有一个 `## 目录` / `## Table of contents` 标题，不计入条目
+            toc_heading = re.findall(r"^## (?:目录|Table of contents)$", text, re.MULTILINE)
+            toc_entries = re.findall(r"^- \[(.+?)\]\(#", text, re.MULTILINE)
+            with self.subTest(doc=name):
+                self.assertEqual(
+                    len(toc_entries),
+                    len(headings) - len(toc_heading),
+                    f"{name} 的目录条目数（{len(toc_entries)}）与二级标题数"
+                    f"（{len(headings) - len(toc_heading)}，不含目录自身）不一致："
+                    f"标题={headings}",
+                )
+        zh_toc = re.findall(r"^- \[(.+?)\]\(#", self.zh, re.MULTILINE)
+        en_toc = re.findall(r"^- \[(.+?)\]\(#", self.en, re.MULTILINE)
+        self.assertEqual(len(zh_toc), len(en_toc), f"两版目录条目数不一致：{zh_toc} vs {en_toc}")
+
     def test_coverage_number_is_consistent_across_languages(self):
         zh = self.COVERAGE_ZH.findall(self.zh)
         en = self.COVERAGE_EN.findall(self.en)
