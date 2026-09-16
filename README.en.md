@@ -13,9 +13,11 @@
 
 **Version**: 0.2.2 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
 engineering upgrade and contains **structural changes** (read its `BREAKING` section);
-0.2.1 / 0.2.2 fix everything found by three rounds of adversarial pre-delivery review
-(gates, secret redaction, decompression bombs, port/self-loop integrity, packaging hangs,
-UI layout and documentation claims).
+0.2.1 / 0.2.2 fix what adversarial pre-delivery review found (gates, secret redaction,
+decompression bombs, port/self-loop integrity, packaging hangs, UI layout and documentation
+claims). Everything found by rounds 4–6 (fixes plus the two new gates) is recorded under
+`[Unreleased]`; the package `__version__` is still `0.2.2` — whether to cut a `0.2.3` is the
+release owner's call.
 
 > 中文文档见 [`README.md`](README.md)。本文件与中文版信息等价。
 
