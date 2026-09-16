@@ -43,10 +43,13 @@ python -m venv .venv
 
 # 3) 测试与覆盖率
 .\.venv\Scripts\python -m pytest --cov
+
+# 4) 文档里的整体覆盖率必须等于实测值（必须在第 3 步之后跑：它读 .coverage）
+.\.venv\Scripts\python scripts/check_doc_numbers.py
 ```
 
 CI（`.github/workflows/ci.yml`）会在 2 个操作系统（ubuntu-latest / windows-latest）× 3 个 Python 版本上执行同样的
-四项检查。**四项全绿**是合并的前提。
+四项检查，外加第 4 步的"文档覆盖率 vs 实测"。**全部通过**是合并的前提。
 
 > GUI 相关测试在无图形显示的环境下会自动跳过（`tests/test_gui_app.py`），
 > 因此 Linux runner 也能通过整套检查。

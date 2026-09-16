@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-444-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-445-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -334,7 +334,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # compat fixture: synthetic topology in a real encrypted .pkt
-├── tests/                         # 444 tests
+├── tests/                         # 445 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -398,17 +398,19 @@ non-passing report makes the script abort the build.
 
 ```powershell
 .\.venv\Scripts\python -m pytest --cov          # tests + coverage
+.\.venv\Scripts\python scripts/check_doc_numbers.py  # documented coverage must equal the measured one
 .\.venv\Scripts\python -m unittest discover tests   # equivalent unittest entry point
 .\.venv\Scripts\ruff check .                    # lint
 .\.venv\Scripts\ruff format --check .          # formatting
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 444 tests pass · overall coverage 87% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 445 tests pass · overall coverage 88% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
-CI runs the same four checks on **ubuntu-latest and windows-latest × Python 3.10/3.11/3.12**.
+CI runs the same four checks (plus the "documented coverage vs measured" step) on
+**ubuntu-latest and windows-latest × Python 3.10/3.11/3.12**.
 GUI tests skip automatically in headless environments.
 
 ---
@@ -506,7 +508,7 @@ Log lines are redacted, but please still review before pasting into a public iss
       Deliberately not enabled — the real 8.2 skeleton only ever contains
       `eStraightThrough`, and writing an unverified enum value could make the file
       unopenable. To be enabled after verification in Packet Tracer.
-- [x] Coverage thresholds enforced in config (`fail_under = 80`; currently overall coverage 87%,
+- [x] Coverage thresholds enforced in config (`fail_under = 80`; currently overall coverage 88%,
       `cli_generator` 100%, layout engine 99%); the per-module >=90% targets are locked
       by a focused-subset coverage assertion in `test_repo_hygiene.py`
 - [ ] More device templates (ASA, wireless controllers, …)

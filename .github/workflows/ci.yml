@@ -72,6 +72,14 @@ jobs:
       - name: 单元测试 + 覆盖率
         run: pytest --cov --cov-report=term-missing --cov-report=xml
 
+      # 第 5 步（第三轮复核 C2 后新增）：文档里写的整体覆盖率必须等于**实测值**。
+      # 为什么不能只放在单元测试里：覆盖率数字只有跑完 `pytest --cov` 才有，
+      # 而测试会话自身的覆盖率还没结束，无法自证；因此作为独立脚本紧跟其后。
+      # 它读的是上一步留下的 .coverage（tests/test_repo_hygiene.py 的聚焦子集
+      # 覆盖率会把数据写到临时文件，不会覆盖它）。
+      - name: 文档覆盖率声明 vs 实测（check_doc_numbers）
+        run: python scripts/check_doc_numbers.py
+
       - name: 上传覆盖率报告
         if: always()
         uses: actions/upload-artifact@v4

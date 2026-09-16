@@ -6,7 +6,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-444-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-445-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -355,7 +355,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 兼容性夹具（自造拓扑 + 真实 .pkt 加密容器，自检用）
-├── tests/                         # 444 项测试
+├── tests/                         # 445 项测试
 ├── scripts/                       # 可复现截图 + 只读目录验证脚本
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
@@ -445,6 +445,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 
 ```powershell
 .\.venv\Scripts\python -m pytest --cov          # 测试 + 覆盖率
+.\.venv\Scripts\python scripts/check_doc_numbers.py  # 文档里的覆盖率数字必须等于实测值
 .\.venv\Scripts\python -m unittest discover tests   # 等价的 unittest 入口
 
 .\.venv\Scripts\ruff check .                    # 静态检查
@@ -452,7 +453,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：444 项测试通过 · 整体覆盖率 87%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+**当前状态**：445 项测试通过 · 整体覆盖率 88%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
 ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
@@ -460,7 +461,8 @@ ruff format 全绿 · mypy 23 个源文件零错误。
 **XML 加固与密钥脱敏**、**HTTP 重试与截断检测**、GUI 双功能独立性与安全消毒。
 
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在
-**ubuntu-latest 与 windows-latest × Python 3.10/3.11/3.12** 上执行同样四项检查。
+**ubuntu-latest 与 windows-latest × Python 3.10/3.11/3.12** 上执行同样四项检查
+（外加"文档覆盖率 vs 实测"这一步）。
 GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能跑完整套件。
 
 ---
@@ -555,7 +557,7 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
       当前刻意未启用——真实 8.2 骨架中只出现过 `eStraightThrough`，
       凭空写入未经实证的枚举值可能导致文件无法打开。
       需在 CPT 中实测确认后再启用（这是本项目的既定原则：不写入未验证的格式取值）。
-- [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前整体覆盖率 87%、`cli_generator` 100%、布局引擎 99%），分模块 ≥90% 由 `test_repo_hygiene.py` 的聚焦子集覆盖率断言锁定
+- [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前整体覆盖率 88%、`cli_generator` 100%、布局引擎 99%），分模块 ≥90% 由 `test_repo_hygiene.py` 的聚焦子集覆盖率断言锁定
 - [x] 界面截图可复现生成（`scripts/screenshot_gui.py`）与英文文档（[`README.en.md`](README.en.md)）
 - [ ] 更多设备型号模板（ASA、无线控制器等）
 - [ ] 布局策略扩展（正交连线、层次压缩）

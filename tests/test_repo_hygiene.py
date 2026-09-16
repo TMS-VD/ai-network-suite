@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -139,6 +140,11 @@ class TestPerModuleCoverageTargets(unittest.TestCase):
                 text=True,
                 timeout=600,
                 check=False,
+                # 关键：聚焦子集必须把覆盖率数据写到**临时文件**，否则它会覆盖
+                # 仓库根的 `.coverage`——那是全量 `pytest --cov` 的产物，也是
+                # scripts/check_doc_numbers.py 唯一的实测来源（第三轮复核 C2 后
+                # 新增的"文档覆盖率 = 实测覆盖率"门禁依赖它）。
+                env={**os.environ, "COVERAGE_FILE": str(Path(tmp) / "focused.coverage")},
             )
             if proc.returncode != 0 or not report.is_file():
                 self.skipTest(
@@ -320,6 +326,30 @@ class TestGateCommandsMatchDocs(unittest.TestCase):
             with self.subTest(doc=rel):
                 self.assertIn("ruff check .", text)
                 self.assertIn("mypy src/ai_network_suite", text)
+
+    def test_doc_coverage_checker_is_wired_into_ci(self):
+        """文档覆盖率 = 实测覆盖率 这一步必须在 CI 里跑（第三轮复核 C2）。
+
+        否则它只是一个"可以手动运行"的脚本，而"文档里的覆盖率数字"仍然没有防线：
+        覆盖率掉下来时，四份文档会一致地写着旧值，一致性断言照样通过。
+        同时断言聚焦覆盖率子进程会把数据写到别处（不覆盖 .coverage）——
+        否则全量的 .coverage 会被聚焦子集覆盖成 30% 左右，把这一步变成噪声。
+        """
+        self.assertIn(
+            "scripts/check_doc_numbers.py",
+            self.ci,
+            "CI 未运行 scripts/check_doc_numbers.py：文档覆盖率的绝对正确性没有防线",
+        )
+        own_source = (REPO / "tests" / "test_repo_hygiene.py").read_text(encoding="utf-8")
+        self.assertIn(
+            "COVERAGE_FILE",
+            own_source,
+            "聚焦覆盖率子进程未隔离 .coverage，会覆盖全量覆盖率数据",
+        )
+        self.assertTrue(
+            (REPO / "scripts" / "check_doc_numbers.py").is_file(),
+            "缺少 scripts/check_doc_numbers.py",
+        )
 
     def test_no_stale_constraint_range_or_test_count_examples(self):
         """贡献者模板里的示例数字/约束区间不得停留在旧值。
