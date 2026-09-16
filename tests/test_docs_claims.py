@@ -493,8 +493,7 @@ class TestEnglishReadmeParity(unittest.TestCase):
     """
 
     FACTS: ClassVar[tuple[str, ...]] = (
-        "0.2.1",
-        "86%",
+        "0.2.2",
         "fail_under = 80",
         "466.7 px",
         "≤0.05 px",
@@ -514,6 +513,11 @@ class TestEnglishReadmeParity(unittest.TestCase):
         "--gui-smoke",
     )
 
+    #: 覆盖率数字两边都要有，且**必须相等**（绝对值需要跑一次 coverage 才能核对，
+    #: 因此这里锁"两文件互相一致"，防止只改一边）
+    COVERAGE_ZH = re.compile(r"覆盖率\s*(\d+)%")
+    COVERAGE_EN = re.compile(r"coverage\s*(\d+)%")
+
     @classmethod
     def setUpClass(cls):
         cls.zh = (REPO / "README.md").read_text(encoding="utf-8")
@@ -528,6 +532,17 @@ class TestEnglishReadmeParity(unittest.TestCase):
             len(en_sections),
             len(zh_sections),
             "英文 README 的章节数与中文版不一致（疑似漏译整节）",
+        )
+
+    def test_coverage_number_is_consistent_across_languages(self):
+        zh = self.COVERAGE_ZH.findall(self.zh)
+        en = self.COVERAGE_EN.findall(self.en)
+        self.assertTrue(zh, "中文 README 未声明覆盖率")
+        self.assertTrue(en, "英文 README 未声明覆盖率")
+        self.assertEqual(
+            set(zh),
+            set(en),
+            f"两版 README 的覆盖率声明不一致：中文 {sorted(set(zh))} vs 英文 {sorted(set(en))}",
         )
 
     def test_every_fact_appears_in_both(self):

@@ -135,7 +135,7 @@ omit = ["src/ai_network_suite/__main__.py"]
 
 [tool.coverage.report]
 # 覆盖率门禁（NFR-03）：低于阈值即失败，使"覆盖率"成为真正的门禁而不是报告。
-# 阈值取 80（NFR-03 目标）而非当前实测值 86，留出余量以免无关改动引发假红灯。
+# 阈值取 80（NFR-03 目标）而非当前实测值 87，留出余量以免无关改动引发假红灯。
 # 注意：coverage 只支持**全局**阈值。cli_generator / layout 的 >=90% 目标由
 # tests/test_repo_hygiene.py::TestPerModuleCoverageTargets 用"聚焦子集覆盖率"
 # 在子进程里实测断言（第二轮复核 A1：原先写成"由 test_docs_claims 现场断言锁定"，
