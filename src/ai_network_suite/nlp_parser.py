@@ -164,10 +164,31 @@ def _chat_json(
             模型原始返回预览或给出可操作建议）。
     """
     last_content = ""
+    last_finish = ""
     for attempt in range(3):
         json_mode = attempt % 2 == 0  # True, False, True
-        content = _chat(messages, cfg, timeout, max_tokens=max_tokens, json_mode=json_mode)
+        content, last_finish = _chat(
+            messages, cfg, timeout, max_tokens=max_tokens, json_mode=json_mode
+        )
         last_content = content or ""
+        if last_finish == "length":
+            # 截断检测（REQ-D-07）：``max_tokens`` 用尽时 JSON 必然不完整，**立即失败**。
+            #
+            # 为什么"立即"而不是走完 3 次重试：``max_tokens`` 是请求参数，重试改不了它，
+            # 再试只会白烧两次配额（第九轮 Q-8 的原始意图，由
+            # ``test_truncated_output_detected`` 与
+            # ``test_truncated_response_is_reported``（断言 ``requests == 1``）钉住）。
+            #
+            # 第十二轮修正：这个判据原先写在 :func:`_chat` 里**无条件**触发，而 GUI
+            # 「测试连接」用 ``max_tokens=1`` + ``json_mode=False``（根本不要 JSON）探测
+            # 连通性，于是 100% 报"模型输出被 max_tokens=1 截断，JSON 不完整"——
+            # 连接测试永远显示失败，真实故障（断网/鉴权）反被盖住。判据下移到"确实
+            # 需要 JSON"的这一层后：连接测试不再误报，JSON 路径的 fail-fast 语义不变。
+            raise RuntimeError(
+                f"模型输出被 max_tokens={max_tokens} 截断，JSON 不完整"
+                f"（第 {attempt + 1} 次尝试）。请调大 max_tokens"
+                "（大拓扑建议 8192 以上），或简化需求后重试。"
+            )
         if not str(last_content).strip():
             time.sleep(1.0)  # 空内容：短暂等待后重试
             continue
@@ -176,6 +197,7 @@ def _chat_json(
         except json.JSONDecodeError:
             time.sleep(0.8)
             continue
+
     if not str(last_content).strip():
         raise RuntimeError(
             "DeepSeek 连续 3 次返回空内容（服务端偶发问题或代理干扰）。请稍后重试；"
@@ -402,15 +424,28 @@ def _chat(
     timeout: int,
     max_tokens: int = 4096,
     json_mode: bool = True,
-) -> str:
-    """调用 DeepSeek chat completions，返回模型输出的 content 文本。
+) -> tuple[str, str]:
+    """调用 DeepSeek chat completions，返回 ``(content, finish_reason)``。
 
     Args:
         json_mode: 是否启用 response_format=json_object（JSON 模式要求提示词
             中含 "json" 字样，否则 DeepSeek 会返回 400；连接测试请传 False）。
 
+    Returns:
+        ``(输出文本, finish_reason)``。``finish_reason == "length"`` 表示被
+        ``max_tokens`` 截断——**截断本身不是错误**：是否算错误取决于调用方要不要
+        完整 JSON（见 :func:`_chat_json`）。因此截断判定放在需要 JSON 的那一层，
+        本函数只如实转述 API 的信息。
+
     Raises:
         RuntimeError: 未配置 key / 接口调用失败 / 返回结构异常。
+
+    .. versionchanged:: 第十二轮
+       原实现在这里**无条件**把 ``finish_reason == "length"`` 当错误抛出，消息还写着
+       "JSON 不完整"——而 GUI「测试连接」（``json_mode=False``、也根本没有 JSON）
+       恰恰用 ``max_tokens=1`` 探测连通性，于是 100% 报 "模型输出被 max_tokens=1
+       截断，JSON 不完整"。连接测试因此**永远显示失败**（用户实测报告），而真实
+       故障（断网/鉴权）反而被这条消息盖住。截断判定已下移到 :func:`_chat_json`。
     """
     api_key = str(cfg.get("api_key") or "").strip()
     if not api_key:
@@ -454,15 +489,14 @@ def _chat(
         # 而不是"返回结构异常"（对抗式复核 B3）
         raise RuntimeError(f"DeepSeek 返回结构异常: {exc}") from exc
 
-    # 截断检测（REQ-D-07）：max_tokens 用尽时 JSON 必然不完整。
-    # 此前不检查 finish_reason，触发的是"解析失败 → 原样重试 3 次"，
-    # 既浪费额度又给出误导性的错误信息。
-    if choice.get("finish_reason") == "length":
+    finish_reason = str(choice.get("finish_reason") or "")
+    # 空内容 + 被截断：一句话都没说完就被 max_tokens 卡住。这不是"JSON 不完整"，
+    # 直接说清楚（连接测试用极小 max_tokens 时可能落到这里）。
+    if finish_reason == "length" and not str(content or "").strip():
         raise RuntimeError(
-            f"模型输出被 max_tokens={max_tokens} 截断，JSON 不完整。"
-            "请调大 max_tokens（大拓扑建议 8192 以上），或简化需求后重试。"
+            f"模型在 max_tokens={max_tokens} 内没有输出任何内容就被截断。请调大 max_tokens 后重试。"
         )
-    return content
+    return str(content or ""), finish_reason
 
 
 #: 可重试的 HTTP 状态码（限流与临时性服务端错误）。

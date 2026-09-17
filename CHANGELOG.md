@@ -82,6 +82,26 @@
 
 ### Fixed
 
+- **「测试连接」永远显示失败（用户实测报告，第十二轮交付后）**：GUI 的连通性探测用
+  `max_tokens=1` + `json_mode=False`（根本不要 JSON），而截断判定
+  （`finish_reason == "length"`）当时写在 `nlp_parser._chat()` 里**无条件**触发，
+  消息还写着"JSON 不完整"。结果：**任何**有效凭据下点「测试连接」都 100% 报
+  `模型输出被 max_tokens=1 截断，JSON 不完整。请调大 max_tokens（大拓扑建议 8192 以上）`，
+  而真实故障（断网 / 鉴权失败 / 余额不足）反被这条消息盖住；截断被重试路径重复触发，
+  输出区还刷出多条相同报错。修法：
+  ① `_chat()` 改为返回 `(content, finish_reason)`，把"截断是不是错误"的判断**下移到
+  `_chat_json()`**（确实需要 JSON 的那一层）——非 JSON 探测不再误报，
+  JSON 路径的 **fail-fast 语义不变**（`max_tokens` 是请求参数，重试改不了它，
+  失败一次即抛，仍由 `test_truncated_output_detected` 与 e2e 的 `requests == 1` 钉住）；
+  ② 探测预算 `max_tokens=1` → `_CONNECTION_TEST_MAX_TOKENS = 32`，让用户真能看到模型返回；
+  ③ 成功文案如实区分"连接正常但输出被截断"；
+  ④ "一句话都没输出就被截断"改为明确报错，且消息不再谎称 JSON。
+- **API Key 关窗即丢（用户实测报告，第十二轮交付后）**：只有「保存配置」按钮会落盘，
+  用户填完 Key 点「测试连接」、看完报错直接关窗口，`config.json` 就从未生成——下次启动
+  Key 栏又是空的（用户："退出后 key 也没法保存"）。现在关窗
+  （`WM_DELETE_WINDOW`）会把**未保存**的 API 配置静默落盘后再关闭；只在"文本框的值与
+  本次会话开始时不同"才写盘（避免"打开看一眼"就把默认值写成 config.json，把"配置缺失"
+  变成"配置存在但 Key 为空"）；写盘失败只记日志 + 写输出区，**绝不阻塞关窗**。
 - **"规则取全"的分隔符表混进了手工项（第十二轮复核 R12-1）**：`U+2500`
   （BOX DRAWINGS LIGHT HORIZONTAL）的名称**不含** DASH/MINUS/HYPHEN/SWUNG/TILDE/MACRON
   任何关键词、并不满足那张表自称的规则，却被放在"纯规则派生"的

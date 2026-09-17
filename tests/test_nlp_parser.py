@@ -31,19 +31,32 @@ class FakeResponse:
 
     提供 ``status_code``：真实 Response 必有该属性，缺了就无法覆盖
     "对 429/5xx 做退避重试"（REQ-D-07）这条分支。
+    提供 ``finish_reason``（第十二轮补）：真实响应必有该字段，而截断判定
+    （``finish_reason == "length"``）依赖它——缺了就只能测到"正常返回"这一条路。
     """
 
-    def __init__(self, content: str, ok: bool = True, status_code: int | None = None):
+    def __init__(
+        self,
+        content: str,
+        ok: bool = True,
+        status_code: int | None = None,
+        finish_reason: str = "stop",
+    ):
         self._content = content
         self._ok = ok
         self.status_code = status_code if status_code is not None else (200 if ok else 500)
+        self.finish_reason = finish_reason
 
     def raise_for_status(self):
         if not self._ok:
             raise requests.exceptions.HTTPError(f"HTTP {self.status_code}")
 
     def json(self):
-        return {"choices": [{"message": {"content": self._content}}]}
+        return {
+            "choices": [
+                {"message": {"content": self._content}, "finish_reason": self.finish_reason}
+            ]
+        }
 
 
 def _fake_post(content: str):
@@ -695,7 +708,9 @@ class TestHttpRetry(unittest.TestCase):
             self._post(FakeResponse("", ok=False, status_code=429), ok) as post,
             mock.patch("ai_network_suite.nlp_parser.time.sleep"),
         ):
-            content = nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
+            content, _finish = nlp_parser._chat(
+                [{"role": "user", "content": "x"}], self.CFG, timeout=10
+            )
         self.assertEqual(content, '{"a": 1}')
         self.assertEqual(post.call_count, 2)
 
@@ -797,12 +812,20 @@ class TestHttpRetry(unittest.TestCase):
             ) as post,
             mock.patch("ai_network_suite.nlp_parser.time.sleep"),
         ):
-            content = nlp_parser._chat([{"role": "user", "content": "x"}], self.CFG, timeout=10)
+            content, _finish = nlp_parser._chat(
+                [{"role": "user", "content": "x"}], self.CFG, timeout=10
+            )
         self.assertEqual(content, '{"a": 1}')
         self.assertEqual(post.call_count, 2)
 
     def test_truncated_output_detected(self):
-        """finish_reason=length 时应给出明确的"被截断"错误，而不是盲目重试/解析失败。"""
+        """finish_reason=length 时应给出明确的"被截断"错误，而不是盲目重试/解析失败。
+
+        第十二轮：判据从 :func:`_chat` 下移到 :func:`_chat_json`（"确实需要 JSON"的
+        那一层），因此这里改测 ``_chat_json``。下移的原因见
+        ``test_connection_probe_is_not_defeated_by_tiny_max_tokens``：GUI「测试连接」
+        用 ``json_mode=False`` + 极小 ``max_tokens``，原先会被这条判据无条件误报。
+        """
 
         class _Truncated(FakeResponse):
             def json(self):
@@ -812,13 +835,55 @@ class TestHttpRetry(unittest.TestCase):
                     ]
                 }
 
-        with self._post(_Truncated("")), self.assertRaises(RuntimeError) as ctx:
-            nlp_parser._chat(
+        with self._post(_Truncated("")) as post, self.assertRaises(RuntimeError) as ctx:
+            nlp_parser._chat_json(
                 [{"role": "user", "content": "x"}], self.CFG, timeout=10, max_tokens=64
             )
         msg = str(ctx.exception)
         self.assertIn("截断", msg)
         self.assertIn("64", msg)
+        # fail-fast：max_tokens 是请求参数，重试改不了它（第九轮 Q-8 的意图）
+        self.assertEqual(post.call_count, 1, "截断不应触发重试")
+
+    def test_connection_probe_is_not_defeated_by_tiny_max_tokens(self):
+        """连通性探测（``json_mode=False`` + 极小 ``max_tokens``）**不得**被误判为失败。
+
+        用户实测缺陷（第十二轮）：GUI「测试连接」用 ``max_tokens=1`` 且不要 JSON，
+        而旧判据在 :func:`_chat` 里**无条件**把 ``finish_reason=length`` 当错误抛出，
+        消息还写着"JSON 不完整"——于是测试连接 100% 显示失败，真实故障
+        （断网/鉴权失败）反而被这条消息盖住，用户看到 4 条一模一样的报错。
+
+        这里钉住三条边界：
+        1. ``json_mode=False`` + 截断 → 返回内容与 ``finish_reason``，**不抛**；
+        2. 返回的 ``finish_reason`` 确实是 ``"length"``，GUI 据此提示"连接正常但被截断"；
+        3. 一句话都没输出就被截断（空内容）仍要报错，且消息**不再谎称 JSON**。
+        """
+        with self._post(FakeResponse("正常", finish_reason="length")):
+            content, finish = nlp_parser._chat(
+                [{"role": "user", "content": "只回复两个字：正常"}],
+                self.CFG,
+                timeout=10,
+                max_tokens=1,
+                json_mode=False,
+            )
+        self.assertEqual(content, "正常", "有内容时不应把自己截断的响应当失败")
+        self.assertEqual(finish, "length", "调用方需要 finish_reason 才能如实提示")
+
+        with (
+            self._post(FakeResponse("", finish_reason="length")),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            nlp_parser._chat(
+                [{"role": "user", "content": "x"}],
+                self.CFG,
+                timeout=10,
+                max_tokens=1,
+                json_mode=False,
+            )
+        msg = str(ctx.exception)
+        self.assertIn("没有输出任何内容", msg)
+        self.assertIn("max_tokens=1", msg)
+        self.assertNotIn("JSON", msg, "非 JSON 请求不该被说成 JSON 不完整（用户实测的误导来源）")
 
 
 if __name__ == "__main__":

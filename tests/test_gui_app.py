@@ -540,6 +540,84 @@ class TestGuiSafety(_AppTestCase):
         return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
 
 
+class TestCloseWindowPersistsApiConfig(_AppTestCase):
+    """关窗时必须把**未保存**的 API 配置落盘（第十二轮用户实测缺陷）。
+
+    现象：用户填完 API Key 点「测试连接」，看报错后直接关窗口 → ``config.json``
+    从未生成 → 下次启动 Key 栏又是空的（"退出后 key 也没法保存"）。原先只有
+    「保存配置」按钮会落盘，而"填完关窗即生效"才是 GUI 的一致预期。
+
+    注意：这里**不能真的销毁**共享根窗口（全模块共用一个 Tk root，
+    销毁会让后续用例全部 error）。因此统一 mock ``root.destroy``，
+    只断言"该不该写盘"与"写盘失败会不会阻断关窗"。
+    """
+
+    def _close_with(self, current: dict, saved: dict, save_side_effect=None):
+        """以给定的"当前输入/已落盘快照"执行关窗，返回 (save_mock, destroy_mock)。"""
+        app = self.app
+        with (
+            mock.patch.object(app, "_current_api_cfg", return_value=dict(current)),
+            mock.patch.object(app, "_current_provider_id", return_value="deepseek"),
+            mock.patch.object(app.root, "destroy") as destroy,
+            mock.patch.object(gui_app.app_config, "save_app_config") as save,
+        ):
+            if save_side_effect is not None:
+                save.side_effect = save_side_effect
+            old_saved, old_cfg = app._saved_api_cfg, app.cfg
+            app._saved_api_cfg = dict(saved)
+            try:
+                app._on_close_window()
+            finally:
+                app._saved_api_cfg = old_saved
+                app.cfg = old_cfg
+        return save, destroy
+
+    def test_unsaved_api_key_is_persisted_on_close(self):
+        """改了 Key 就关窗 → 必须写盘（这就是用户报的"key 没保存"）。"""
+        base = "https://api.deepseek.com/v1"
+        save, destroy = self._close_with(
+            {"api_base": base, "api_key": "sk-live-abcdef0123456789", "model": "deepseek-chat"},
+            {"api_base": base, "api_key": "", "model": "deepseek-chat"},
+        )
+        save.assert_called_once()
+        written = save.call_args.args[0]
+        self.assertEqual(written["api_key"], "sk-live-abcdef0123456789")
+        self.assertEqual(written["provider"], "deepseek")
+        destroy.assert_called_once()  # 关窗照常进行
+
+    def test_unchanged_config_is_not_written_on_close(self):
+        """没改任何东西就关窗 → **不**写盘。
+
+        否则"打开看一眼"就会把默认值落成 config.json，把"配置缺失"变成
+        "配置存在但是空 Key"，反而更难排查。
+        """
+        same = {
+            "api_base": "https://api.deepseek.com/v1",
+            "api_key": "sk-x",
+            "model": "deepseek-chat",
+        }
+        save, destroy = self._close_with(same, same)
+        save.assert_not_called()
+        destroy.assert_called_once()
+
+    def test_close_is_not_blocked_when_save_fails(self):
+        """写盘失败不得把用户关在窗口里（只读目录/占位文件等场景）。"""
+        save, destroy = self._close_with(
+            {"api_base": "https://h/v1", "api_key": "sk-new", "model": "m"},
+            {"api_base": "https://h/v1", "api_key": "", "model": "m"},
+            save_side_effect=OSError("拒绝访问"),
+        )
+        save.assert_called_once()
+        destroy.assert_called_once()
+
+    def test_close_handler_is_registered_on_the_window(self):
+        """关窗必须真的走到我们的处理器（而不是 Tk 默认的直接销毁）。
+
+        Tk 的 ``protocol`` 查询返回的是已注册的 command 名，其中带方法名。
+        """
+        self.assertIn("_on_close_window", self.root.protocol("WM_DELETE_WINDOW"))
+
+
 class TestThemeResolution(_AppTestCase):
     """主题解析必须在**真实窗口**上探测，而不是按 `__version__` 猜。
 

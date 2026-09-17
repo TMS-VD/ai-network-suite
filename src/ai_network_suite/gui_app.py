@@ -92,6 +92,12 @@ def _dedupe_stem(stem: str, used: set[str]) -> str:
 #: 文件名主干长度上限（保留扩展名与序号的空间）
 _MAX_FILENAME_STEM = 100
 
+#: 「测试连接」用的输出预算（token）。**不要调回 1**（第十二轮用户实测缺陷）：
+#: 1 个 token 连"正常"两个字都装不下，``finish_reason`` 必为 ``length``；
+#: 虽然截断判定已下移到需要 JSON 的那一层、连接测试不再因此误报，
+#: 但给一个能装下简短回答的预算，用户才能真的看到模型的返回内容。
+_CONNECTION_TEST_MAX_TOKENS = 32
+
 #: 共享输出区的**最小可用高度**（px）：低于它就算"界面渲染失败"。
 #: 由 `--gui-smoke` 用它断言输出区真的可用，防止"默认窗口把输出区压成一条横带"
 #: 这类只在肉眼下才看得出的问题（对抗式复核 A5）。
@@ -177,6 +183,38 @@ class NetConfigGenApp:
         self._warned_slow = False
         self._tick_after = None
         self._layout_strategy = layout.LayoutOptions().strategy
+        #: 上次落盘的 API 配置快照：关窗时据此判断"有没有没保存的改动"（第十二轮）。
+        self._saved_api_cfg = self._current_api_cfg()
+        # 关窗时静默保存未落盘的 API 配置。为什么必须做（第十二轮用户实测缺陷）：
+        # 原先只有「保存配置」按钮会落盘，用户填完 Key 点「测试连接」就直接关窗口，
+        # 于是 config.json 从未生成——下次启动 Key 栏又是空的（"退出后 key 也没法保存"）。
+        # 填 Key 后关窗即生效是与 GUI 一致的预期行为。
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close_window)
+
+    # ---------- 关窗 ----------
+    def _on_close_window(self):
+        """关窗前把**未保存**的 API 配置静默落盘，然后关闭。
+
+        只有"文本框里的值与会话开始时不同"才写盘：避免仅打开看一眼就把默认值
+        写成 config.json（那会让"配置缺失"变成"配置存在但是空 Key"，反而更难排查）。
+        写盘失败**不阻塞关窗**——原样报告到输出区并写日志；关窗本身永远继续。
+        """
+        try:
+            if self._current_api_cfg() != self._saved_api_cfg:
+                cfg = dict(self.cfg)
+                cfg.update(self._current_api_cfg())
+                cfg["provider"] = self._current_provider_id()
+                path = app_config.save_app_config(cfg)
+                self.cfg = cfg
+                self._saved_api_cfg = self._current_api_cfg()
+                _log.info("关窗：已自动保存 API 配置到 %s", path)
+        except BaseException as exc:  # 关窗不得被任何异常阻断（Kernel/SystemExit 也不例外）
+            _log.error("关窗自动保存配置失败: %s", exc)
+            with contextlib.suppress(tk.TclError):
+                self.out_text.insert(END, f"\n[警告] 关窗时自动保存配置失败: {_redact_out(exc)}\n")
+        finally:
+            with contextlib.suppress(tk.TclError):
+                self.root.destroy()
 
     # ---------- 样式 ----------
     def _configure_styles(self):
@@ -511,6 +549,8 @@ class NetConfigGenApp:
             return
         self.status_var.set(f"配置已保存: {path}")
         self.badge_var.set("● 配置已保存")
+        # 同步"已落盘"快照，关窗时就不会再做一次无谓的静默写入（第十二轮）
+        self._saved_api_cfg = self._current_api_cfg()
 
     def test_connection(self):
         cfg = self._current_api_cfg()
@@ -524,14 +564,21 @@ class NetConfigGenApp:
 
     def _work_test_connection(self, cfg: dict):
         try:
-            content = nlp_parser._chat(
+            content, finish = nlp_parser._chat(
                 [{"role": "user", "content": "只回复两个字：正常"}],
                 cfg,
                 timeout=30,
-                max_tokens=1,
+                # 第十_二轮：原为 max_tokens=1。1 个 token 连"正常"两个字都装不下，
+                # 但当时 :func:`_chat` 无条件把 finish_reason=length 当错误抛，
+                # 于是"测试连接"**永远显示失败**（用户实测报告：4 条
+                # "模型输出被 max_tokens=1 截断，JSON 不完整"）。连通性探测给一个
+                # 小但够用的预算：能真正验证鉴权+网络，又不浪费额度。
+                max_tokens=_CONNECTION_TEST_MAX_TOKENS,
                 json_mode=False,
             )
-            self.q.put(("test_ok", f"✓ 测试连接成功（模型响应: {content.strip()!r}）"))
+            shown = content.strip() or "（空响应）"
+            note = "（输出被 max_tokens 截断，但连接与鉴权正常）" if finish == "length" else ""
+            self.q.put(("test_ok", f"✓ 测试连接成功{note}（模型响应: {shown!r}）"))
         except BaseException as exc:
             # 第五轮复核 B4：这里原本是 `except Exception`，于是 `SystemExit` 之类的
             # 非 Exception 会**逃出 worker**、队列里没有任何消息 → 主线程的
