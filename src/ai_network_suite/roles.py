@@ -39,7 +39,11 @@ __all__ = [
     "CORE_ONLY_KEYWORDS",
     "EDGE_KEYWORDS",
     "FIREWALL_KEYWORDS",
+    "MODEL_ALIASES",
+    "MODEL_CATALOG",
+    "MODEL_TIER_OF",
     "Role",
+    "canonical_model",
     "edge_names",
     "is_aggregation",
     "is_core",
@@ -48,7 +52,132 @@ __all__ = [
     "is_l3_switch",
     "l3_switch_models",
     "layout_tier",
+    "model_vocabulary_for_prompt",
 ]
+
+# ---------------------------------------------------------------------------
+# 设备型号目录（**唯一事实源**）
+# ---------------------------------------------------------------------------
+#
+# 为什么单列一张目录（用户反馈"模板要规范化、多样化" + 能力测试发现）：
+# 型号名此前散落在三处——提示词里的文字说明、`topology_builder._TEMPLATE_HINT` 的
+# 模糊提示、`is_l3_switch` 的正则。结果是：模型写 `3560` 能命中模板，写
+# `Catalyst 3560-24PS` 也命中，但**没有任何一处**能回答"到底有哪些型号可选"，
+# 用户与模型都只能猜；而 `has_template` 的报错文案才是唯一线索。
+#
+# 这张表把"规范名 / 别名 / 类型 / 层级 / 端口规模"收敛到一处，供：
+# 1. `canonical_model()` 做别名归一（大小写、连字符、"Catalyst"前缀等）；
+# 2. `model_vocabulary_for_prompt()` 生成提示词里的**可选项清单**（多样化输入）；
+# 3. 模板银行自检（每个规范名都应当有对应模板，否则提示词不该推荐它）。
+#
+# 字段：规范名 -> (设备类型, 层级标签, 典型端口数, 别名元组)
+MODEL_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
+    # 接入交换机（二层）
+    "2960-24TT": ("switch", "access", 24, ("2960", "c2960", "ws-c2960", "2960-24tt")),
+    # 三层交换机（核心/汇聚）：能做 SVI 与 ip routing
+    "3560-24PS": (
+        "switch",
+        "l3",
+        24,
+        ("3560", "c3560", "ws-c3560", "catalyst3560", "3560-24ps", "multilayerswitch"),
+    ),
+    # 路由器
+    "2811": ("router", "edge-router", 2, ("c2811", "cisco2811", "isr2811")),
+    # 终端
+    "PC-PT": ("pc", "host", 1, ("pc", "pcpt", "pc-pt")),
+    "Server-PT": ("server", "server", 1, ("server", "serverpt", "server-pt")),
+    "Power Distribution Device": (
+        "power",
+        "infra",
+        0,
+        ("power", "powerdistributiondevice", "pdu"),
+    ),
+}
+
+#: 规范名的各类写法 -> 规范名（键统一小写、去掉空格/连字符/下划线）
+MODEL_ALIASES: dict[str, str] = {}
+
+#: 包含式回退的最小键长：低于它容易误判
+#: （``"pc"`` 会命中 ``"Power Distribution Device"`` 里的 "pc"？其实不会——但
+#: ``"pc"`` 会命中 ``"spc"``/``"pcie"`` 这类未知型号，所以仍要求 4 字符起）。
+_MODEL_CONTAIN_MIN_LEN = 4
+
+
+def _alias_key(text: str) -> str:
+    """把型号写法归一成查表键：小写、去掉空格/连字符/下划线/点。"""
+    return re.sub(r"[\s\-_.]+", "", text.strip().lower())
+
+
+def _build_alias_table() -> None:
+    for canonical, (_dtype, _tier, _ports, aliases) in MODEL_CATALOG.items():
+        MODEL_ALIASES[_alias_key(canonical)] = canonical
+        for alias in aliases:
+            MODEL_ALIASES.setdefault(_alias_key(alias), canonical)
+
+
+_build_alias_table()
+
+#: 规范名 -> 层级标签（"l3" 表示三层交换，"access" 表示二层接入）
+MODEL_TIER_OF: dict[str, str] = {m: v[1] for m, v in MODEL_CATALOG.items()}
+
+
+def canonical_model(device_type: str, model_hint: str | None = None) -> str | None:
+    """把型号写法归一为目录里的规范名；无法归类返回 ``None``。
+
+    归一规则（覆盖实测见过的写法）：
+    ``3560`` / ``C3560`` / ``WS-C3560`` / ``Catalyst 3560-24PS`` / ``MultiLayerSwitch``
+    → ``"3560-24PS"``；``2960`` / ``C2960`` → ``"2960-24TT"``；
+    ``Server`` / ``Server-PT`` → ``"Server-PT"``。
+
+    两级匹配：① 别名表精确命中；② **包含式回退**（``"Catalyst 3560-24PS"`` 里含
+    ``"3560"``）。回退要求键长 ≥ :data:`_MODEL_CONTAIN_MIN_LEN`，避免
+    ``"PC"`` 这种两字母键把 ``"Power Distribution Device"`` 误判成主机。
+
+    带类型校验：``type=router`` + ``model=2960`` 不会返回 ``"2960-24TT"``
+    （那只会在下游被 `_resolve_template` 判为"型号与类型不符"，不如在这里就说不清）。
+    """
+    if not model_hint:
+        return None
+    raw = _alias_key(str(model_hint))
+    if not raw:
+        return None
+    canonical = MODEL_ALIASES.get(raw)
+    if canonical is None:
+        # 包含式回退：按"规范名 -> 别名 -> 规范名自身"的顺序找最长命中，
+        # 保证 `catalyst3560-24ps` 命中 `3560-24PS` 而不是被更短的键抢走。
+        best: tuple[int, str] | None = None
+        for key, name in MODEL_ALIASES.items():
+            if len(key) < _MODEL_CONTAIN_MIN_LEN or key not in raw:
+                continue
+            if best is None or len(key) > best[0]:
+                best = (len(key), name)
+        canonical = best[1] if best else None
+    if canonical is None:
+        return None
+    expected_type = MODEL_CATALOG[canonical][0]
+    if device_type and expected_type != device_type:
+        return None
+    return canonical
+
+
+def model_vocabulary_for_prompt() -> dict[str, list[str]]:
+    """给提示词用的"可选型号清单"：``{"switch": [...], "router": [...], ...}``。
+
+    只列出**模板银行里真实存在**的规范名（多样性来自目录本身），并按层级排序
+    （三层在前），让模型有明确的、可验证的选择空间，而不是自由发挥型号名。
+    """
+    vocab: dict[str, list[str]] = {}
+    for canonical, (dtype, _tier, _ports, _aliases) in MODEL_CATALOG.items():
+        if dtype == "power":  # 基础设施，不作为网络设备推荐
+            continue
+        vocab.setdefault(dtype, []).append(canonical)
+
+    # 同一类型内：三层/核心型号排前面（模型更可能选到"能做 VLAN 间路由"的那台）
+    def rank(model: str) -> tuple[int, str]:
+        return (0 if MODEL_TIER_OF.get(model) == "l3" else 1, model)
+
+    return {k: sorted(v, key=rank) for k, v in vocab.items()}
+
 
 # ---------------------------------------------------------------------------
 # 关键词表（与重构前的字面量逐字保持一致）

@@ -870,6 +870,28 @@ def parse(
 
 # ============ 能力 2：自然语言 -> 拓扑规格（供 topology_builder 生成 .pkt） ============
 
+
+def _model_vocab_text() -> str:
+    """从**型号目录**生成提示词里的可选清单（单一事实源，避免三处各写一份）。
+
+    能力测试的教训：提示词原文只写"核心用 3560-24PS、接入用 2960-24TT"，
+    模型照抄没问题；但一旦它自由发挥（``Catalyst 3560-24PS``）就会漏配模板并静默
+    回退。把目录里的**规范名**列出来，模型有了明确、可验证的选择空间。
+    """
+    vocab = roles.model_vocabulary_for_prompt()
+    parts = []
+    for dtype, label in (
+        ("switch", "交换机"),
+        ("router", "路由器"),
+        ("pc", "主机"),
+        ("server", "服务器"),
+    ):
+        models = vocab.get(dtype) or []
+        if models:
+            parts.append(f"{label} {'/'.join(models)}")
+    return "；".join(parts)
+
+
 TOPO_GEN_SYSTEM_PROMPT = """你是一名网络工程师。用户会用自然语言描述想要的网络拓扑，你必须将其转换为严格的 JSON 规格，用于程序生成 Cisco Packet Tracer 的 .pkt 文件。
 
 输出 JSON 结构（只输出 JSON，禁止任何解释、注释或代码围栏）：
@@ -877,9 +899,10 @@ TOPO_GEN_SYSTEM_PROMPT = """你是一名网络工程师。用户会用自然语�
 
 规则：
 1. 设备类型仅限 switch（交换机）/ router（路由器）/ pc（主机）/ server（服务器）；设备名唯一且简洁（如 SW1、R1、PC1、SRV1）。
-   **型号选择（model 字段）**：核心交换机用 "3560-24PS"（三层交换机，支持 SVI 做 VLAN 间路由）；接入交换机用 "2960-24TT"；路由器 "2811"；PC/Server 用默认型号。不写 model 时按默认处理。
+   **型号必须从下面这份清单里逐字选择一个**（写别的名字会导致找不到模板而被迫回退）：__MODEL_VOCAB__。
+   核心交换机必须选"能做三层"的那个（支持 SVI 与 ip routing）；接入交换机选二层型号；不写该字段则按类型默认。
 2. 端口命名必须符合 Cisco Packet Tracer 习惯（**链路端口只用 FastEthernet**，当前不支持 GigabitEthernet 链路）：
-   - 交换机（2960 系列）：FastEthernet0/1 ~ FastEthernet0/24
+   - 交换机（2960/3560 系列）：FastEthernet0/1 ~ FastEthernet0/24
    - 路由器（2811/1841）：FastEthernet0/0、FastEthernet0/1、Serial0/0/0、Serial0/0/1
    - PC / Server：FastEthernet0
 3. links 的 src/dst 必须引用 devices 中存在的设备名；src_port/dst_port 必须是该类型设备合法的端口。
@@ -893,7 +916,15 @@ TOPO_GEN_SYSTEM_PROMPT = """你是一名网络工程师。用户会用自然语�
 9. **冗余规则（硬性）**：存在多台接入交换机 + 核心交换机时，每台接入交换机必须**直接**上联核心（禁止接入交换机之间互连，**不得形成 SW1-SW2-Core 三角形环路**）；高可用 = 每台接入交换机用**两根线**分别连到核心（双上行，可配 EtherChannel/STP 防环）。
 10. 中型公司场景：**Server 必须保留**（用户明确要求时不得省略，SRV1 连到核心交换机，提供 DHCP/DNS）；可选增强：防火墙第三个接口挂 1 台 DMZ 服务器（对外服务）。
 11. **布线示例（中型公司标准）**：接入交换机各 2 根线到核心（SW1: Fa0/23、Fa0/24 → CoreSW: Fa0/1、Fa0/2；SW2: Fa0/23、Fa0/24 → CoreSW: Fa0/3、Fa0/4）；核心到防火墙 1 根（CoreSW: Fa0/5 → FW1: Fa0/0）；防火墙到 ISP 1 根（FW1: Fa0/1 → ISP1: Fa0/0）；每台 PC 1 根到接入交换机（PC1/PC2 → SW1: Fa0/1、Fa0/2；PC3/PC4 → SW2: Fa0/1、Fa0/2）；Server 1 根到核心（SRV1: Fa0 → CoreSW: Fa0/6）。接入交换机之间禁止连线。
-12. 输出必须完整、可执行，不追问。"""
+12. **用户没说的"必需件"也要补上（合理推测，硬性）**：用户通常只描述"要能上网/内网互通/自动分配 IP"，你必须把这些意图**翻译成具体配置**，不能只搭壳子：
+    - 提到"自动分配 IP / DHCP / 员工电脑能上网" → 必须在**三层设备**（核心交换机或内网路由器）的 config 里写完整 DHCP 地址池：
+      `ip dhcp excluded-address <网关>`、`ip dhcp pool <名字>`、`network <网段> <掩码>`、`default-router <网关>`、`dns-server <DNS>`、`exit`；
+    - 每个**终端所在的 VLAN** 都要有池，池的网关与 `interface VlanN` 的地址**必须一致**；
+    - 若用户提到用服务器做 DHCP/DNS（或拓扑里有 Server），还要在每个终端 VLAN 的 SVI 下写 `ip helper-address <服务器IP>`；
+    - 出口/ISP 路由器要有 `interface Loopback0`（模拟公网地址，如 8.8.8.8/32）与默认路由。
+13. 输出必须完整、可执行，不追问。"""
+
+TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace("__MODEL_VOCAB__", _model_vocab_text())
 
 # 端口命名约定校验（自动修正到该类型默认端口）
 # 注意：当前骨架的电缆模板为 FastEthernet 铜缆，GigabitEthernet 链路会导致

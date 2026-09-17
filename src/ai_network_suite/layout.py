@@ -36,6 +36,7 @@
 from __future__ import annotations
 
 import itertools
+import re
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -188,6 +189,25 @@ def _initial_order(tiers: Mapping[int, list[str]]) -> dict[str, int]:
     return order
 
 
+def _natural_key(name: str) -> tuple:
+    """把设备名切成"人类习惯"的排序键：``SW2`` < ``SW10``（而不是字典序的 ``SW10`` < ``SW2``）。
+
+    返回可直接比较的元组：文本段与数字段交替，数字段用 ``(0, 值)``、文本段用
+    ``(1, 文本)``，保证同位置类型一致（否则 ``int`` 与 ``str`` 比较会 TypeError）。
+    没有任何数字时退化为"纯文本键"。
+    """
+    parts = re.findall(r"\d+|\D+", name)
+    key: list[tuple[int, object]] = []
+    for part in parts:
+        if part.isdigit():
+            # 去掉前导零，避免 "SW01" 与 "SW1" 排到两端
+            key.append((0, int(part)))
+        else:
+            key.append((1, part))
+    # 末尾补一个"最短优先"标记：SW1 排在 SW1A 之前
+    return (tuple(key), len(name))
+
+
 def _barycenter_sweeps(
     tiers: dict[int, list[str]],
     adj: Mapping[str, list[str]],
@@ -197,10 +217,20 @@ def _barycenter_sweeps(
 ) -> None:
     """重心法降交叉：向下扫掠 + 向上扫掠，各 ``sweeps`` 轮。
 
-    层内按"相邻层邻居的平均序号"排序；无相邻层邻居者排在后面并保持既有相对顺序
-    （稳定、确定性）。仅依赖 ``order`` 与 ``adj``，不引入随机性。
+    层内主序是"相邻层邻居的平均序号"（降交叉）；**同为无邻居或重心相同时**，
+    用 :func:`_natural_key` 的自然序做**确定性并列打破**——
+    这正是"符合人类逻辑习惯"的那一半（第十三轮）：
+
+    * 主序（降交叉）保证 **0 交叉**这类可量化质量；
+    * 并列时按名字自然序（``SW1`` 在 ``SW2`` 左边、``PC1..PC4`` 从左到右），
+      而不是按"模型恰好给的数组顺序"——后者会让同样的需求每次生成出不同的左右关系，
+      读图的人就得重新找设备。
+
+    两者不冲突：交叉数只由"相对顺序改变"决定，而并列项之间**怎么排都不改变交叉数**，
+    因此这里的选择纯粹是"在人看来顺不顺"。
     """
     n_tiers = max(tiers) + 1 if tiers else 0
+    natural = {n: _natural_key(n) for row in tiers.values() for n in row}
 
     def reorder(t: int, ref: int) -> None:
         row = tiers.get(t)
@@ -210,8 +240,9 @@ def _barycenter_sweeps(
         def key(n: str):
             refs = [order[m] for m in adj.get(n, ()) if tier.get(m) == ref]
             if refs:
-                return (0, sum(refs) / len(refs), order[n])
-            return (1, float(order[n]), order[n])
+                # 主序 = 重心；并列时用自然序（不再用 order[n]，那个是"模型给的顺序"）
+                return (0, sum(refs) / len(refs), natural[n])
+            return (1, 0.0, natural[n])
 
         row.sort(key=key)
         for i, n in enumerate(row):

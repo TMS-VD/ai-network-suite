@@ -34,7 +34,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import layout, nlp_parser, spec_contract, topology_builder, topology_quality, topology_reader
+from . import (
+    config_completion,
+    layout,
+    nlp_parser,
+    spec_contract,
+    topology_builder,
+    topology_quality,
+    topology_reader,
+)
 
 __all__ = ["ConfigsResult", "TopologyResult", "generate_configs", "generate_topology"]
 
@@ -184,6 +192,12 @@ def generate_topology(
     # sanitize_topology 现在返回新字典（不再原地改写入参）；这里的深拷贝保留为
     # 双保险，使管线对"上游是否共享对象"完全不敏感。
     spec = topology_quality.sanitize_topology(copy.deepcopy(spec))
+
+    # 「必需件」确定性补全（能力测试的结论）：结构性要求提示词能保证，但"用户没说的
+    # 必需件"（DHCP 池 / ip helper / Server 静态地址 / 出口 Loopback）实测三档全缺，
+    # 连明确写了"要有 DHCP 与 DNS"的专业提示词都没落地。这里不指望提示词，直接补，
+    # 并把"补了什么"作为 warning 告知用户（可解释、可审计）。
+    spec = config_completion.complete_spec_configs(spec)
 
     # 无模板设备类型优雅降级：跳过并向用户说明如何补齐模板。
     # 必须把 model 一起传进去——只按 type 判断会漏判"型号不在银行里"的情况，

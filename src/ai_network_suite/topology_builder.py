@@ -63,6 +63,25 @@ _TEMPLATE_HINT = {
     "server": "Server-PT",
 }
 
+
+def canonical_model(device_type: str, model_hint: str | None = None) -> str | None:
+    """把"用户/模型给的型号"**规范化**为模板银行里真实存在的型号（单一事实源）。
+
+    为什么要它（用户反馈 + 能力测试）：
+    提示词、规格校验、模板匹配三处各自硬编码型号名，用户写 ``3560`` / ``C3560`` /
+    ``Catalyst 3560-24PS`` 都落到同一个模板上，但**没有任何一处**把它们收敛成同一个
+    规范名；模板银行里到底有哪些型号，也只有 :func:`has_template` 的报错才说得清。
+
+    规范名与别名表由 :data:`ai_network_suite.roles.MODEL_CATALOG` 统一给出
+    （避免再次出现"三处各写一份"的老问题：REQ-D-09 那次是 ``is_edge``）。
+
+    Returns:
+        规范型号（如 ``"3560-24PS"``）；无法归类时返回 ``None``（调用方按"该类型默认"
+        处理，与既有行为一致）。
+    """
+    return roles.canonical_model(device_type, model_hint)
+
+
 # 端口命名约定（供 spec 编写与后续 LLM 提示词使用）
 PORT_CONVENTIONS = {
     "switch": "FastEthernet0/1 ~ FastEthernet0/24（2960 系列），上联口 GigabitEthernet0/1/2",
@@ -174,10 +193,17 @@ def _resolve_template(
     default_hint = _TEMPLATE_HINT.get(device_type, "")
     type_mismatch: str | None = None
 
+    # 0) 型号**规范化**：把 `3560`/`C3560`/`Catalyst 3560-24PS` 等写法收敛为目录里的
+    #    规范名，再拿去匹配模板。此前这一步不存在，靠 `model_hint.lower() in key`
+    #    的模糊包含侥幸命中；一旦模型写出 `Catalyst 3560-24PS` 这种带厂商前缀的写法
+    #    就会漏配并静默回退到默认型号（能力测试要求"模板规范化"）。
+    canonical = roles.canonical_model(device_type, model_hint)
+    match_hint = canonical or model_hint
+
     # 1) 请求的型号（必须类型相符）
-    if model_hint:
+    if match_hint:
         for key, el in bank.items():
-            if model_hint.lower() in key:
+            if match_hint.lower() in key:
                 if _template_type_ok(el, device_type):
                     return copy.deepcopy(el), None
                 type_mismatch = (
@@ -193,7 +219,7 @@ def _resolve_template(
                 note = None
                 if type_mismatch:
                     note = f"{type_mismatch}；已改用该类型的默认型号（{key}）。"
-                elif model_hint and model_hint.lower() not in key:
+                elif model_hint and (match_hint or model_hint).lower() not in key:
                     note = (
                         f"设备型号 {model_hint} 没有可用模板，已回退为该类型的默认型号 "
                         f"（{key}）；如需精确型号，请用 collect_templates.py 导入其模板。"
@@ -368,12 +394,23 @@ def _clone_device(
     # 坐标：显式写逻辑工作区（物理槽坐标由 _setup_device_physical 单独负责）
     _set_logical_position(dev, x, y)
     # 配置注入
+    #
+    # 模板**没有** RUNNINGCONFIG 节点时要自己建一个（第十三轮能力测试实测）：
+    # `PC-PT.xml` 与 `Server-PT.xml` 的顶层只有 `<ENGINE>` 与 `<WORKSPACE>`，
+    # 根本没有 RUNNINGCONFIG——于是**给 PC/Server 的任何配置都被静默丢弃**：
+    #   * 功能② 已文档化的 "Server 的 CPT 图形界面配置步骤"、"PC 的 DHCP 说明"
+    #     在导出的 .txt 里看得到，进了 `.pkt` 却一个字都不剩
+    #     （用户实测那份 配置文档.txt 有 SRV1 段落，而 .pkt 里 SRV1 的 LINE 数是 0）；
+    #   * 功能① 的 DHCP 补全也因此没法把"服务器地址"告诉用户。
+    # 网络设备（交换机/路由器）本来就有该节点，所以此前一直没暴露。
     rc = dev.find(".//RUNNINGCONFIG")
-    if rc is not None:
-        for stale in rc.findall("LINE"):
-            rc.remove(stale)
-        for cfg_line in normalize_running_config(config):
-            ET.SubElement(rc, "LINE").text = cfg_line
+    if rc is None:
+        engine = dev.find("./ENGINE")
+        rc = ET.SubElement(engine if engine is not None else dev, "RUNNINGCONFIG")
+    for stale in rc.findall("LINE"):
+        rc.remove(stale)
+    for cfg_line in normalize_running_config(config):
+        ET.SubElement(rc, "LINE").text = cfg_line
     return dev
 
 
