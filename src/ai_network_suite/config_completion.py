@@ -283,6 +283,18 @@ def _iface_of_nexthop(cfg: list[str], nexthop: str) -> str | None:
     return None
 
 
+def _looks_private(ip: str) -> bool:
+    """是否是 RFC1918 私网地址（内网侧接口的判据）。"""
+    parts = ip.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        a, b = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
+
+
 def _same_subnet(a: str, b: str) -> bool:
     """极简同网段判断：本项目内网都是 /24（及 WAN 的 /30），按前三段比即可。"""
     try:
@@ -322,6 +334,25 @@ def _firewall_datapath(cfg: list[str]) -> tuple[str | None, str | None]:
         )
         if m and inside is None:
             inside = _iface_of_nexthop(cfg, m.group(1))
+
+    # 还没有 inside：用"内网网段的接口 IP"推断。
+    # 为什么需要（能力测试实测）：防火墙**只有默认路由**时（内网回程路由本就该由我们补），
+    # 上面按"回程路由"找 inside 会全军覆没——而 inside 完全可以由接口地址认出来
+    # （192.168.x / 10.x 是内网侧）。没有这条兜底，NAT 在该场景下会被整段跳过，
+    # 形成"要补回程路由才能补 NAT、要补 NAT 才能补回程路由"的死结。
+    if inside is None:
+        current = None
+        for raw in cfg:
+            line = str(raw).strip()
+            m = re.match(r"^interface\s+(\S+)$", line, re.IGNORECASE)
+            if m:
+                current = m.group(1)
+                continue
+            m = re.match(r"^ip\s+address\s+(\d+\.\d+\.\d+\.\d+)\s+\S+$", line, re.IGNORECASE)
+            if m and current and _looks_private(m.group(1)):
+                inside = current
+                break
+
     for raw in cfg:
         m = re.match(
             r"^ip\s+route\s+0\.0\.0\.0\s+0\.0\.0\.0\s+(\S+)$", str(raw).strip(), re.IGNORECASE

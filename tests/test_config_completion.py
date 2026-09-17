@@ -206,6 +206,79 @@ class TestCompletion(unittest.TestCase):
         ]
         self.assertEqual(cc.extract_svi_networks(cfg2), {10: ("192.168.10.1", "255.255.255.0")})
 
+    def test_server_vlan_falls_back_when_not_wired(self):
+        """服务器**没有链路**（或没接在配了 access vlan 的口上）时退化为 VLAN 30 约定。
+
+        这里不是"猜一个"，而是回到项目文档一直写的约定（服务器 VLAN 30 / .254）。
+        """
+        spec = _spec()
+        spec["links"] = []  # 断开服务器
+        core = next(d for d in spec["devices"] if d["name"] == "CoreSW")
+        core["config"] += ["interface Vlan30", "ip address 192.168.30.1 255.255.255.0", "exit"]
+        out = cc.complete_spec_configs(spec)
+        srv = "\n".join(next(d for d in out["devices"] if d["name"] == "SRV1")["config"])
+        self.assertIn("192.168.30.254", srv, "无接线信息时应回到 VLAN30 约定")
+
+    def test_server_vlan_uses_highest_when_no_vlan30(self):
+        """既没接线信息、也没有 VLAN 30 时，退化为**最大**的 VLAN 号（而不是最小的）。
+
+        第一版取最小 VLAN，结果把服务器地址放进了 VLAN10 而它物理上不在那儿——
+        这类"看起来配齐了、实际不通"的问题最难排查，所以退化策略也要钉住。
+        """
+        spec = _spec()
+        spec["links"] = []  # 无接线信息
+        out = cc.complete_spec_configs(spec)
+        srv = "\n".join(next(d for d in out["devices"] if d["name"] == "SRV1")["config"])
+        # 该 fixture 只有 VLAN 10 / 20 → 取最大的 20（而不是最小的 10）
+        self.assertIn("192.168.20.254", srv)
+        self.assertNotIn("192.168.10.254", srv)
+
+    def test_inside_gateway_falls_back_to_dot_two(self):
+        """防火墙没有现成回程路由时，inside 网关取该接口网段的 .2（对端设备典型地址）。
+
+        这里刻意**去掉**那条现成回程路由，走到"按接口 IP 推断"的兜底分支——
+        正是"防火墙只有默认路由"的真实场景（内网回程路由本就该由我们补）。
+        """
+        spec = _spec()
+        fw = next(d for d in spec["devices"] if d["name"] == "FW1")
+        fw["config"] = [
+            ln.replace("192.168.20.2 255.255.255.0", "10.0.0.2 255.255.255.0")
+            for ln in fw["config"]
+            if not ln.startswith("ip route 192.168.10.0")
+        ]
+        out = cc.complete_spec_configs(spec)
+        cfg = next(d for d in out["devices"] if d["name"] == "FW1")["config"]
+        # 兜底地址 = inside 接口 IP 的同网段 .2
+        self.assertIn("ip route 192.168.20.0 255.255.255.0 10.0.0.2", cfg)
+        self.assertIn("ip route 192.168.10.0 255.255.255.0 10.0.0.2", cfg)
+
+    def test_firewall_without_datapath_is_left_alone(self):
+        """推不出 inside/outside 时**不补** NAT（宁可少补，也不写错方向）。
+
+        这条比"补上"更重要：NAT 方向写反会让内网彻底不通，而且配置看起来是齐的。
+        """
+        spec = _spec()
+        fw = next(d for d in spec["devices"] if d["name"] == "FW1")
+        fw["config"] = ["hostname FW1"]  # 没有接口、没有路由 → 数据通路推不出来
+        out = cc.complete_spec_configs(spec)
+        cfg = "\n".join(next(d for d in out["devices"] if d["name"] == "FW1")["config"])
+        self.assertNotIn("ip nat inside source", cfg)
+        self.assertNotIn("access-list", cfg)
+
+    def test_warnings_explain_every_completion(self):
+        """每次补全都要有一条人能看懂、能审计的说明。"""
+        out = cc.complete_spec_configs(_spec())
+        joined = "\n".join(out.get("warnings") or [])
+        for expect in ("SRV1", "DHCP", "helper", "NAT", "Loopback"):
+            self.assertIn(expect, joined, f"补全说明里缺 {expect}")
+
+    def test_already_completed_spec_is_returned_unchanged(self):
+        """带"已补全"标记的 spec 直接原样返回（配置与说明都不再追加）。"""
+        once = cc.complete_spec_configs(_spec())
+        n_warn = len(once.get("warnings") or [])
+        twice = cc.complete_spec_configs(copy.deepcopy(once))
+        self.assertEqual(len(twice.get("warnings") or []), n_warn)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
