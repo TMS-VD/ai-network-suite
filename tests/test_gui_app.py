@@ -22,6 +22,7 @@ import tempfile
 import unittest
 import warnings
 from pathlib import Path
+from typing import ClassVar
 from unittest import mock
 
 # 导入阶段就要能容错：如果 runner 的 Python 没有编入 tkinter（部分 Linux 环境如此），
@@ -653,6 +654,109 @@ class TestCloseWindowPersistsApiConfig(_AppTestCase):
         Tk 的 ``protocol`` 查询返回的是已注册的 command 名，其中带方法名。
         """
         self.assertIn("_on_close_window", self.root.protocol("WM_DELETE_WINDOW"))
+
+
+class TestExportTopologyReport(_AppTestCase):
+    """①「生成拓扑」的输出必须能导出（用户反馈）。
+
+    用户原话："进行功能①后的会在输出栏给出信息，但是这些信息没法使用导出功能…
+    我认为两个功能的信息输出都是有必要进行导出的，功能①的信息导出可以便于审查或
+    溯源，以此来排查问题。" 且要求默认路径跟随①的输出路径/②选中的 .pkt 所在文件夹。
+    """
+
+    SPEC: ClassVar[dict] = {
+        "devices": [
+            {"name": "CoreSW", "type": "switch", "config": ["hostname CoreSW", "vlan 10"]},
+            {"name": "PC/1", "type": "pc", "config": []},
+            {"name": "PC_1", "type": "pc", "config": []},  # 消毒后与 PC/1 同名，须去重
+        ],
+        "links": [],
+    }
+
+    def setUp(self):
+        super().setUp()
+        self._saved = (
+            self.app.last_topo_text,
+            self.app.last_topo_result,
+            self.app.last_topo_out_path,
+            self.app.last_cfg_result,
+        )
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        (
+            self.app.last_topo_text,
+            self.app.last_topo_result,
+            self.app.last_topo_out_path,
+            self.app.last_cfg_result,
+        ) = self._saved
+
+    def test_report_and_per_device_configs_are_written(self):
+        self.app.last_topo_text = "【拓扑生成成功】\n已生成: X\n\n【拓扑规格 JSON】\n{}"
+        self.app.last_topo_result = self.SPEC
+        with tempfile.TemporaryDirectory() as tmp:
+            target = self.app.export_topology_report(out_dir=tmp, ask=False)
+            self.assertIsNotNone(target)
+            self.assertTrue(target.startswith(tmp), "应写进用户选定的目录")
+            report = Path(target) / "生成信息.txt"
+            self.assertTrue(report.is_file(), "输出栏全文必须落盘")
+            self.assertIn("【拓扑生成成功】", report.read_text(encoding="utf-8"))
+            # 导出的文本不得含 CRLF（粘进 CPT CLI 与仓库 LF 约定都要求 LF）
+            self.assertNotIn(b"\r\n", report.read_bytes(), "导出文本不应是 CRLF")
+            cfg_dir = Path(target) / "config"
+            names = sorted(p.name for p in cfg_dir.glob("*.txt"))
+            self.assertEqual(len(names), 3, f"3 台设备各一个文件（重名已去重）: {names}")
+            self.assertIn("CoreSW.txt", names)
+            self.assertIn("PC_1-2.txt", names, "同名设备须追加序号，不能静默覆盖")
+            self.assertIn("hostname CoreSW", (cfg_dir / "CoreSW.txt").read_text(encoding="utf-8"))
+
+    def test_two_exports_do_not_overwrite_each_other(self):
+        """连续导出两次不能互相覆盖（用时间戳子目录）。"""
+        self.app.last_topo_text = "【拓扑生成成功】"
+        self.app.last_topo_result = self.SPEC
+        with tempfile.TemporaryDirectory() as tmp:
+            first = self.app.export_topology_report(out_dir=tmp, ask=False)
+            # 同秒内连点也要各留一份：这里直接改状态再导一次，断言目录不同
+            self.app.last_topo_text = "【拓扑生成成功】第二次"
+            second = self.app.export_topology_report(out_dir=tmp, ask=False)
+            self.assertNotEqual(first, second)
+
+    def test_nothing_generated_yet_exports_nothing(self):
+        """还没跑①就点导出 → 不写任何文件、不弹窗（ask=False）。"""
+        self.app.last_topo_text = ""
+        self.app.last_topo_result = None
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertIsNone(self.app.export_topology_report(out_dir=tmp, ask=False))
+            self.assertEqual(list(Path(tmp).iterdir()), [], "不该留下任何产物")
+
+    def test_export_defaults_to_the_product_folder(self):
+        """默认导出目录必须跟随产物所在文件夹（用户明确要求）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            pkt = Path(tmp) / "topology.pkt"
+            pkt.write_bytes(b"x")
+            self.app.last_topo_out_path = str(pkt)
+            self.assertEqual(self.app._default_export_dir(is_topo=True), tmp)
+            # ② 侧跟随选中的 .pkt 所在目录
+            self.app.topo_var.set(str(pkt))
+            self.assertEqual(self.app._default_export_dir(is_topo=False), tmp)
+
+    def test_default_dir_is_empty_when_nothing_to_follow(self):
+        """没有可跟随的产物时返回空串（交给对话框自己的记忆，不要瞎猜目录）。"""
+        self.app.last_topo_out_path = ""
+        self.app.topo_var.set("")
+        self.assertEqual(self.app._default_export_dir(is_topo=True), "")
+
+    def test_feature_one_result_is_remembered_for_export(self):
+        """①的结果必须被记下来，否则导出按钮永远"无内容"（用户报的那个弹窗）。"""
+        self.app._show_result("【拓扑生成成功】\n{}", self.SPEC, is_topo=True)
+        self.assertEqual(self.app.last_topo_text, "【拓扑生成成功】\n{}")
+        self.assertEqual(self.app.last_topo_result, self.SPEC)
+        # ①执行后②的结果必须清掉（避免导出到上一次的配置）
+        self.assertIsNone(self.app.last_cfg_result)
+        # 反向：②执行后①的文本要清掉，避免导出误导性的旧报告
+        self.app._show_result("配置", {"devices": []}, is_topo=False)
+        self.assertEqual(self.app.last_topo_text, "")
+        self.assertIsNone(self.app.last_topo_result)
 
 
 class TestThemeResolution(_AppTestCase):

@@ -169,6 +169,14 @@ class NetConfigGenApp:
         self.q: queue.Queue = queue.Queue()
         self.cfg = app_config.load_app_config()
         self.last_cfg_result: dict | None = None
+        #: ①「生成拓扑」在输出栏留下的文本（【拓扑生成成功】+ 警告 + 质量建议 +
+        #: 拓扑规格 JSON）。用户反馈：这些信息"没法使用导出功能"——而它们正是
+        #: 审查/溯源要用的东西，必须能落盘。
+        self.last_topo_text: str = ""
+        #: ① 的 .pkt 输出路径（由 worker 回传），用于把导出默认目录定到同一个文件夹
+        self.last_topo_out_path: str = ""
+        #: ① 的拓扑规格 dict（导出时按设备拆出配置文件）
+        self.last_topo_result: dict | None = None
 
         self._configure_styles()
         self._build_header()
@@ -463,6 +471,14 @@ class NetConfigGenApp:
             bootstyle="primary-outline",
             command=self.export_configs,
         ).pack(side=LEFT, padx=(0, 8))
+        # ① 的信息也要能导出（用户反馈）：输出栏里的【拓扑生成成功】/警告/质量建议/
+        # 完整规格 JSON 正是审查与溯源要用的东西，此前只能手动复制、无法落盘。
+        tb.Button(
+            btns,
+            text="导出拓扑信息",
+            bootstyle="success-outline",
+            command=self.export_topology_report,
+        ).pack(side=LEFT, padx=(0, 8))
         tb.Button(
             btns,
             text="清空",
@@ -664,7 +680,7 @@ class NetConfigGenApp:
                 layout_options=layout_options,
                 progress=lambda msg: setattr(self, "_busy_topo_phase", msg),
             )
-            self.q.put(("topo_ok", "\n".join(result.summary_lines()), result.spec))
+            self.q.put(("topo_ok", "\n".join(result.summary_lines()), result.spec, out_path))
         except BaseException as exc:
             # 用 BaseException 兜底：worker 抛 SystemExit/KeyboardInterrupt 时若不入队，
             # 主线程的忙碌闩锁永远不会解除，按钮会永久禁用（对抗式复核 A17）。
@@ -789,13 +805,47 @@ class NetConfigGenApp:
         self.root.clipboard_append(text)
         self.status_var.set("已复制到剪贴板")
 
-    def export_configs(self):
-        if not self.last_cfg_result:
-            messagebox.showinfo("无可导出内容", "请先在“生成配置指令”中生成配置。")
-            return
-        out_dir = filedialog.askdirectory(title="选择导出目录（每台设备一个 .txt）")
-        if not out_dir:
-            return
+    # ---------- 导出 ----------
+    def _default_export_dir(self, is_topo: bool) -> str:
+        """导出对话框的**默认目录**（用户反馈：默认路径应跟随产物所在文件夹）。
+
+        为什么不是笼统地给用户主目录：产物与它的导出报告放在一起才好溯源——
+        排查问题时"这个 .pkt 是哪次生成、当时给了什么警告"应当在同一个文件夹里。
+
+        * ① 拓扑信息 → ① 的 ``.pkt`` **所在文件夹**（``last_topo_out_path`` 的目录）；
+        * ② 配置指令 → ② 选中的 ``.pkt`` **所在文件夹**（``topo_var`` 的目录）。
+        * 都拿不到（例如还没生成过）→ 当前工作目录，交给对话框自己的记忆。
+
+        返回空串时 Tk 会用对话框自己的上次位置，行为与改动前一致。
+        """
+        candidate = ""
+        if is_topo:
+            candidate = self.last_topo_out_path or ""
+        else:
+            candidate = self.topo_var.get().strip() or self.last_topo_out_path or ""
+        if not candidate:
+            return ""
+        directory = os.path.dirname(os.path.abspath(candidate))
+        return directory if os.path.isdir(directory) else ""
+
+    def _ask_export_dir(self, title: str, is_topo: bool) -> str:
+        """弹出"选择导出目录"对话框，并把默认目录定到产物所在文件夹。
+
+        单独抽出来是为了让 mypy 看得见类型：``filedialog.askdirectory`` 的
+        ``initialdir`` 是 ``str | None``，若用 ``**kwargs`` 展开一个
+        ``dict[str, str]``，mypy 会报 arg-type（实测 4 处）。
+        """
+        default = self._default_export_dir(is_topo=is_topo)
+        if default:
+            return filedialog.askdirectory(title=title, initialdir=default) or ""
+        return filedialog.askdirectory(title=title) or ""
+
+    def _write_device_configs(self, out_dir: str, devices: list) -> tuple[int, list[str]]:
+        """把每台设备的配置写成 ``<消毒设备名>.txt``，返回 ``(成功数, 失败清单)``。
+
+        抽出来共用（①的拓扑报告与②的配置导出都要按设备落盘），因此
+        "设备名消毒 / 重名去重 / LF 换行 / 单个失败不拖垮整批"这四条约束只有一份实现。
+        """
         exported = 0
         failed: list[str] = []
         # 文件名去重（第三轮复核 A7）：消毒与截断会把不同设备名映射到同一个主干
@@ -803,12 +853,12 @@ class NetConfigGenApp:
         # 而原实现对同名文件**静默覆盖**——磁盘上少一个文件，状态栏却仍报
         # "已导出 N 个文件"，用户以为配置齐了。这里改为追加 `-2`/`-3` 序号。
         used_stems: set[str] = set()
-        for dev in self.last_cfg_result["devices"]:
+        for dev in devices:
             # 设备名来自 LLM 输出，必须消毒后再拼路径：否则形如 "..\\x" 的名字
             # 可以写到用户所选目录之外（评估缺陷 F-17/REQ-D-10）。
             safe = _safe_filename(str(dev.get("name", "")))
             safe = _dedupe_stem(safe, used_stems)
-            content = "\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)"
+            content = "\n".join(dev["config"]) if dev.get("config") else "(主机设备，无需配置)"
             try:
                 # `newline=""`：**不要让 Windows 文本模式把 \n 翻成 \r\n**。
                 # 理由有两条：① 仓库的 `.gitignore`/卫生用例把 `.txt` 声明为 LF，
@@ -825,17 +875,111 @@ class NetConfigGenApp:
                 # 单个设备失败不应该让**其余设备**都导不出去（原先直接 return）
                 _log.error("导出 %s 失败: %s", safe, exc)
                 failed.append(f"{safe}: {exc}")
-        if failed:
-            messagebox.showerror(
-                "部分设备导出失败",
-                f"成功 {exported} 个，失败 {len(failed)} 个：\n" + "\n".join(failed[:5]),
+        return exported, failed
+
+    def export_topology_report(self, out_dir: str | None = None, ask: bool = True) -> str | None:
+        """导出①「生成拓扑」在输出栏留下的信息（用户反馈新增）。
+
+        用户原话："功能① 的信息导出可以便于审查或溯源，以此来排查问题。"
+        产出（写进 ``out_dir/<时间戳>-topology/`` 子目录，避免连续几次导出互相覆盖）：
+
+        * ``生成信息.txt`` —— 输出栏的**全文**（成功行 / 跳过设备 / 警告 /
+          架构质量建议 / 完整「拓扑规格 JSON」/ 下一步提示）；
+        * ``config/<设备名>.txt`` —— 每台设备的配置（从规格 JSON 里取），
+          便于逐台核对或直接粘进 CPT 的 CLI。
+
+        只导出**已脱敏**的文本（``self.last_topo_text`` 来自界面写入路径），
+        因此不会把 api_base 里的凭据写进文件。
+        """
+        if not self.last_topo_text.strip():
+            if ask:
+                messagebox.showinfo("无拓扑信息", "请先执行功能①「生成拓扑」。")
+            return None
+        if out_dir is None:
+            # 显式分支而不是 **kwargs：Tk 的 askdirectory 签名要求 initialdir 为
+            # str | None，展开一个 dict 会让 mypy 拿不到类型（实测 4 处 arg-type）。
+            picked = self._ask_export_dir("选择导出目录（① 拓扑生成信息 + 每台设备配置）", True)
+            if not picked:
+                return None
+            out_dir = picked
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        # 同一秒内连点两次会算出同一个时间戳目录，而那会**静默覆盖**上一次的导出
+        # （与"设备名重名"同一个坑，第三轮复核 A7 的教训）。这里先按磁盘实际情况
+        # 去重：目录已存在就追加 -2/-3。
+        target = ""
+        for suffix in range(1, 100):
+            candidate = os.path.join(
+                out_dir, f"{stamp}-topology" if suffix == 1 else f"{stamp}-topology-{suffix}"
             )
+            if not os.path.exists(candidate):
+                target = candidate
+                break
+        if not target:
+            _log.error("同名导出目录过多，放弃本次导出: %s", out_dir)
+            if ask:
+                messagebox.showerror("导出失败", "同名导出目录过多，请更换目录或稍后重试。")
+            return None
+        failed: list[str] = []
+        try:
+            os.makedirs(os.path.join(target, "config"), exist_ok=True)
+        except OSError as exc:
+            _log.error("创建导出目录失败: %s", exc)
+            if ask:
+                messagebox.showerror("导出失败", f"无法创建目录：{exc}")
+            return None
+        try:
+            with open(os.path.join(target, "生成信息.txt"), "w", encoding="utf-8", newline="") as f:
+                f.write(self.last_topo_text.rstrip() + "\n")
+        except OSError as exc:
+            _log.error("写入生成信息失败: %s", exc)
+            failed.append(f"生成信息.txt: {exc}")
+        devices = list((self.last_topo_result or {}).get("devices") or [])
+        exported, dev_failed = (
+            self._write_device_configs(os.path.join(target, "config"), devices)
+            if devices
+            else (0, [])
+        )
+        failed += dev_failed
+        if failed:
+            if ask:
+                messagebox.showerror(
+                    "部分内容导出失败", f"失败 {len(failed)} 项：\n" + "\n".join(failed[:5])
+                )
+            self.status_var.set(f"导出有失败项（详见输出区）: {target}")
+            self.badge_var.set("● 部分导出失败")
+            return target
+        self.status_var.set(f"已导出①的生成信息与 {exported} 台设备配置到: {target}")
+        self.badge_var.set("● 已导出")
+        return target
+
+    def export_configs(self, out_dir: str | None = None, ask: bool = True):
+        if not self.last_cfg_result:
+            if ask:
+                messagebox.showinfo(
+                    "无可导出内容",
+                    "请先在“生成配置指令”中生成配置。\n"
+                    "（功能①的“生成拓扑”信息请用左边的“导出拓扑信息”按钮。）",
+                )
+            return None
+        if out_dir is None:
+            picked = self._ask_export_dir("选择导出目录（每台设备一个 .txt）", False)
+            if not picked:
+                return None
+            out_dir = picked
+        exported, failed = self._write_device_configs(out_dir, self.last_cfg_result["devices"])
+        if failed:
+            if ask:
+                messagebox.showerror(
+                    "部分设备导出失败",
+                    f"成功 {exported} 个，失败 {len(failed)} 个：\n" + "\n".join(failed[:5]),
+                )
             self.status_var.set(f"已导出 {exported} 个文件，{len(failed)} 个失败: {out_dir}")
             self.badge_var.set("● 部分导出失败")
-            return
+            return out_dir
         self.status_var.set(
             f"已导出 {exported} 个文件到: {out_dir}" if exported else "没有可导出的设备"
         )
+        return out_dir
 
     # ---------- 队列轮询（UI 线程更新） ----------
     def _show_result(self, text: str, result: dict | None, is_topo: bool):
@@ -843,8 +987,12 @@ class NetConfigGenApp:
         self.out_text.insert("1.0", _redact_out(text))
         if is_topo:
             self.last_cfg_result = None
+            self.last_topo_text = text
+            self.last_topo_result = result
         else:
             self.last_cfg_result = result
+            self.last_topo_text = ""
+            self.last_topo_result = None
         self.status_var.set("✓ 生成完成")
         self.badge_var.set("● 就绪")
 
@@ -856,6 +1004,9 @@ class NetConfigGenApp:
                 try:
                     if kind == "topo_ok":
                         self._show_result(item[1], item[2], is_topo=True)
+                        # 记下①的产物路径：导出①的信息时默认落到**它所在的文件夹**
+                        # （用户反馈：默认路径跟随①的输出路径）
+                        self.last_topo_out_path = item[3] if len(item) > 3 else ""
                         self._busy_topo = False
                     elif kind == "cfg_ok":
                         self._show_result(item[1], item[2], is_topo=False)
