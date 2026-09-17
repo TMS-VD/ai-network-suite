@@ -71,21 +71,53 @@ __all__ = [
 # 3. 模板银行自检（每个规范名都应当有对应模板，否则提示词不该推荐它）。
 #
 # 字段：规范名 -> (设备类型, 层级标签, 典型端口数, 别名元组)
+#
+# 第十三轮：用户提供了 CPT 全部 5 大类共 192 台设备（144 个型号），
+# 从中**定向提取**了 21 个属于现有四类（switch/router/pc/server）的型号进来。
+# IoT/无线/云/ASA/配电器等需要新增设备大类，不在本轮范围。
 MODEL_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
-    # 接入交换机（二层）
-    "2960-24TT": ("switch", "access", 24, ("2960", "c2960", "ws-c2960", "2960-24tt")),
-    # 三层交换机（核心/汇聚）：能做 SVI 与 ip routing
+    # ---- 接入交换机（二层） ----
+    "2960-24TT": ("switch", "access", 24, ("2960", "c2960", "ws-c2960")),
+    "2950-24": ("switch", "access", 24, ("2950", "c2950")),
+    "2950T-24": ("switch", "access", 24, ("2950t", "c2950t")),
+    "Switch-PT": ("switch", "access", 6, ("switchpt", "switch-pt", "ptswitch")),
+    # ---- 三层交换机（核心/汇聚）：能做 SVI 与 ip routing ----
     "3560-24PS": (
         "switch",
         "l3",
         24,
-        ("3560", "c3560", "ws-c3560", "catalyst3560", "3560-24ps", "multilayerswitch"),
+        ("3560", "c3560", "ws-c3560", "catalyst3560", "multilayerswitch"),
     ),
-    # 路由器
+    "3650-24PS": ("switch", "l3", 24, ("3650", "c3650", "ws-c3650", "catalyst3650")),
+    "IE-2000": ("switch", "l3", 10, ("ie2000", "ie-2000", "ie2000-8t")),
+    # ---- 路由器 ----
     "2811": ("router", "edge-router", 2, ("c2811", "cisco2811", "isr2811")),
-    # 终端
+    "1841": ("router", "edge-router", 2, ("c1841", "cisco1841", "isr1841")),
+    "1941": ("router", "edge-router", 2, ("c1941", "cisco1941", "isr1941")),
+    "2620XM": ("router", "edge-router", 1, ("c2620", "2620")),
+    "2621XM": ("router", "edge-router", 2, ("c2621", "2621")),
+    "2901": ("router", "edge-router", 2, ("c2901", "isr2901", "isr2900")),
+    "2911": ("router", "edge-router", 3, ("c2911", "isr2911")),
+    "ISR4321": ("router", "edge-router", 2, ("4321", "isr4321", "c4321")),
+    "ISR4331": ("router", "edge-router", 3, ("4331", "isr4331", "c4331")),
+    "819HGW": ("router", "edge-router", 4, ("819", "c819", "819hg")),
+    "829": ("router", "edge-router", 4, ("c829",)),
+    "CGR1240": ("router", "edge-router", 4, ("cgr1240", "cgr", "1240")),
+    "Router-PT": ("router", "edge-router", 4, ("routerpt", "router-pt", "ptrouter")),
+    # ---- 终端（都只有 FastEthernet0，可作主机） ----
     "PC-PT": ("pc", "host", 1, ("pc", "pcpt", "pc-pt")),
+    "Laptop-PT": ("pc", "host", 1, ("laptop", "laptoppt", "laptop-pt")),
+    "Printer-PT": ("pc", "host", 1, ("printer", "printerpt", "printer-pt")),
+    "7960": ("pc", "host", 1, ("ip-phone", "ipphone", "ipphonept", "phone7960")),
+    "WiredEndDevice-PT": (
+        "pc",
+        "host",
+        1,
+        ("wiredenddevice", "wiredenddevicept", "enddevice"),
+    ),
+    # ---- 服务器 ----
     "Server-PT": ("server", "server", 1, ("server", "serverpt", "server-pt")),
+    # ---- 基础设施（不作为网络设备推荐） ----
     "Power Distribution Device": (
         "power",
         "infra",

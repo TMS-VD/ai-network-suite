@@ -85,14 +85,22 @@ def _category(device_type: str) -> str:
 
 
 def _derive_port_name(device_type: str, port_type: str, counter: dict[str, int]) -> str:
-    """按设备类型与端口类型启发式命名（与 LINK 引用名尽量一致）。"""
+    """按设备类型与端口类型启发式命名（与 LINK 引用名尽量一致）。
+
+    第十三轮补充：模板里的设备类别除了 ``Switch``/``Router``/``Pc``，还有
+    **``MultiLayerSwitch``**（3560/3650/IE-2000 等三层交换机）。原先只判
+    ``"switch"``/``"router"``，``multilayerswitch`` 会掉进最后一个分支，得到
+    ``FastEthernet0``（**缺 ``0/``**）——于是这些型号的端口一个都匹配不上
+    ``_PORT_OK``，表现为"三层交换机没有任何可用端口"。
+    交换机类别统一按 ``X0/N``（N 从 1 起）命名。
+    """
     prefix = _PORT_PREFIX.get(port_type, "Port")
     n = counter.get(port_type, 0)
     counter[port_type] = n + 1
-    t = (device_type or "").strip().lower()
-    if t == "switch":
+    t = (device_type or "").strip().lower().replace("-", "").replace("_", "").replace(" ", "")
+    if t in ("switch", "multilayerswitch", "l3switch"):
         return f"{prefix}0/{n + 1}"
-    if t == "router":
+    if t in ("router",):
         return f"{prefix}0/{n}"
     return f"{prefix}{n}"  # 主机等：FastEthernet0、FastEthernet1...
 
