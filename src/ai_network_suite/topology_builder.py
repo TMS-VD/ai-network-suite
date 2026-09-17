@@ -599,6 +599,65 @@ def build_topology_xml(
 # 三处各写了一份（REQ-D-09）。
 
 
+def _isp_default_route_line(name: str, links: list[dict]) -> str | None:
+    """算出"该给这台出口路由器补的默认路由行"，没有可补的则返回 ``None``。
+
+    与 :func:`_inject_isp_default_route` **共用同一套判定**，这样"界面/导出里显示的
+    配置"与"真正写进 ``.pkt`` 的配置"不会各说各话。
+
+    为什么需要它（用户实测反馈，2026-09-17）：``_inject_isp_default_route`` 直接往
+    XML 里塞一行 ``ip route 0.0.0.0 0.0.0.0 <端口>``，而 ``.pkt`` 之外的可见产物
+    （GUI 输出区的「拓扑规格 JSON」、「导出配置 .txt」）用的还是**注入前**的 spec。
+    用户文件里实测：``配置文档.txt`` 里 ISP1 有 9 行、``.pkt`` 里有 10 行
+    （总计 108 vs 109），相差的正是这行默认路由——用户照着导出文本核对会以为
+    "生成少了东西"。
+    """
+    if not roles.is_edge(name):
+        return None
+    if not links:
+        return None
+    wan_port = ""
+    for link in links:
+        if link.get("src") == name:
+            wan_port = link.get("src_port", "")
+            break
+        if link.get("dst") == name:
+            wan_port = link.get("dst_port", "")
+            break
+    if not wan_port:
+        return None
+    return f"ip route 0.0.0.0 0.0.0.0 {wan_port}"
+
+
+def inject_isp_default_route(spec: dict[str, Any], links: list[dict]) -> list[str]:
+    """把出口路由器的默认路由**写回 spec**（就地改），返回被补上的设备名。
+
+    调用时机：``pipeline.generate_topology`` 在 ``build_pkt`` **之前**调用它，
+    使 ``.pkt`` 与"界面上显示 / 导出的配置文本"完全一致。
+    :func:`_inject_isp_default_route` 仍保留为 XML 侧的双保险（幂等：已经含默认路由
+    就跳过），因此重复调用不会出现两行。
+    """
+    added: list[str] = []
+    for dev in spec.get("devices") or []:
+        name = str(dev.get("name") or "").strip()
+        line = _isp_default_route_line(name, links)
+        if line is None:
+            continue
+        cfg = dev.get("config")
+        if cfg is None:
+            # 设备**没有** config 键时也要补：`VERIFY_SPEC` 这类"只有 name/type"的规格
+            # （以及模型漏给 config 的情形）如果被静默跳过，用户在界面上就看不到这行。
+            cfg = []
+            dev["config"] = cfg
+        if not isinstance(cfg, list):
+            continue
+        if any(re.match(r"^\s*ip\s+route\s+0\.0\.0\.0\s+0\.0\.0\.0", str(x)) for x in cfg):
+            continue
+        cfg.append(line)
+        added.append(name)
+    return added
+
+
 def _inject_isp_default_route(
     root: ET.Element, name_to_id: dict, ref_ids: list[str], links: list[dict]
 ) -> None:

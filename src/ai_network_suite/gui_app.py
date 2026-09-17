@@ -144,10 +144,21 @@ OUT_FONT = ("Consolas", 10)
 UI_FONT = "Microsoft YaHei UI"
 DEFAULT_TOPO_OUT = os.path.join("out", "topology.pkt")
 
-#: 界面展示名 → 布局策略标识（REQ-C-12）
+#: 界面展示名 → 布局策略标识（REQ-C-12）。
+#:
+#: **只剩 hierarchical（用户实测反馈，2026-09-17）**：原先这里还挂着
+#: ``grid``（"旧版 3 列网格"），但那是重构前**按规格数组下标摆位置**的算法——
+#: 它不感知设备角色与网络层次，大拓扑下设备与布线会乱成一团，作为**用户可选布局
+#: 没有任何意义**，只会在下拉框里误导人（用户原话："旧版的布局方式没有意义了，
+#: 完全没法正常布局，会导致组件、布线混乱，全部采用新的布局策略即可"）。
+#:
+#: ``grid`` 的**实现保留**（它不是死代码，而是对照基线）：
+#: ``tests/test_layout.py::TestGridFallback`` 与 ``tests/test_docs_claims.py``
+#: 用它断言"旧网格 5 处交叉 vs 分层 0 处交叉"、父设备居中偏差 466.7px vs ≤0.05px，
+#: ``docs/ARCHITECTURE.md §4.7`` 说明了保留理由。因此只在**界面**上摘掉它，
+#: 代码、CLI（``--layout grid``，面向诊断/对照）与文档一律不动。
 _LAYOUT_LABELS: dict[str, str] = {
     "hierarchical": "分层（推荐，符合网络层次）",
-    "grid": "旧版 3 列网格",
 }
 _LAYOUT_STRATEGIES: dict[str, str] = {v: k for k, v in _LAYOUT_LABELS.items()}
 
@@ -332,7 +343,11 @@ class NetConfigGenApp:
             frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_out
         ).grid(row=2, column=3, padx=2, pady=(6, 0))
 
-        # 布局策略（REQ-C-12）：默认分层（符合网络层次结构）；旧版 3 列网格保留为降级选项
+        # 布局策略（REQ-C-12）：界面固定为分层。
+        # 这里**故意只放一个只读选项**而不是删掉整行：保持界面结构稳定（几何回归测试
+        # 按行列断言控件不重叠），同时让用户看得见"用的是哪种布局"。旧版 3 列网格已从
+        # 界面摘除（用户实测反馈），但实现与 CLI `--layout grid` 保留作对照基线，
+        # 理由见 `_LAYOUT_LABELS` 的注释。
         tb.Label(frame, text="布局").grid(row=3, column=0, sticky="w", pady=(6, 0))
         self.layout_var = tk.StringVar(value=_LAYOUT_LABELS[layout.LayoutOptions().strategy])
         layout_box = tb.Combobox(
@@ -345,7 +360,9 @@ class NetConfigGenApp:
         layout_box.grid(row=3, column=1, sticky="w", padx=8, pady=(6, 0))
         # 保留引用：界面回归测试用它断言"提示文字没有被主操作按钮压住"
         self.topo_layout_hint = tb.Label(
-            frame, text="按网络层次自上而下排布（推荐）", bootstyle="secondary"
+            frame,
+            text="按网络层次自上而下排布（旧版 3 列网格已停用）",
+            bootstyle="secondary",
         )
         self.topo_layout_hint.grid(row=3, column=2, columnspan=2, sticky="w", padx=8, pady=(6, 0))
 
@@ -793,7 +810,15 @@ class NetConfigGenApp:
             safe = _dedupe_stem(safe, used_stems)
             content = "\n".join(dev["config"]) if dev["config"] else "(主机设备，无需配置)"
             try:
-                with open(os.path.join(out_dir, f"{safe}.txt"), "w", encoding="utf-8") as f:
+                # `newline=""`：**不要让 Windows 文本模式把 \n 翻成 \r\n**。
+                # 理由有两条：① 仓库的 `.gitignore`/卫生用例把 `.txt` 声明为 LF，
+                # 导出的配置文本若与之一致，用户把试验产出放在仓库里就不会让门禁变红
+                # （第十二轮交付后实测：`测试示例\1\配置文档.txt` 就这样绊倒了
+                # `test_declared_lf_extensions_are_really_lf`）；② 设备配置是要粘进
+                # CPT 的 CLI 的，LF 在跨平台复制/粘贴时不会夹带多余的 \r。
+                with open(
+                    os.path.join(out_dir, f"{safe}.txt"), "w", encoding="utf-8", newline=""
+                ) as f:
                     f.write(content + "\n")
                 exported += 1
             except OSError as exc:

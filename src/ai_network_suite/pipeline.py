@@ -202,6 +202,13 @@ def generate_topology(
         )
 
     report("构建并加密 .pkt…")
+    # 默认路由先写回 **spec**，再交给 builder：否则 builder 只在 XML 里补这一行，
+    # 而界面上显示/导出的「拓扑规格 JSON」用的还是注入前的 spec——用户照导出文本
+    # 核对会以为少了一行（用户实测：配置文档.txt 里 ISP1 9 行、.pkt 里 10 行）。
+    # builder 侧的同名注入保留为幂等双保险。
+    injected = topology_builder.inject_isp_default_route(spec, spec.get("links") or [])
+    if injected:
+        _log.info("已为出口设备补默认路由：%s", "、".join(injected))
     topology_builder.build_pkt(spec, out_path=out_path, layout_options=layout_options)
 
     # 写盘后**自校验**：把刚生成的 .pkt 解密回读，确认设备数与链路数一致。

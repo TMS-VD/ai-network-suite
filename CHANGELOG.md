@@ -53,6 +53,17 @@
 
 ### Changed
 
+- **界面不再提供"旧版 3 列网格"布局（用户实测反馈，2026-09-17）**：`grid` 是重构前
+  "按规格数组下标摆位置"的算法，不感知设备角色与网络层次，大拓扑下设备与布线会乱成
+  一团。用户原话："旧版的布局方式没有意义了，完全没法正常布局，会导致组件、布线混乱，
+  全部采用新的布局策略即可。" 现在 GUI 的下拉框只剩**分层**一项，提示文案改为
+  "按网络层次自上而下排布（旧版 3 列网格已停用）"，README 界面截图已按新文案重新渲染
+  （逐像素新鲜度用例会守住它）。**`grid` 的实现保留**：它是对照基线，
+  `tests/test_layout.py::TestGridFallback` 与 `test_docs_claims` 用它断言
+  "旧网格 5 处交叉 vs 分层 0 处交叉"、父设备居中偏差 466.7 px vs ≤0.05 px，
+  `docs/ARCHITECTURE.md §4.7` 说明了保留理由；CLI 的 `--layout grid` 也保留（面向诊断/对照）。
+  新增用例 `test_gui_no_longer_offers_the_legacy_grid_layout` 同时钉住两件事：
+  界面没有它（用户选不到）、代码里还有它（基线没被顺手删掉）。
 - `docs/02` 新增 §0.4"第四轮复核：残留声明与数字漂移的逐条复验"与 §0.5"第五轮复核：
   防线自身是否可被证伪"两节，逐条记录发现与处置；§0.3 的 A1 行如实标注"本轮遗漏三处、
   第四轮已补齐"。
@@ -82,6 +93,24 @@
 
 ### Fixed
 
+- **界面显示/导出的配置与 `.pkt` 内部不一致（少一行默认路由）**：用户实测发现
+  `配置文档.txt` 里 ISP1 是 9 行、而 `.pkt` 内部是 10 行（总计 108 vs 109）。
+  根因：`topology_builder._inject_isp_default_route` **只往 XML 里塞**那行
+  `ip route 0.0.0.0 0.0.0.0 <WAN 口>`，没有写回 spec——而 GUI 输出区的「拓扑规格 JSON」
+  与「导出配置 .txt」读的都是 spec。用户照导出文本核对会以为"生成漏了东西"。
+  现在新增 `topology_builder.inject_isp_default_route(spec, links)` 并在
+  `pipeline.generate_topology` 里**在 build_pkt 之前**调用，使"界面显示 / 导出 / `.pkt`"
+  三者逐行一致；XML 侧的同名注入保留为**幂等**双保险（已有默认路由则跳过）。
+  另外补上"设备**没有** `config` 键时也要补路由"的分支——此前会被静默跳过（这个缺口是
+  写管线级用例时才暴露的：`test_pipeline` 的规格里路由器本就没有 `config`）。
+  新增管线级用例 `test_isp_default_route_is_visible_in_spec_not_just_in_pkt`。
+- **导出的配置 `.txt` 是 CRLF**：GUI 用 `open(..., "w")` 在 Windows 文本模式下会把
+  `\n` 翻成 `\r\n`，而仓库把 `.txt` 声明为 LF——用户把试验产出放在仓库里就会绊倒
+  `test_declared_lf_extensions_are_really_lf`（实测：`测试示例\1\配置文档.txt`）。
+  导出改为 `newline=""`：产出全 LF，与仓库约定一致，且配置文本粘进 CPT 的 CLI 时
+  不会夹带多余的 `\r`。
+- **本地试验产出目录未忽略**：`测试示例/`（用户放生成物的地方）未进 `.gitignore`，
+  于是它的内容会被仓库卫生用例扫到。已加入 `.gitignore`（与 `out/` 同类）。
 - **「测试连接」永远显示失败（用户实测报告，第十二轮交付后）**：GUI 的连通性探测用
   `max_tokens=1` + `json_mode=False`（根本不要 JSON），而截断判定
   （`finish_reason == "length"`）当时写在 `nlp_parser._chat()` 里**无条件**触发，

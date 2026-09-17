@@ -302,6 +302,41 @@ class TestGenerateTopology(unittest.TestCase):
         # 其余设备仍应正常产出
         self.assertIn("SW1", [d["name"] for d in result.spec["devices"]])
 
+    def test_isp_default_route_is_visible_in_spec_not_just_in_pkt(self):
+        """默认路由必须**同时**出现在返回的 spec 与 ``.pkt`` 里（用户实测反馈）。
+
+        用户实测（2026-09-17）：`配置文档.txt` 里 ISP1 是 9 行，而 `.pkt` 内部是 10 行
+        （总计 108 vs 109）——`_inject_isp_default_route` 只往 XML 塞了那行
+        `ip route 0.0.0.0 0.0.0.0 <WAN 口>`，没有写回 spec。于是**界面上显示和导出的
+        配置文本比真正落盘的少一行**，用户照导出文本核对会以为"生成漏了东西"。
+
+        这里在**管线**层面钉住三者一致（此前只在 builder 层面测过注入本身）。
+        """
+        import xml.etree.ElementTree as ET
+
+        from ai_network_suite import pkt_crypto
+
+        result, _ = self._run(GOOD_SPEC)
+        spec_cfg = next(list(d["config"]) for d in result.spec["devices"] if d["name"] == "ISP1")
+        default_routes = [ln for ln in spec_cfg if ln.startswith("ip route 0.0.0.0 0.0.0.0")]
+        self.assertEqual(
+            len(default_routes),
+            1,
+            f"spec 里应当恰好有一条默认路由（界面/导出直接读它）: {spec_cfg}",
+        )
+
+        root = ET.fromstring(pkt_crypto.decrypt_pkt_bytes(self.out.read_bytes()))
+        pkt_lines: list[str] = []
+        for dev in root.findall(".//DEVICES/DEVICE"):
+            if (dev.findtext("./ENGINE/NAME") or "").strip() != "ISP1":
+                continue
+            pkt_lines = [(ln.text or "") for ln in dev.findall(".//RUNNINGCONFIG/LINE")]
+        self.assertEqual(
+            spec_cfg,
+            pkt_lines,
+            "spec（界面显示/导出）与 .pkt 内部配置必须逐行一致，不能只差那行默认路由",
+        )
+
     def test_layout_options_are_forwarded(self):
         """布局参数应真的透传到 builder（用 grid 策略验证坐标回退）。"""
         _result, _ = self._run(GOOD_SPEC, layout_options=layout.LayoutOptions(strategy="grid"))

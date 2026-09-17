@@ -35,7 +35,7 @@ try:
 
     import ttkbootstrap as tb
 
-    from ai_network_suite import cli_generator, gui_app
+    from ai_network_suite import cli_generator, gui_app, layout
 except ImportError as _exc:  # pragma: no cover - 取决于运行环境
     tk = None  # type: ignore[assignment]
     tb = None  # type: ignore[assignment]
@@ -489,10 +489,47 @@ class TestGuiSafety(_AppTestCase):
 
     def test_layout_selector_maps_to_strategy(self):
         """界面下拉项应能映射回布局策略标识（REQ-C-12）。"""
-        self.app.layout_var.set(gui_app._LAYOUT_LABELS["grid"])
-        self.assertEqual(self.app._current_layout_options().strategy, "grid")
         self.app.layout_var.set(gui_app._LAYOUT_LABELS["hierarchical"])
         self.assertEqual(self.app._current_layout_options().strategy, "hierarchical")
+
+    def test_gui_no_longer_offers_the_legacy_grid_layout(self):
+        """界面**不得**再把旧版 3 列网格当成可选布局（用户实测反馈）。
+
+        旧网格是重构前"按规格数组下标摆位置"的算法，不感知设备角色与网络层次，
+        大拓扑下设备与布线会乱成一团——作为用户可选项只会误导人。用户原话：
+        "旧版的布局方式没有意义了，完全没法正常布局，会导致组件、布线混乱，
+        全部采用新的布局策略即可。"
+
+        但 ``grid`` 的**实现必须保留**：它是对照基线，
+        ``tests/test_layout.py::TestGridFallback`` 与 ``test_docs_claims`` 用它断言
+        "旧网格 5 处交叉 vs 分层 0 处"。所以这里同时钉住两件事：
+        界面没有它（用户选不到）、代码里还有它（基线没被删）。
+        """
+        self.assertNotIn("grid", gui_app._LAYOUT_LABELS, "界面不得再暴露旧版网格布局")
+        self.assertEqual(list(gui_app._LAYOUT_LABELS), ["hierarchical"])
+        self.assertEqual(
+            self.app._current_layout_options().strategy,
+            "hierarchical",
+            "默认必须是分层布局",
+        )
+        # 下拉框里实际列出的选项也不许含"网格"字样
+        shown = [str(v) for v in gui_app._LAYOUT_LABELS.values()]
+        self.assertFalse([s for s in shown if "网格" in s], f"下拉项仍写着旧网格: {shown}")
+        # 实现仍在（对照基线不能被顺手删掉）：用一个最小规格自证 grid 还能算出坐标，
+        # 不去 import test_layout 的场景常量（避免跨测试模块耦合）。
+        tiny = {
+            "devices": [
+                {"name": "R1", "type": "router"},
+                {"name": "SW1", "type": "switch"},
+                {"name": "PC1", "type": "pc"},
+            ],
+            "links": [
+                {"src": "R1", "src_port": "Fa0/0", "dst": "SW1", "dst_port": "Fa0/1"},
+                {"src": "SW1", "src_port": "Fa0/2", "dst": "PC1", "dst_port": "Fa0"},
+            ],
+        }
+        baseline = layout.compute_layout(tiny, layout.LayoutOptions(strategy="grid"))
+        self.assertEqual(len(baseline), 3, "grid 基线实现被删了？测试与文档都依赖它")
 
     def test_configured_theme_really_exists(self):
         """实际应用的主题必须是 ttkbootstrap 真的提供的。
