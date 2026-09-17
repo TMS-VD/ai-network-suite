@@ -75,21 +75,28 @@ class TestGigabitEthernetSupport(unittest.TestCase):
     """
 
     def test_existing_switch_templates_expose_their_gigabit_ports(self):
+        """2960/3560 的上行千兆口编号是 25、26（不是 1、2）。
+
+        第十四轮修正：旧实现按**电气类型各自计数**，于是 24 个百兆口之后的
+        两个千兆口被编成 `GigabitEthernet0/1`、`0/2`——而真机 2960-24TT 与
+        3560-24PS 的千兆上行口就是 `0/25`、`0/26`（24 个百兆口之后接着排）。
+        改用全局计数后与真机一致。
+        """
         for model in ("2960-24TT", "3560-24PS"):
             with self.subTest(model=model):
                 ports = nlp_parser.template_ports("switch", model)
-                self.assertIn("GigabitEthernet0/1", ports)
-                self.assertIn("GigabitEthernet0/2", ports)
+                self.assertIn("GigabitEthernet0/25", ports)
+                self.assertIn("GigabitEthernet0/26", ports)
 
     def test_gigabit_port_is_accepted_not_rewritten(self):
-        port, note = nlp_parser._fix_port("switch", "GigabitEthernet0/1", "2960-24TT")
-        self.assertEqual(port, "GigabitEthernet0/1")
+        port, note = nlp_parser._fix_port("switch", "GigabitEthernet0/25", "2960-24TT")
+        self.assertEqual(port, "GigabitEthernet0/25")
         self.assertIsNone(note, "合法端口不该产生警告")
 
     def test_abbreviated_gigabit_is_normalised_not_rejected(self):
-        """`Gi0/2` 与 `GigabitEthernet0/2` 是同一个口，必须归一而不是改端口。"""
-        port, note = nlp_parser._fix_port("switch", "Gi0/2", "3560-24PS")
-        self.assertEqual(port, "GigabitEthernet0/2")
+        """`Gi0/25` 与 `GigabitEthernet0/25` 是同一个口，必须归一而不是改端口。"""
+        port, note = nlp_parser._fix_port("switch", "Gi0/25", "3560-24PS")
+        self.assertEqual(port, "GigabitEthernet0/25")
         self.assertIsNotNone(note)
 
     def test_gigabit_only_router_gets_its_real_port(self):
@@ -129,9 +136,16 @@ class TestPortValidationFollowsTemplate(unittest.TestCase):
         修复前 `_derive_port_name` 只认 `switch`/`router`，`multilayerswitch`
         会掉进主机分支，得到 `FastEthernet0`（缺 `0/`）—— 于是 3560/3650/IE-2000
         **一个可用端口都没有**（实测端口数为 0）。
+
+        编号口径按类别区分（第十四轮实测确定）：
+          * **交换机**跨电气类型**连续**编号 —— 真机 3560 是 `Fa0/1..0/24` 接
+            `Gi0/25..0/26`，所以同一次调用里第二个电气类型接着第一个的号；
+          * **路由器**按电气类型**各自**编号 —— 真机 1841 是 `Fa0/0`、`Fa0/1`
+            加串口 WIC（不是 `Fa0/2`）。
         """
         from ai_network_suite import topology_reader
 
+        # 交换机：连续编号
         counter: dict[str, int] = {}
         self.assertEqual(
             topology_reader._derive_port_name("MultiLayerSwitch", "eCopperFastEthernet", counter),
@@ -141,7 +155,20 @@ class TestPortValidationFollowsTemplate(unittest.TestCase):
             topology_reader._derive_port_name(
                 "MultiLayerSwitch", "eCopperGigabitEthernet", counter
             ),
-            "GigabitEthernet0/1",
+            "GigabitEthernet0/2",
+            "交换机端口号跨电气类型连续（真机 3560 是 Fa0/1..24 接 Gi0/25..26）",
+        )
+
+        # 路由器：分类型编号
+        rcounter: dict[str, int] = {}
+        self.assertEqual(
+            topology_reader._derive_port_name("Router", "eSmartSerial", rcounter),
+            "Serial0/0",
+        )
+        self.assertEqual(
+            topology_reader._derive_port_name("Router", "eCopperFastEthernet", rcounter),
+            "FastEthernet0/0",
+            "路由器按电气类型各自从 0 编号（真机 1841 是 Fa0/0、Fa0/1 + 串口 WIC）",
         )
 
     def test_multi_layer_models_report_their_ports(self):

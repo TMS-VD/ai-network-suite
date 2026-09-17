@@ -648,6 +648,50 @@ class TestCloseWindowPersistsApiConfig(_AppTestCase):
         save.assert_called_once()
         destroy.assert_called_once()
 
+    def test_close_is_not_blocked_by_a_non_exception_throwable(self):
+        """抛 ``SystemExit``/``KeyboardInterrupt`` 也必须能关窗。
+
+        这条是变异测试 G5 逼出来的：G5 名义上是"worker 只捕 Exception"，但它的
+        锚点 ``except BaseException as exc:`` 在 `gui_app.py` 里出现 **5 次**，
+        `_apply` 只改第一处——也就是本类的**关窗保存处理器**（另一个未被覆盖的
+        守卫）。于是 G5 长期"存活"。本用例补上关窗这一侧的覆盖：
+        `except Exception` 会让 ``SystemExit`` 逃出 `_on_close_window`，
+        `destroy()` 根本不会被调用 → 用户关不掉窗口。
+
+        为什么这个场景不是空想：Tk 的回调里 `sys.exit()`（以及部分 Tcl 错误经
+        Python 包装后的形态）走的就是 ``SystemExit``；关窗这条路径**任何**异常
+        都不该阻断。
+
+        实现细节（踩过一次）：``KeyboardInterrupt`` 逃出测试会让 **pytest 自己**
+        以退出码 2 中断，而 `scripts/mutation_check.py` 判定"变异被杀死"的条件是
+        "退出码非零 **且** 输出里有 `N failed`"——于是它会把这个变异误报成
+        `HARNESS-ERROR`（看起来像变异脚本坏了，其实是用例没把异常转成失败）。
+        所以下面对**调用点**加 try/except（写在 `with subTest` 里不够：`subTest`
+        会重抛），把逃逸的异常转成断言失败，让测试以正常失败收场。
+        """
+        for factory in (lambda: SystemExit(1), KeyboardInterrupt):
+            exc_name = factory().__class__.__name__
+            with self.subTest(exc=exc_name):
+                escaped: BaseException | None = None
+                try:
+                    save, destroy = self._close_with(
+                        {"api_base": "https://h/v1", "api_key": "sk-new", "model": "m"},
+                        {"api_base": "https://h/v1", "api_key": "", "model": "m"},
+                        save_side_effect=factory(),
+                    )
+                except BaseException as exc:  # 这里就是要接住逃逸的异常，别缩窄
+                    escaped = exc
+                    save = destroy = None
+
+                self.assertIsNone(
+                    escaped,
+                    f"{exc_name} 从 _on_close_window 逃出 —— 关窗被异常阻断"
+                    "（只有 except Exception 才会这样）",
+                )
+                assert save is not None and destroy is not None  # 上一条已断言，供 mypy
+                save.assert_called_once()
+                destroy.assert_called_once()
+
     def test_close_handler_is_registered_on_the_window(self):
         """关窗必须真的走到我们的处理器（而不是 Tk 默认的直接销毁）。
 

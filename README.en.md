@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-541-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-569-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -327,6 +327,7 @@ ai-network-suite/
 │   ├── pipeline.py                # business pipelines (shared by CLI and GUI)
 │   ├── cli_generator.py           # offline IOS configuration generation
 │   ├── api_providers.py           # API provider registry
+│   ├── capabilities.py            # single source of truth: device classes + port naming
 │   ├── models.py                  # Pydantic models
 │   ├── topology_scenarios.py      # scenario prompt templates
 │   ├── gui_app.py                 # desktop GUI + self-test modes
@@ -336,7 +337,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # compat fixture: synthetic topology in a real encrypted .pkt
-├── tests/                         # 541 tests
+├── tests/                         # 569 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -408,7 +409,7 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 541 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 569 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
@@ -421,7 +422,18 @@ GUI tests skip automatically in headless environments.
 ## Extending device templates
 
 The template bank (`src/ai_network_suite/resources/templates/`) decides which device models
-can be generated. To add a model (ASA firewall, printer, wireless controller, …):
+can be generated. It currently holds **48 templates across 10 device classes** (switches,
+routers, firewalls, wireless controllers, access points, wireless routers, hubs, repeaters,
+hosts, servers).
+
+**Check the class before the model**: whether a CPT device is usable depends on it having a
+**copper port that can carry a link** (the skeleton only ships a copper straight-through
+cable template). Wireless, Bluetooth, coaxial and phone-line ports are not link endpoints —
+149 of the 192 devices in the device library have such ports; they get no port name and do
+not belong in the bank. That is why `SMARTPHONE-PT` / `TabletPC-PT` were rejected (0 usable
+ports).
+
+To add a model:
 
 1. In Packet Tracer, build a minimal topology containing only the target device —
    using a CPT version **of the same generation** as the skeleton — and save it as `.pkt`.
@@ -434,9 +446,27 @@ can be generated. To add a model (ASA firewall, printer, wireless controller, �
 
 3. The generated `resources/templates/<model>.xml` is picked up by the template bank
    automatically.
+4. **Register the model** (otherwise the prompt will not offer it and `canonical_model`
+   cannot normalise it):
+   * add a row to `roles.MODEL_CATALOG`: `"model": ("class", "tier", ports, ("aliases",))`
+   * if it belongs to a **new class**, add one row each to `capabilities.DEVICE_CLASSES`
+     and `capabilities.DEVICE_CLASS` — port syntax, fallback whitelist, default port,
+     port ceiling and layout tier all follow automatically
+   * **only register full-word aliases**: two- or three-letter abbreviations (`ap`, `asa`)
+     share a prefix with another canonical name, and the containment fallback can then
+     resolve to a different device (that is exactly how `AccessPoint-PT` got resolved to
+     `AccessPoint-PT-A` in round 14)
 
 > If a model is missing at generation time, the program skips that device, tells you about
 > it, and keeps going — it does not abort the whole run.
+
+> **Port names are inferred, not measured.** A `.pkt` file does **not** store port names
+> (only `<PORT><TYPE>` electrical types); CPT derives the names when it opens the file.
+> Switch `FastEthernet0/1`, router `FastEthernet0/0` and host `FastEthernet0` are verified
+> against port names really written into `.pkt` link records; firewall `Ethernet0/0`,
+> AP `FastEthernet0` and the rest follow real-hardware IOS naming conventions
+> (see `capabilities.PORT_NAME_EVIDENCE`). **If a port name turns out wrong in CPT,
+> that is the one line to change.**
 
 ---
 
@@ -514,7 +544,12 @@ Log lines are redacted, but please still review before pasting into a public iss
 - [x] Coverage thresholds enforced in config (`fail_under = 80`; currently overall coverage 89%,
       `cli_generator` 100%, layout engine 99%); the per-module >=90% targets are locked
       by a focused-subset coverage assertion in `test_repo_hygiene.py`
-- [ ] More device templates (ASA, wireless controllers, …)
+- [x] Device templates: 48 templates across 10 device classes (switches, routers,
+      firewalls, wireless controllers, APs, wireless routers, hubs, repeaters, hosts,
+      servers). Still missing: coaxial/phone-line devices (cable & DSL modems, cell
+      tower, TV) — they need a cable template the skeleton does not have
+- [ ] Wireless **links** (`eAccessPointWireless*`): the wireless ports are recognised but
+      no link is written for them — that needs a wireless link template, not just a name
 - [ ] Additional layout strategies (orthogonal routing, layer compaction)
 
 ---

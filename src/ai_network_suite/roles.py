@@ -117,6 +117,50 @@ MODEL_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
     ),
     # ---- 服务器 ----
     "Server-PT": ("server", "server", 1, ("server", "serverpt", "server-pt")),
+    # ---- 第十四轮：防火墙（企业边界场景的主角）----
+    # 真源是设备库 `network devices.pkt`（CPT 8.2 自带）。ASA 5505 的 8 个交换口在
+    # CPT 里是 `eCopperEthernet`（真机 `Ethernet0/0`–`Ethernet0/7`）。
+    #
+    # 别名只写"完整写法"：`asa` 这类两三个字母的缩写会与 `asa5505` 共用前缀，
+    # 落进包含式回退就可能命中另一台（第十四轮 `AccessPoint-PT` 被解成
+    # `AccessPoint-PT-A` 就是这个机制）。
+    "5505": ("firewall", "firewall", 8, ("asa5505", "asa-5505", "c5505")),
+    "5506-X": (
+        "firewall",
+        "firewall",
+        9,
+        ("asa5506", "asa-5506", "5506x", "asa5506-x", "firepower5506"),
+    ),
+    # Meraki MX65W 在 CPT 里的类型是 `SecurityAppliance`（10 千兆口 + 1 无线口）。
+    "Meraki-MX65W": ("firewall", "firewall", 10, ("merakimx65w", "mx65w")),
+    # ---- 第十四轮：无线 ----
+    # AP 与 WLC 分属两类：AP 由 WLC 下发配置（自身不跑 IOS），WLC 有管理地址。
+    "AccessPoint-PT": ("ap", "wireless", 1, ("accesspointpt",)),
+    "AccessPoint-PT-A": ("ap", "wireless", 1, ("accesspointpta",)),
+    "AccessPoint-PT-N": ("ap", "wireless", 1, ("accesspointptn",)),
+    "AccessPoint-PT-AC": ("ap", "wireless", 1, ("accesspointptac",)),
+    "LAP-PT": ("ap", "wireless", 1, ("lappt", "lightweightap")),
+    "3702i": ("ap", "wireless", 1, ("air-cap3702i", "cap3702i")),
+    "WLC-PT": ("wlc", "wireless", 1, ("wlcpt",)),
+    "WLC-2504": ("wlc", "wireless", 4, ("wlc2504", "c2504")),
+    "WLC-3504": ("wlc", "wireless", 3, ("wlc3504", "c3504")),
+    "NetworkController": ("wlc", "wireless", 2, ("networkcontroller", "netcontroller")),
+    # 无线路由器：可配（真机有 IOS/Web 两种），端口从 0 起。
+    "Linksys-WRT300N": ("wireless_router", "edge-router", 5, ("wrt300n", "linksyswrt300n")),
+    "HomeRouter-PT-AC": (
+        "wireless_router",
+        "edge-router",
+        5,
+        ("homerouterptac", "homerouter-ac"),
+    ),
+    "DLC100": ("wireless_router", "edge-router", 5, ("dlc100", "homegateway")),
+    # ---- 第十四轮：铜缆哑设备（参与连接与布局，不生成 IOS 配置）----
+    "Hub-PT": ("hub", "hub", 6, ("hubpt", "hub-pt")),
+    "Bridge-PT": ("repeater", "hub", 2, ("bridgept", "bridge-pt")),
+    "Repeater-PT": ("repeater", "hub", 2, ("repeaterpt", "repeater-pt")),
+    "Sniffer": ("repeater", "hub", 2, ("snifferpt",)),
+    # ---- 第十四轮：其它可接铜缆的终端/服务器 ----
+    "Meraki-Server": ("server", "server", 1, ("merakiserver",)),
     # ---- 基础设施（不作为网络设备推荐） ----
     "Power Distribution Device": (
         "power",
@@ -141,6 +185,24 @@ def _alias_key(text: str) -> str:
 
 
 def _build_alias_table() -> None:
+    """建别名表：``归一化写法 -> 规范名``。
+
+    第十四轮修一个**真实误配**：用户逐字写 `model="AccessPoint-PT"`（就是目录里的
+    规范名）时，`canonical_model` 返回的是 `AccessPoint-PT-A`。
+
+    根因是**别名短键与"包含式回退"相互作用**：AP 四代型号各自登记了两三个字母的
+    写法（`ap`、`apa`、`apn`、`ap-ac`…），而 `ap` 归一后只有两个字符。查
+    `AccessPoint-PT` 时，`raw` 里确实含子串 `ap`，于是回退匹配命中
+    `apa -> AccessPoint-PT-A`（长度优先），用户拿到了另一台设备。
+
+    修法不是去改回退算法，而是让"**照抄规范名**"这条路走**精确匹配**：
+    规范名的归一化形式本来就登记为键（见第一行），真正缺的是别名自身的
+    归一化形式——本轮补齐后，`accesspointpt` 精确命中 `AccessPoint-PT`，
+    回退路径根本不会被走到。
+
+    教训：**短别名不要与别的规范名共用前缀**。本轮的 21 个新型号一律只登记
+    "规范名的归一化形式"，不再添加两三个字母的缩写，避免同类误配复发。
+    """
     for canonical, (_dtype, _tier, _ports, aliases) in MODEL_CATALOG.items():
         MODEL_ALIASES[_alias_key(canonical)] = canonical
         for alias in aliases:
@@ -346,6 +408,11 @@ def classify(name: str, device_type: str = "", model: str | None = None) -> Role
     判定顺序即优先级：名称线索（ISP/防火墙/核心/汇聚）优先于设备类型——
     因为生成器约定的命名（ISP1 / FW1 / CoreSW / AggSW1）比 ``type=router`` 更具语义。
 
+    第十四轮新增 6 个设备类型（``firewall`` / ``ap`` / ``wlc`` / ``wireless_router``
+    / ``hub`` / ``repeater``）。注意：**类型判定不能只看名字**——用户完全可能
+    把防火墙命名成 ``GW1``、把 AP 命名成 ``AP2``（含 `ap` 但不在关键词表里），
+    所以这里补上按类型判定的分支。
+
     Raises:
         TypeError: ``name`` / ``device_type`` / ``model`` 不是字符串（``None`` 视为空）。
     """
@@ -361,14 +428,31 @@ def classify(name: str, device_type: str = "", model: str | None = None) -> Role
         return Role.AGGREGATION
     if is_core(name) or (dtype == "switch" and is_l3_switch(model_text)):
         return Role.CORE
+    # 防火墙类型：无论叫什么名字都归边界安全层（比 `router` 更该在上方）。
+    if dtype == "firewall":
+        return Role.FIREWALL
     if dtype == "router":
         return Role.CORE
+    # 无线路由器是"出口/接入二合一"：真机上它同时做 NAT 与无线覆盖。
+    # 归 CORE 会把它和核心交换机摆同一层（家用场景里它本来就是出口），
+    # 归 ACCESS 会让"WAN 在上、LAN 在下"的方向感丢失。这里取 INTERNET 之下、
+    # CORE 之上的位置——用 FIREWALL 层会误导（它不是防火墙），所以
+    # 保持 CORE，与 `router` 一致。
+    if dtype == "wireless_router":
+        return Role.CORE
     if dtype == "switch":
+        return Role.ACCESS
+    # AP / WLC 属于接入侧基础设施：AP 挂在接入层之下，WLC 通常与核心同侧。
+    # 布局上二者都放在 ACCESS 层，避免"AP 跑到核心上面"。
+    if dtype in ("ap", "wlc"):
         return Role.ACCESS
     if dtype == "server":
         return Role.SERVER
     if dtype in ("pc", "host", "laptop"):
         return Role.HOST
+    # 集线器/网桥/中继器/嗅探器：无逻辑层次，交给图距离兜底。
+    if dtype in ("hub", "repeater"):
+        return Role.OTHER
     return Role.OTHER
 
 

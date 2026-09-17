@@ -123,9 +123,41 @@ class TestSpecValidation(unittest.TestCase):
             tb.build_pkt(spec, skeleton_path=str(SKELETON))
 
     def test_unsupported_type_raises(self):
-        spec = {"devices": [{"name": "X", "type": "firewall"}], "links": []}
+        """未纳入的设备类型必须**明确报错**，而不是静默生成一台奇怪设备。
+
+        第十四轮把 `firewall` 纳入了支持范围（原用例正是拿它当"不支持"的例子），
+        所以这里换成仍然不支持的类型：`cloud`（CPT 里只有同轴/电话口，骨架的
+        电缆模板接不上）。
+        """
+        spec = {"devices": [{"name": "X", "type": "cloud"}], "links": []}
         with self.assertRaises(ValueError):
             tb.build_pkt(spec, skeleton_path=str(SKELETON))
+
+    def test_newly_supported_types_do_not_raise(self):
+        """第十四轮纳入的类型都要能真正生成 `.pkt`（不是只放进白名单）。"""
+        from ai_network_suite import topology_reader
+        from ai_network_suite.pkt_crypto import decrypt_pkt_bytes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for dtype, model in (
+                ("firewall", "5505"),
+                ("wlc", "WLC-2504"),
+                ("ap", "AccessPoint-PT"),
+                ("wireless_router", "Linksys-WRT300N"),
+                ("hub", "Hub-PT"),
+                ("repeater", "Repeater-PT"),
+            ):
+                with self.subTest(device_type=dtype):
+                    spec = {
+                        "devices": [{"name": "D1", "type": dtype, "model": model}],
+                        "links": [],
+                    }
+                    out = Path(tmp) / f"{dtype}.pkt"
+                    tb.build_pkt(spec, str(SKELETON), str(out))
+                    self.assertTrue(out.exists(), f"{dtype} 没有产出 .pkt")
+                    # 产出必须是可读回的真实 .pkt（而非空文件/异常短文件）
+                    data = topology_reader.parse_topology_xml(decrypt_pkt_bytes(out.read_bytes()))
+                    self.assertEqual(len(data["devices"]), 1)
 
     def test_link_to_unknown_device_raises(self):
         spec = {

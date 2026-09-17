@@ -14,6 +14,92 @@
 
 ### Added
 
+- **设备库第二轮扩充：模板 27 → 48 个，设备类别 4 → 10 类**（用户要求"继续扩充设备库，
+  确保能够尽可能覆盖常用设备，为后续扩充场景做准备"）。第一轮只收了落在现有四类里的
+  型号；常用设备里剩下的（防火墙 / 无线 AP / 无线控制器 / 无线路由器 / 集线器 /
+  网桥 / 中继器 / 嗅探器）横跨 20 多个 CPT 类型，**必须新增设备类别**才能用。
+  新增 21 个型号 —— 设备库 144 个型号里**全部"有铜缆口"的常用设备**：
+  * **防火墙**：`5505`（8×`Ethernet0/0-7`）/ `5506-X`（9×Gi）/ `Meraki-MX65W`（10×Gi）
+  * **无线接入点**：`AccessPoint-PT` / `-A` / `-N` / `-AC` / `LAP-PT` / `3702i`
+  * **无线控制器**：`WLC-PT` / `WLC-2504` / `WLC-3504` / `NetworkController`
+  * **无线路由器**：`Linksys-WRT300N` / `HomeRouter-PT-AC` / `DLC100`
+  * **哑设备**：`Hub-PT` / `Bridge-PT` / `Repeater-PT` / `Sniffer`
+  * **终端/服务器**：`Meraki-Server`
+  **刻意不收**只有同轴/电话/无线口的设备（`Cable-Modem-PT` / `Cell-Tower` /
+  `Central-Office-Server` / `TV-PT` / `Analog-Phone-PT` 等）：骨架的电缆模板只有
+  铜缆直通，收了也接不上——"能接上"比"型号数量好看"重要。
+- **`capabilities.py`（新模块）：设备类别与端口命名的唯一真源**。第一轮的教训是
+  "同一个事实写在四处，改一处漏三处"（第十三轮已经因为"语法表 vs 范围表"混用
+  砍掉过 3650 的 4 个口）。本轮要把端口语法、兜底白名单、默认口、端口上限、
+  布局层级、模板类型校验一次性扩到 10 类，于是全部改为从
+  `capabilities.DEVICE_CLASSES` **派生**：新增一个设备类别只改一行，下游五张表
+  自动跟上。模块内同时登记每个类别的**端口名证据等级**（`verified` = 与真实
+  `.pkt` 里写入的链路端口名逐字一致；`inferred` = 按真机 IOS 命名惯例推定），
+  不把"推定"说成"实测"。
+- **`tests/test_device_classes.py`（24 个用例 / 252 subtests）**：钉住六件事——
+  21 个新型号的端口清单**逐字**等于设备库原始数据、非链路端口**不得**得到端口名、
+  端口编号与真机一致、未登记类型**不得**被当成主机、角色分层合理、
+  照抄规范名必须精确归一。
+
+### Fixed
+
+- **端口命名：未知电气类型不再产出 `Port0/N` 这种编造名**（第一轮遗留缺陷）。
+  旧实现对任何不在前缀表里的电气类型都返回 `Port0/N`；实测设备库 192 台设备里
+  这样的端口有 **149 个**（蓝牙 / 无线 / 同轴 / 电话线 / 空模块槽）。它们不是链路
+  端点，却在端口清单里"看着像端口"。现在 `_derive_port_name` 对非链路端点返回
+  空串，调用方明确丢弃。
+- **`eCopperEthernet` 与 `eCopperGigabitManagement` 补进前缀表**：前者缺失导致
+  `829` 的两个以太口、`5505` 的全部八个口**直接消失**（可用端口数为 0）；
+  后者是 `5506-X` 的带外管理口。
+- **端口编号：交换机与路由器按各自规则编号**（两类设备规则**不同**，实测确定）：
+  * **交换机跨电气类型连续**：`3560-24PS` 的上行口是 `Gi0/25`、`Gi0/26`
+    （修前是 `Gi0/1`、`Gi0/2`）；`IE-2000` 修前因 4 个空模块槽被命名成
+    `Port0/1..4` 而把千兆口顶到 `Gi0/5`、`Gi0/6`，端口号凭空跳过 1..4。
+  * **路由器按电气类型各自编号**：`1841` 是 `Fa0/0`、`Fa0/1` 加串口 WIC；
+    `CGR1240` 是 `Gi0/0` + `Fa0/0..0/3` + `Gi0/1..0/2`。
+    本轮一度把路由器也改成"连续编号"，于是 `1841` 的百兆口变成 `Fa0/2`、`Fa0/3`
+    ——**把上一版已交付的端口名整体后移**，属于兼容性破坏；是在生成设备清单时
+    看到 `1841: Serial0/0、Serial0/1、FastEthernet0/2` 才发现并回退的。
+    两条规则现分别钉在 `capabilities.GLOBAL_INDEX_CLASSES`（只含 `switch`）
+    与 `test_routers_count_each_interface_family_separately` /
+    `test_switches_count_continuously_across_families`。
+- **`capabilities.classify` 不认识的类型返回 `None`，不再兜底成 `pc`**（本轮真踩到的
+  回归）：兜底成 `pc` 会让 `Power Distribution Device`（配电盘）变成**可配置主机**，
+  进入"需要生成配置"的清单，并且拓扑摘要里丢掉"（非网络设备，不参与配置生成）"
+  标注。旧的 `topology_reader._category` 对未知类型返回 `"other"`，语义必须保留。
+- **型号归一误配：逐字写规范名 `AccessPoint-PT` 被解成 `AccessPoint-PT-A`**。
+  根因是短别名（`ap` / `apa` / `apn`…）与"包含式回退"相互作用：`raw` 里含子串
+  `ap`，回退就命中了另一台设备。修法是让"照抄规范名"走**精确匹配**，并把本轮
+  21 个型号的别名收敛为完整写法（不再登记两三个字母的缩写）。
+- **提示词里一条早已过期的约束**：原文写"链路端口只用 FastEthernet，当前不支持
+  GigabitEthernet 链路"——但第十三轮就已放开铜缆千兆口，提示词比代码落后一轮，
+  等于**主动劝模型不要用千兆口**，而用户的 2901/ISR4321/3650 上只有千兆口。
+  现在端口约定文本由 `capabilities` 生成，并明确"交换机 24 口型号的上行口是
+  `Gi0/25`、`Gi0/26`"。
+- **两条长期"存活"的变异被查清并杀死**（`scripts/mutation_check.py` 每次门禁都报
+  2 个 SURVIVED）：
+  * `N4` 的锚点 `if len(digits) > 3:` 在 `nlp_parser.py` 里出现**两次**，而变异脚本
+    用 `replace(..., 1)` 只改第一处——第一处（无型号分支）**没有用例覆盖**，且
+    放宽到 30 后行为也不变（后面还有 `min(max(...,1),24)` 兜着）。锚点改指第二处
+    （型号已知分支）后立刻被 `test_digit_precheck_threshold_is_exactly_three_digits`
+    杀死。
+  * `G5` 的锚点 `except BaseException as exc:` 在 `gui_app.py` 里出现 **5 次**，
+    只改第一处——那是 `_on_close_window` 的**关窗保存**处理器，而用例打的是
+    `_work_refresh_models`（第 3 处）。补上
+    `test_close_is_not_blocked_by_a_non_exception_throwable`（关窗时 `SystemExit` /
+    `KeyboardInterrupt` 也不得阻断关窗）后该变异被杀死，并已改名为
+    "G5 关窗保存只捕 Exception"以免继续误导。
+
+### Changed
+
+- **`topology_builder.SUPPORTED_TYPES` 4 → 10 类**，模板类型校验由子串白名单改为
+  **按能力类别比对**（`capabilities.classify`）——`ASA` / `SecurityAppliance` /
+  `WirelessLanController` / `Bridge` 这些 CPT 类型名与我们的规范名不同形，
+  手写子串既写不全也容易写错。
+- **`roles.classify` 支持新类型**：`firewall` → 边界安全层（无论设备叫 `GW1` 还是
+  `FW1`）、`ap`/`wlc` → 接入侧、`hub`/`repeater` → 交给图距离兜底。AP 不会被摆到
+  核心交换机上方。
+
 - **设备库扩充：模板 6 → 27 个，型号目录 6 → 27 个（用户提供 CPT 五大类）**：用户把
   CPT 的 `network devices` / `end devices` / `components` / `miscellaneous` /
   `multiuser connection` 五个大类各存了一份 `.pkt`（共 **192 台设备 / 144 个型号**）。
@@ -27,8 +113,8 @@
   新增型号同时登记进 `roles.MODEL_CATALOG`，**提示词的可选型号清单自动带上它们**
   （清单由目录生成，不再硬编码）。
   刻意**剔除**：`SMARTPHONE-PT` / `TabletPC-PT`（实测只有无线口，可用
-  `FastEthernet` 端口为 **0 个**，加进来也用不了）；IoT 组件/云/ASA/无线控制器/
-  配电器需要新增设备大类，不在本轮范围。
+  `FastEthernet` 端口为 **0 个**，加进来也用不了）。
+  → 无线与防火墙已在**第二轮扩充**中补齐（见本文件最上面一条）。
 - **`tests/test_device_library.py`（17 个用例 / 117 subtests）**：钉住"扩库之后仍然可用"
   ——目录里每个型号都能被归一、都**真的能找到模板**、都有**可作链路端点的端口**；
   提示词清单里的型号全部可用；千兆口可用；端口校验以模板为准；既有 6 个型号未被破坏。

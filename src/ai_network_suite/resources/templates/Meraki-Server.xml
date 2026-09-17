@@ -1,0 +1,640 @@
+<DEVICE>
+    <ENGINE>
+     <TYPE customModel="" model="Meraki-Server">MerakiServer</TYPE>
+     <NAME translate="true">Meraki Server0</NAME>
+     <POWER>true</POWER>
+     <DESCRIPTION></DESCRIPTION>
+     <MODULE>
+      <TYPE>eNonRemovableModule</TYPE>
+      <MODEL></MODEL>
+      <SLOT>
+       <TYPE>ePtHostModule</TYPE>
+       <MODULE>
+        <TYPE>ePtHostModule</TYPE>
+        <MODEL>PT-HOST-NM-1CFE</MODEL>
+        <PORT>
+         <TYPE>eCopperFastEthernet</TYPE>
+         <POWER>true</POWER>
+         <MEDIATYPE>0</MEDIATYPE>
+         <PINS>false</PINS>
+         <BANDWIDTH>100000</BANDWIDTH>
+         <FULLDUPLEX>false</FULLDUPLEX>
+         <AUTONEGOTIATEBANDWIDTH>true</AUTONEGOTIATEBANDWIDTH>
+         <AUTONEGOTIATEDUPLEX>true</AUTONEGOTIATEDUPLEX>
+         <MACADDRESS>0006.2A28.70DB</MACADDRESS>
+         <BIA>0006.2A28.70DB</BIA>
+         <CLOCKRATE>2000000</CLOCKRATE>
+         <CLOCKRATEFLAG>false</CLOCKRATEFLAG>
+         <DESCRIPTION></DESCRIPTION>
+         <CHANNEL>0</CHANNEL>
+         <CHANNEL5GHZ>0</CHANNEL5GHZ>
+         <COVERAGERANGE>0</COVERAGERANGE>
+         <SAVED_FULLDUPLEX>false</SAVED_FULLDUPLEX>
+         <UP_METHOD>5</UP_METHOD>
+         <IP></IP>
+         <SUBNET></SUBNET>
+         <PORT_GATEWAY></PORT_GATEWAY>
+         <PORT_DNS></PORT_DNS>
+         <PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE>
+         <ND_SUPPRESSED>false</ND_SUPPRESSED>
+         <ND_IPV6_DNS_ADDRESSES></ND_IPV6_DNS_ADDRESSES>
+         <TIMEOUT>14400000</TIMEOUT>
+         <PC_FIREWALL>false</PC_FIREWALL>
+         <PC_IPV6_FIREWALL>false</PC_IPV6_FIREWALL>
+         <IPV6_ENABLED>false</IPV6_ENABLED>
+         <IPV6_ADDRESS_AUTOCONFIG>false</IPV6_ADDRESS_AUTOCONFIG>
+         <IPV6_PORT_GATEWAY></IPV6_PORT_GATEWAY>
+         <IPV6_PORT_DNS></IPV6_PORT_DNS>
+         <IPV6_LINK_LOCAL>FE80::206:2AFF:FE28:70DB</IPV6_LINK_LOCAL>
+         <IPV6_DEFAULT_LINK_LOCAL>FE80::206:2AFF:FE28:70DB</IPV6_DEFAULT_LINK_LOCAL>
+         <IPV6_PORT_DHCP_ENABLED>false</IPV6_PORT_DHCP_ENABLED>
+         <IPV6_ADDRESSES></IPV6_ADDRESSES>
+         <IP_UNNUMBERED></IP_UNNUMBERED>
+         <DHCP_SERVER_IP>0.0.0.0</DHCP_SERVER_IP>
+        </PORT>
+       </MODULE>
+      </SLOT>
+      <SLOT>
+       <TYPE>ePtHostModule</TYPE>
+      </SLOT>
+     </MODULE>
+     <CUSTOM_VARS>AAAAAA==</CUSTOM_VARS>
+     <CUSTOM_INTERFACE></CUSTOM_INTERFACE>
+     <SYS_CONTACT></SYS_CONTACT>
+     <SYS_LOCATION></SYS_LOCATION>
+     <COORD_SETTINGS>
+      <X_COORD>1269.51</X_COORD>
+      <Y_COORD>1236.93</Y_COORD>
+      <Z_COORD>0</Z_COORD>
+     </COORD_SETTINGS>
+     <SERIALNUMBER>PTT08109W74-</SERIALNUMBER>
+     <EXT_ATTRIBUTES>MTBF:876000;cost:4000;power source:0;rack units:4;wattage:1000;</EXT_ATTRIBUTES>
+     <USB_PORT_COUNT>0</USB_PORT_COUNT>
+     <TEMPLATE_CREATION_TIME>0</TEMPLATE_CREATION_TIME>
+     <STARTTIME>1789655970000</STARTTIME>
+     <STARTSIMTIME>472415</STARTSIMTIME>
+     <USER_APPS>
+      <RUNNING_APPS></RUNNING_APPS>
+      <DESKTOP_APPS></DESKTOP_APPS>
+     </USER_APPS>
+     <SAVE_REF_ID>save-ref-id:2517884457085669073</SAVE_REF_ID>
+     <SYS_NAME>PC</SYS_NAME>
+     <GATEWAY></GATEWAY>
+     <DNS_CLIENT>
+      <SERVER_IP></SERVER_IP>
+      <SERVER_IPV6></SERVER_IPV6>
+     </DNS_CLIENT>
+     <EMAIL_CLIENT>
+      <ENABLED>0</ENABLED>
+      <NAME></NAME>
+      <MAIL_ID></MAIL_ID>
+      <POP3_SERVER></POP3_SERVER>
+      <SMTP_SERVER></SMTP_SERVER>
+      <USER></USER>
+      <PASSWORD></PASSWORD>
+      <NO_OF_MAILS>0</NO_OF_MAILS>
+     </EMAIL_CLIENT>
+     <WIRELESS_CLIENT>
+      <WIRELESS_COMMON>
+       <NETWORK_MODE>7</NETWORK_MODE>
+       <SSID>Default</SSID>
+       <ENCRYPT_TYPE>0</ENCRYPT_TYPE>
+       <AUTHEN_TYPE>0</AUTHEN_TYPE>
+       <RADIO_BAND>0</RADIO_BAND>
+       <WIDE_CHANNEL>0</WIDE_CHANNEL>
+       <STANDARD_CHANNEL>0</STANDARD_CHANNEL>
+       <STANDARD_CHANNEL5G>112</STANDARD_CHANNEL5G>
+      </WIRELESS_COMMON>
+      <PROFILES>
+       <WIRELESS_PROFILE>
+        <NAME>Default</NAME>
+        <SSID>Default</SSID>
+        <NETWORK_TYPE>7</NETWORK_TYPE>
+        <RADIO_BAND>0</RADIO_BAND>
+        <AUTHEN_TYPE>0</AUTHEN_TYPE>
+        <ENCRYPT_TYPE>0</ENCRYPT_TYPE>
+        <WEP_KEY></WEP_KEY>
+        <WPA_EAP_USERID></WPA_EAP_USERID>
+        <WPA_EAP_PASSWORD></WPA_EAP_PASSWORD>
+        <DHCP_ENABLED>1</DHCP_ENABLED>
+        <DHCPV6_ENABLED>1</DHCPV6_ENABLED>
+        <IP_ADDRESS></IP_ADDRESS>
+        <SUBNET_MASK></SUBNET_MASK>
+        <DEFAULT_GATEWAY></DEFAULT_GATEWAY>
+        <DNS></DNS>
+        <CHANNEL>1</CHANNEL>
+        <VLAN>1</VLAN>
+       </WIRELESS_PROFILE>
+      </PROFILES>
+      <CURRENT_PROFILE>
+       <WIRELESS_PROFILE>
+        <NAME>Default</NAME>
+        <SSID>Default</SSID>
+        <NETWORK_TYPE>7</NETWORK_TYPE>
+        <RADIO_BAND>0</RADIO_BAND>
+        <AUTHEN_TYPE>0</AUTHEN_TYPE>
+        <ENCRYPT_TYPE>0</ENCRYPT_TYPE>
+        <WEP_KEY></WEP_KEY>
+        <WPA_EAP_USERID></WPA_EAP_USERID>
+        <WPA_EAP_PASSWORD></WPA_EAP_PASSWORD>
+        <DHCP_ENABLED>1</DHCP_ENABLED>
+        <DHCPV6_ENABLED>1</DHCPV6_ENABLED>
+        <IP_ADDRESS></IP_ADDRESS>
+        <SUBNET_MASK></SUBNET_MASK>
+        <DEFAULT_GATEWAY></DEFAULT_GATEWAY>
+        <DNS></DNS>
+        <CHANNEL>1</CHANNEL>
+        <VLAN>1</VLAN>
+       </WIRELESS_PROFILE>
+      </CURRENT_PROFILE>
+     </WIRELESS_CLIENT>
+     <CELLULAR_CLIENT>
+      <WIRELESS_CLIENT>
+       <WIRELESS_COMMON>
+        <NETWORK_MODE>7</NETWORK_MODE>
+        <SSID>ptcellular</SSID>
+        <ENCRYPT_TYPE>0</ENCRYPT_TYPE>
+        <AUTHEN_TYPE>0</AUTHEN_TYPE>
+        <RADIO_BAND>0</RADIO_BAND>
+        <WIDE_CHANNEL>0</WIDE_CHANNEL>
+        <STANDARD_CHANNEL>0</STANDARD_CHANNEL>
+        <STANDARD_CHANNEL5G>112</STANDARD_CHANNEL5G>
+       </WIRELESS_COMMON>
+       <PROFILES>
+        <WIRELESS_PROFILE>
+         <NAME>ptcellular</NAME>
+         <SSID>ptcellular</SSID>
+         <NETWORK_TYPE>7</NETWORK_TYPE>
+         <RADIO_BAND>0</RADIO_BAND>
+         <AUTHEN_TYPE>0</AUTHEN_TYPE>
+         <ENCRYPT_TYPE>0</ENCRYPT_TYPE>
+         <WEP_KEY></WEP_KEY>
+         <WPA_EAP_USERID></WPA_EAP_USERID>
+         <WPA_EAP_PASSWORD></WPA_EAP_PASSWORD>
+         <DHCP_ENABLED>1</DHCP_ENABLED>
+         <DHCPV6_ENABLED>1</DHCPV6_ENABLED>
+         <IP_ADDRESS></IP_ADDRESS>
+         <SUBNET_MASK></SUBNET_MASK>
+         <DEFAULT_GATEWAY></DEFAULT_GATEWAY>
+         <DNS></DNS>
+         <CHANNEL>1</CHANNEL>
+         <VLAN>1</VLAN>
+        </WIRELESS_PROFILE>
+       </PROFILES>
+       <CURRENT_PROFILE>
+        <WIRELESS_PROFILE>
+         <NAME>ptcellular</NAME>
+         <SSID>ptcellular</SSID>
+         <NETWORK_TYPE>7</NETWORK_TYPE>
+         <RADIO_BAND>0</RADIO_BAND>
+         <AUTHEN_TYPE>0</AUTHEN_TYPE>
+         <ENCRYPT_TYPE>0</ENCRYPT_TYPE>
+         <WEP_KEY></WEP_KEY>
+         <WPA_EAP_USERID></WPA_EAP_USERID>
+         <WPA_EAP_PASSWORD></WPA_EAP_PASSWORD>
+         <DHCP_ENABLED>1</DHCP_ENABLED>
+         <DHCPV6_ENABLED>1</DHCPV6_ENABLED>
+         <IP_ADDRESS></IP_ADDRESS>
+         <SUBNET_MASK></SUBNET_MASK>
+         <DEFAULT_GATEWAY></DEFAULT_GATEWAY>
+         <DNS></DNS>
+         <CHANNEL>1</CHANNEL>
+         <VLAN>1</VLAN>
+        </WIRELESS_PROFILE>
+       </CURRENT_PROFILE>
+      </WIRELESS_CLIENT>
+      <PROFILES></PROFILES>
+      <CURRENT_PROFILE_NUM>0</CURRENT_PROFILE_NUM>
+      <CO_USERNAME>CentralOffice</CO_USERNAME>
+      <CO_PASSWORD>cisco</CO_PASSWORD>
+      <ACTIVATED>0</ACTIVATED>
+     </CELLULAR_CLIENT>
+     <DHCP_CLIENT>
+      <PORT_DATA_MAP></PORT_DATA_MAP>
+     </DHCP_CLIENT>
+     <ACL_PROCESS>
+      <ACLS></ACLS>
+     </ACL_PROCESS>
+     <ACL_V6_PROCESS>
+      <ACLS></ACLS>
+     </ACL_V6_PROCESS>
+     <GATEWAYV6></GATEWAYV6>
+     <ISATAP_ENABLED>false</ISATAP_ENABLED>
+     <ISATAP_ROUTER></ISATAP_ROUTER>
+     <DHCPV6_MAIN>
+      <PARTIAL_DUID>5E-08-E3-1A-</PARTIAL_DUID>
+      <ENABLED_PORTS></ENABLED_PORTS>
+     </DHCPV6_MAIN>
+     <NDV6>
+      <ENABLED_HOST></ENABLED_HOST>
+      <ENABLED_ROUTER>0</ENABLED_ROUTER>
+      <SERVER_ROUTER_PORT_DATA_HEAD></SERVER_ROUTER_PORT_DATA_HEAD>
+     </NDV6>
+     <NF_COLLECTOR>
+      <ENABLED>0</ENABLED>
+     </NF_COLLECTOR>
+     <VOIP_TFTP_IP>
+      <TFTP_IP>0.0.0.0</TFTP_IP>
+      <IS_DEFAULT_TFTP>1</IS_DEFAULT_TFTP>
+     </VOIP_TFTP_IP>
+     <FILE_MANAGER>
+      <FILE class="CDirectory">
+       <FILE_NUMBER>0</FILE_NUMBER>
+       <NAME></NAME>
+       <DATE_TIME>0</DATE_TIME>
+       <PERMISSION>6</PERMISSION>
+       <FILE_CONTENT></FILE_CONTENT>
+       <FILES>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>Desktop:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES>
+          <FILE class="CFile">
+           <FILE_NUMBER>3</FILE_NUMBER>
+           <NAME>HomeRouter-PT-AC_v1.04.16_fw,0.bin</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CLinksysFirmwareUpgPage">
+            <TEXT>Home Router PT-AC firmware1</TEXT>
+            <Firmware_Version>v1.04.16</Firmware_Version>
+           </FILE_CONTENT>
+          </FILE>
+          <FILE class="CFile">
+           <FILE_NUMBER>4</FILE_NUMBER>
+           <NAME>HomeRouter-PT-AC_v2.0_10.1.17_fw,0.bin</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CLinksysFirmwareUpgPage">
+            <TEXT>Home Router PT-AC firmware2</TEXT>
+            <Firmware_Version>v2.0_10.1.17</Firmware_Version>
+           </FILE_CONTENT>
+          </FILE>
+          <FILE class="CFile">
+           <FILE_NUMBER>1</FILE_NUMBER>
+           <NAME>WRT300N-v1.03.6_fw,0.bin</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CLinksysFirmwareUpgPage">
+            <TEXT>Linkys firmware1</TEXT>
+            <Firmware_Version>v1.03.6</Firmware_Version>
+           </FILE_CONTENT>
+          </FILE>
+          <FILE class="CFile">
+           <FILE_NUMBER>2</FILE_NUMBER>
+           <NAME>WRT300N-v1.1_1.51.2_fw,0.bin</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CLinksysFirmwareUpgPage">
+            <TEXT>Linkys firmware2</TEXT>
+            <Firmware_Version>v1.1_1.51.2</Firmware_Version>
+           </FILE_CONTENT>
+          </FILE>
+         </FILES>
+         <FILE_COUNTER>4</FILE_COUNTER>
+         <CAPACITY>100000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>Dev:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES></FILES>
+         <FILE_COUNTER>0</FILE_COUNTER>
+         <CAPACITY>1000000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>c:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES>
+          <FILE class="CFile">
+           <FILE_NUMBER>1</FILE_NUMBER>
+           <NAME>sampleFile.txt</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CTextFileContent">
+            <TEXT>This is a sample text file</TEXT>
+           </FILE_CONTENT>
+          </FILE>
+         </FILES>
+         <FILE_COUNTER>1</FILE_COUNTER>
+         <CAPACITY>1000000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>ftp:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES></FILES>
+         <FILE_COUNTER>0</FILE_COUNTER>
+         <CAPACITY>4000000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>ioe:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES>
+          <FILE class="CFile">
+           <FILE_NUMBER>2</FILE_NUMBER>
+           <NAME>create_account.html</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>14</PERMISSION>
+           <FILE_CONTENT class="CHttpPage">
+            <TEXT>&lt;html&gt;
+&lt;head&gt;
+&lt;script&gt;
+function validateAccount(form)
+{
+  var userid = document.forms["createAccount"]["userid"].value;
+  var password = document.forms["createAccount"]["pw"].value;
+  if (userid.length == 0)
+  {
+    alert("Please enter the userid.");
+  }
+  else if (password.length == 0)
+  {
+    alert("Please enter the password.");
+  }
+  else
+  {
+    CHttpFormExtractor.submitIoeLogin(userid, password, function(rtn) { form.submit();});
+  }
+  return false;
+}
+&lt;/script&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;center&gt;
+&lt;h3&gt;Registration Server Account Creation&lt;/h3&gt;
+&lt;table&gt;
+&lt;tr&gt;&lt;td&gt;
+&lt;form name="createAccount" method="post" action="account_action.php" onsubmit="return validateAccount(this)"&gt;
+Username: &lt;input type="text" name="userid" id="userid" value="" size="20"&gt;&lt;br&gt;
+Password: &lt;input type="password" name="pw" id="pw" value="" size="20"&gt;&lt;br&gt;
+&lt;br&gt;
+&lt;center&gt;
+&lt;input type="submit" value="Create"&gt;
+&lt;/center&gt;
+&lt;/form&gt;
+&lt;/td&gt;&lt;/tr&gt;
+&lt;/table&gt;
+&lt;/center&gt;
+&lt;/body&gt;
+&lt;/html&gt;</TEXT>
+           </FILE_CONTENT>
+          </FILE>
+          <FILE class="CFile">
+           <FILE_NUMBER>1</FILE_NUMBER>
+           <NAME>index.php</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CHttpPage">
+            <TEXT>&lt;html&gt;
+&lt;head&gt;
+&lt;script&gt;
+function validateLogin(form)
+{
+  var userid = document.forms["login"]["userid"].value;
+  var password = document.forms["login"]["pw"].value;
+  if (userid.length == 0)
+  {
+    alert("Please enter the userid.");
+  }
+  else if (password.length == 0)
+  {
+    alert("Please enter the password.");
+  }
+  else
+  {
+    CHttpFormExtractor.submitIoeLogin(userid, password, function(rtn) { form.submit();});
+  }
+  return false;
+}
+&lt;/script&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;center&gt;
+&lt;h3&gt;Registration Server Login&lt;/h3&gt;
+&lt;table&gt;
+&lt;tr&gt;&lt;td&gt;
+&lt;form name="login" method="post" action="login_action.php" onsubmit="return validateLogin(this)"&gt;
+Username: &lt;input type="text" name="userid" id="userid" value="" size="20"&gt;&lt;br&gt;
+Password: &lt;input type="password" name="pw" id="pw" value="" size="20"&gt;&lt;br&gt;
+&lt;br&gt;
+&lt;center&gt;
+&lt;input type="submit" value="Sign In"&gt;
+&lt;/center&gt;
+&lt;/form&gt;
+&lt;/td&gt;&lt;/tr&gt;
+&lt;/table&gt;
+&lt;/center&gt;
+&lt;span&gt;Don't have an IoT account?&lt;/span&gt; &lt;a id="idA_SignUp" class="TextSemiBold" href="create_account.html"&gt;Sign up now&lt;/a&gt;
+&lt;/body&gt;
+&lt;/html&gt;</TEXT>
+           </FILE_CONTENT>
+          </FILE>
+         </FILES>
+         <FILE_COUNTER>2</FILE_COUNTER>
+         <CAPACITY>100000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>ioeusers:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES></FILES>
+         <FILE_COUNTER>0</FILE_COUNTER>
+         <CAPACITY>1000000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>tftp:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES></FILES>
+         <FILE_COUNTER>0</FILE_COUNTER>
+         <CAPACITY>4000000000</CAPACITY>
+        </FILE>
+       </FILES>
+      </FILE>
+     </FILE_MANAGER>
+     <ALGORITHM_SETTINGS>
+      <USE_GLOBAL>true</USE_GLOBAL>
+      <CBAC_HALF_OPEN_SESSION_MULTIPLIER>1</CBAC_HALF_OPEN_SESSION_MULTIPLIER>
+      <TCP_MAX_CONNECTING_SESSIONS>100</TCP_MAX_CONNECTING_SESSIONS>
+      <TCP_MAX_OPENED_SESSIONS>1000</TCP_MAX_OPENED_SESSIONS>
+      <INTERFACE_QUEUE_SIZE>10</INTERFACE_QUEUE_SIZE>
+      <STORM_CONTROL_MULTIPLIER>10</STORM_CONTROL_MULTIPLIER>
+      <TCP_MAX_RETRANSMISSION_TIMEOUT>1000</TCP_MAX_RETRANSMISSION_TIMEOUT>
+     </ALGORITHM_SETTINGS>
+     <TRAFFICGEN_USER_TRAFFIC></TRAFFICGEN_USER_TRAFFIC>
+     <TERMINAL_SETTINGS>
+      <BITS>9600</BITS>
+      <DATA_BITS>8</DATA_BITS>
+      <PARITY>2</PARITY>
+      <STOP_BITS>1</STOP_BITS>
+      <FLOW_CONTROL>0</FLOW_CONTROL>
+     </TERMINAL_SETTINGS>
+     <PPPOE_SETTINGS>
+      <AUTHEN_TYPE>1/2/</AUTHEN_TYPE>
+     </PPPOE_SETTINGS>
+     <LOCK_SETTINGS>
+      <DLOCK>1</DLOCK>
+      <LOCK>0</LOCK>
+      <PASSWD></PASSWD>
+     </LOCK_SETTINGS>
+     <HTML_TAB>
+      <HTML_CODE></HTML_CODE>
+     </HTML_TAB>
+     <GUI_TAB>
+      <GUI_CODE></GUI_CODE>
+     </GUI_TAB>
+     <IMAGE_SETTINGS>
+      <CUSTOM_PHYSICAL></CUSTOM_PHYSICAL>
+     </IMAGE_SETTINGS>
+     <DOT1X_SETTINGS>
+      <PORTS></PORTS>
+     </DOT1X_SETTINGS>
+     <SNMP_MANAGER>
+      <AGENT_IP>0.0.0.0</AGENT_IP>
+      <AGENT_PORT>161</AGENT_PORT>
+      <MANAGER_PORT>161</MANAGER_PORT>
+      <READ_COMMUNITY></READ_COMMUNITY>
+      <WRITE_COMMUNITY></WRITE_COMMUNITY>
+      <SNMP_VERSION>1</SNMP_VERSION>
+     </SNMP_MANAGER>
+     <IOX_SEVICE>
+      <HTTPSENABLED>1</HTTPSENABLED>
+      <EMPTY_PAGE>0</EMPTY_PAGE>
+     </IOX_SEVICE>
+     <DNS_SERVER>
+      <ENABLED>0</ENABLED>
+      <NAMESERVER-DATABASE></NAMESERVER-DATABASE>
+     </DNS_SERVER>
+     <NF_COLLECTOR>
+      <ENABLED>0</ENABLED>
+     </NF_COLLECTOR>
+     <DHCP_SERVERS>
+      <ASSOCIATED_PORTS>
+       <ASSOCIATED_PORT>
+        <NAME>FastEthernet0</NAME>
+        <DHCP_SERVER>
+         <ENABLED>0</ENABLED>
+         <POOLS>
+          <POOL>
+           <NAME>serverPool</NAME>
+           <NETWORK>0.0.0.0</NETWORK>
+           <MASK>0.0.0.0</MASK>
+           <DEFAULT_ROUTER>0.0.0.0</DEFAULT_ROUTER>
+           <TFTP_ADDRESS>0.0.0.0</TFTP_ADDRESS>
+           <START_IP>0.0.0.0</START_IP>
+           <END_IP>0.0.2.0</END_IP>
+           <DNS_SERVER>0.0.0.0</DNS_SERVER>
+           <MAX_USERS>512</MAX_USERS>
+           <DOMAIN_NAME></DOMAIN_NAME>
+           <DHCP_POOL_LEASES></DHCP_POOL_LEASES>
+           <LEASE_TIME>86400000</LEASE_TIME>
+           <WLC_ADDRESS>0.0.0.0</WLC_ADDRESS>
+          </POOL>
+         </POOLS>
+         <DHCP_RESERVATIONS></DHCP_RESERVATIONS>
+         <AUTOCONFIG></AUTOCONFIG>
+        </DHCP_SERVER>
+       </ASSOCIATED_PORT>
+      </ASSOCIATED_PORTS>
+     </DHCP_SERVERS>
+     <DHCPV6_SERVER_LIST>
+      <ASSOCIATED_PORTS></ASSOCIATED_PORTS>
+      <DHCPv6_POOLS></DHCPv6_POOLS>
+      <IPv6_LOCAL_POOLS></IPv6_LOCAL_POOLS>
+     </DHCPV6_SERVER_LIST>
+     <FTP_SERVER>
+      <ENABLED>1</ENABLED>
+      <USER_ACCOUNT_MNGR>
+       <ACCOUNT>
+        <USERNAME>cisco</USERNAME>
+        <PASSWORD>cisco</PASSWORD>
+        <PERMISSIONS>RWDNL</PERMISSIONS>
+       </ACCOUNT>
+      </USER_ACCOUNT_MNGR>
+     </FTP_SERVER>
+     <NTP_SERVER>
+      <ENABLED>1</ENABLED>
+      <ENABLED_SERVER_AUTHENTICATE>0</ENABLED_SERVER_AUTHENTICATE>
+      <KEY>0</KEY>
+      <MD5PASSWORD></MD5PASSWORD>
+      <SERVER_IP_LIST></SERVER_IP_LIST>
+     </NTP_SERVER>
+     <SYSLOG_SERVER>
+      <ENABLED>1</ENABLED>
+     </SYSLOG_SERVER>
+     <ACS_SERVER>
+      <ENABLED>0</ENABLED>
+      <USERS></USERS>
+      <ACS_CLIENTS></ACS_CLIENTS>
+      <RADIUS_SETTINGS>
+       <AUTH_PORT>1645</AUTH_PORT>
+      </RADIUS_SETTINGS>
+     </ACS_SERVER>
+     <EMAIL_SERVER>
+      <SMTP_ENABLED>1</SMTP_ENABLED>
+      <SMTP_DOMAIN></SMTP_DOMAIN>
+      <POP3_ENABLED>1</POP3_ENABLED>
+      <FORWARD_MAIL>0</FORWARD_MAIL>
+      <NO_OF_USERS>0</NO_OF_USERS>
+     </EMAIL_SERVER>
+     <IOE_USER_MANAGER>
+      <USERS></USERS>
+     </IOE_USER_MANAGER>
+     <IOX_VM_MANAGER>
+      <VMS></VMS>
+     </IOX_VM_MANAGER>
+     <REGISTRATION_SEVER>false</REGISTRATION_SEVER>
+     <EAP_METHODS></EAP_METHODS>
+     <MERAKI_SERVER>
+      <MERAKI_USERS></MERAKI_USERS>
+      <MERAKI_DEVICES></MERAKI_DEVICES>
+      <MERAKI_NETWORKS></MERAKI_NETWORKS>
+      <MERAKI_HTTP_SERVICE>
+       <SELECTED_NW_NAME></SELECTED_NW_NAME>
+      </MERAKI_HTTP_SERVICE>
+      <MERAKI_HTTPS_SERVICE>
+       <SELECTED_NW_NAME></SELECTED_NW_NAME>
+      </MERAKI_HTTPS_SERVICE>
+     </MERAKI_SERVER>
+    </ENGINE>
+    <WORKSPACE>
+     <LOGICAL>
+      <X>462.5</X>
+      <Y>116</Y>
+      <DEVCLUSTERID>1-1</DEVCLUSTERID>
+      <CUSTOM_IMAGE_LOGICAL></CUSTOM_IMAGE_LOGICAL>
+      <CUSTOM_IMAGE_PHYSICAL></CUSTOM_IMAGE_PHYSICAL>
+      <MEM_ADDR>3201250264352</MEM_ADDR>
+      <DEV_ADDR>3201287206096</DEV_ADDR>
+     </LOGICAL>
+     <PHYSICAL>{4efc9b6f-cad5-4df6-8060-96ffff99f204},{15f1dceb-74a8-4f24-99f7-3f41b385423f},{1544dad6-ba23-4518-ad2c-2f2270e73a7f},{8d783444-5715-4895-8b8e-db88020a1ac4},{8fe53174-0f7f-4458-b203-39b443f67546},{a6cf5e3b-9117-4e4e-82a2-9e77592ecc5a}</PHYSICAL>
+     <PHYSICAL_CPUR>
+      <X_PN>0.12875</X_PN>
+      <Y_PN>0.04475</Y_PN>
+      <X>20</X>
+      <Y>0</Y>
+      <SLOT>0</SLOT>
+      <SUBSLOT>0</SUBSLOT>
+      <PARENT_PATH>{4efc9b6f-cad5-4df6-8060-96ffff99f204},{15f1dceb-74a8-4f24-99f7-3f41b385423f},{1544dad6-ba23-4518-ad2c-2f2270e73a7f},{8d783444-5715-4895-8b8e-db88020a1ac4}</PARENT_PATH>
+      <CONTAINER_ID>{8fe53174-0f7f-4458-b203-39b443f67546}</CONTAINER_ID>
+     </PHYSICAL_CPUR>
+    </WORKSPACE>
+   </DEVICE>
+   

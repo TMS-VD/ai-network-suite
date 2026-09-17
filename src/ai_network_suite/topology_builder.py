@@ -35,7 +35,7 @@ import uuid as _uuid_mod
 import xml.etree.ElementTree as ET
 from typing import Any
 
-from . import layout, paths, pkt_crypto, roles, spec_contract, xml_safe
+from . import capabilities, layout, paths, pkt_crypto, roles, spec_contract, xml_safe
 from .pkt_crypto import decrypt_pkt_bytes, encrypt_xml_bytes
 
 # 路径统一由 paths 模块解析：源码运行与打包运行行为一致。
@@ -54,11 +54,34 @@ _PW_ROOT_CHAIN = (
 )
 _PW_DEVICE_CONTAINER = "{bfa606fd-ed19-4e8d-9cb6-d1d7a75be7b6}"
 
-# 支持生成的设备类型 -> 模板银行/骨架中取模板时优先匹配的型号（模糊即可）
-SUPPORTED_TYPES = ("switch", "router", "pc", "server")
+# 支持生成的设备类型 -> 模板银行/骨架中取模板时优先匹配的型号（模糊即可）。
+#
+# 第十四轮从 4 类扩到 10 类：用户要求"尽可能覆盖常用设备，为后续扩充场景做准备"。
+# 新类别的端口命名/可用端口/配置能力都在 `capabilities.DEVICE_CLASSES` 里定义，
+# 这里只回答"没指定型号时用哪个模板兜底"。
+SUPPORTED_TYPES = (
+    "switch",
+    "router",
+    "firewall",
+    "wlc",
+    "ap",
+    "wireless_router",
+    "hub",
+    "repeater",
+    "pc",
+    "server",
+)
 _TEMPLATE_HINT = {
     "switch": "2960",
     "router": "2811",
+    # 兜底型号取"最有代表性的那一台"，不是最便宜的：5505 有 8 个交换口，
+    # 够撑起一个企业边界场景；WLC/AP 同理。
+    "firewall": "5505",
+    "wlc": "WLC-2504",
+    "ap": "AccessPoint-PT",
+    "wireless_router": "Linksys-WRT300N",
+    "hub": "Hub-PT",
+    "repeater": "Repeater-PT",
     "pc": "PC-PT",
     "server": "Server-PT",
 }
@@ -146,11 +169,21 @@ def _bank_templates() -> dict[str, ET.Element]:
 #: 为什么要这张表（对抗式复核 A6）：模板银行按**型号子串**匹配，于是
 #: ``type=router, model=2960-24TT`` 会取到交换机模板并把它当路由器写进 `.pkt`，
 #: 全程**零告警**，用户只能在 CPT 里才发现。现在取模板时同时校验类型。
+#:
+#: 第十四轮起这只是**兜底**：主判据是 `capabilities.classify` 的类别比对
+#: （见 :func:`_template_type_ok`）。本表仍保留，用于"两侧有一侧认不出来"
+#: 时的旧行为兼容，也作为可选类型的书面清单。
 _TYPE_ACCEPTS: dict[str, tuple[str, ...]] = {
     "switch": ("switch", "multilayerswitch"),
     "router": ("router",),
+    "firewall": ("asa", "securityappliance", "firewall"),
+    "wlc": ("wirelesslancontroller", "networkcontroller"),
+    "ap": ("accesspoint", "lightweightaccesspoint", "wirelessenddevice"),
+    "wireless_router": ("wirelessrouter", "wirelessrouternewgeneration", "homegateway"),
+    "hub": ("hub",),
+    "repeater": ("repeater", "bridge", "sniffer"),
     "pc": ("pc",),
-    "server": ("server",),
+    "server": ("server", "merakiserver"),
 }
 
 
@@ -160,8 +193,23 @@ def template_device_type(el: ET.Element) -> str:
 
 
 def _template_type_ok(el: ET.Element, device_type: str) -> bool:
-    """模板的实际类型是否与 spec 请求的 ``device_type`` 相符。"""
+    """模板的实际类型是否与 spec 请求的 ``device_type`` 相符。
+
+    第十四轮起改为**按能力类别比对**（`capabilities.classify`），而不是靠
+    :data:`_TYPE_ACCEPTS` 里的子串白名单。原因：新增的 6 个类别在 CPT 里的
+    类型名与我们的规范名并非同形——防火墙是 ``ASA`` 与 ``SecurityAppliance``、
+    无线控制器是 ``WirelessLanController``、网桥/中继器/嗅探器分属
+    ``Bridge``/``Repeater``/``Sniffer``，靠手写子串既写不全也容易写错
+    （把 `Firewall` 放进去还会误伤 `ASA` 之外的型号）。
+
+    两侧都归一到 capability 类别；有一侧认不出来时退回旧的白名单匹配，
+    保证未登记类型的行为与第十四轮之前一致，不会因为"我们还不认识它"而失效。
+    """
     actual = template_device_type(el)
+    want_key = capabilities.classify(device_type)
+    actual_key = capabilities.classify(actual)
+    if want_key and actual_key:
+        return want_key == actual_key
     return any(want == actual or want in actual for want in _TYPE_ACCEPTS.get(device_type, ()))
 
 

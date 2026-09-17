@@ -21,18 +21,17 @@ from typing import Any
 
 from defusedxml.common import DefusedXmlException
 
-from . import pkt_crypto, xml_safe
+from . import capabilities, pkt_crypto, xml_safe
 from .pkt_crypto import decrypt_pkt_bytes
 
-# 端口类型 -> Cisco 端口名前缀
-_PORT_PREFIX = {
-    "eCopperFastEthernet": "FastEthernet",
-    "eFiberFastEthernet": "FastEthernet",
-    "eCopperGigabitEthernet": "GigabitEthernet",
-    "eFiberGigabitEthernet": "GigabitEthernet",
-    "eSerial": "Serial",
-    "eFiber": "Fiber",
-}
+#: 端口类型 -> Cisco 端口名前缀。
+#:
+#: 第十四轮起**不再**在本文件维护：真源搬到 :mod:`ai_network_suite.capabilities`
+#: （`LINK_ELECTRICAL_PREFIX`），因为端口命名要同时被本模块、`nlp_parser` 的
+#: 模板端口索引、以及能力登记表使用，三处各存一份必然失同步。
+#:
+#: 兼容保留这个名字：外部/测试若直接引用 `_PORT_PREFIX` 仍可用。
+_PORT_PREFIX = capabilities.LINK_ELECTRICAL_PREFIX
 
 
 #: 单个拓扑文件的大小上限（字节）。
@@ -69,40 +68,67 @@ def decrypt_pkt_to_xml(pkt_path: str) -> str:
 def _category(device_type: str) -> str:
     """把 CPT 设备类型归类为 switch / router / pc / server / other。
 
-    注意：三层交换机在 CPT 中类型名为 MultiLayerSwitch（型号 3560 等），
-    必须归为 switch 才能参与配置生成（ip routing / SVI 网关等）。
+    第十四轮起改为委托 :func:`capabilities.classify`：类别集合扩到
+    switch/router/firewall/wlc/ap/wireless_router/hub/repeater/pc/server，
+    但本函数的**旧契约**（4 类 + other）必须保持，因为 `configurable` 与
+    下游 `config_*` 模块都是按这 4 类分派的。
+
+    映射规则：
+      * 交换机（含三层）→ ``switch``；
+      * 路由器 / **防火墙** / **无线路由器** → ``router``
+        （都给 IOS 式接口与静态路由，配置生成走同一条路）；
+      * 主机类 → ``pc``；服务器类 → ``server``；
+      * 无线控制器 → ``server``（它有管理 IP、要进地址规划，但不跑交换/路由配置）；
+      * 纯哑设备（集线器/网桥/中继器/嗅探器/AP）→ ``other``（不生成配置）。
     """
-    t = (device_type or "").strip().lower()
-    if t in ("switch", "router", "pc", "server"):
-        return t
-    if "switch" in t:  # MultiLayerSwitch 等三层交换机
-        return "switch"
-    if t.startswith("pc"):
-        return "pc"
-    if "router" in t:  # WirelessRouter 等
+    key = capabilities.classify(device_type)
+    if key in ("switch", "router", "pc", "server"):
+        return key
+    if key in ("firewall", "wireless_router"):
         return "router"
+    if key == "wlc":
+        return "server"
     return "other"
 
 
 def _derive_port_name(device_type: str, port_type: str, counter: dict[str, int]) -> str:
-    """按设备类型与端口类型启发式命名（与 LINK 引用名尽量一致）。
+    """按设备类型与电气类型推导端口名；**不是链路端点则返回空串**。
 
-    第十三轮补充：模板里的设备类别除了 ``Switch``/``Router``/``Pc``，还有
-    **``MultiLayerSwitch``**（3560/3650/IE-2000 等三层交换机）。原先只判
-    ``"switch"``/``"router"``，``multilayerswitch`` 会掉进最后一个分支，得到
-    ``FastEthernet0``（**缺 ``0/``**）——于是这些型号的端口一个都匹配不上
-    ``_PORT_OK``，表现为"三层交换机没有任何可用端口"。
-    交换机类别统一按 ``X0/N``（N 从 1 起）命名。
+    第十四轮重写。三条规则各有来历：
+
+    1. **未知/非链路电气类型返回空串**。旧实现一律返回 `Port0/N`，于是一个蓝牙口、
+       一个无线口、一个空 WIC 槽都会得到一个"看着像端口"的假名字；它还会通过
+       `_PORT_SYNTAX` 之外的一切检查（第十四轮实测：设备库 192 台设备里
+       *未知*电气类型共 149 个）。返回空串让调用方明确丢弃。
+
+    2. **命名式与起始序号取自** :data:`capabilities.DEVICE_CLASSES`。以前是散在
+       本函数里的 `if t in ("switch", …)`，加上 `MultiLayerSwitch` 那一轮就已经
+       出过一次"`FastEthernet0` 少个 `0/`"的事故——分散判断就是会漏。
+
+    3. **序号分两种**：交换机/路由器/防火墙/机箱式设备跨电气类型**累加**
+       （真机 829 是 `FastEthernet0/0..3` 后接 `GigabitEthernet0/4`），纯主机
+       按同前缀各自计数（`FastEthernet0`、`GigabitEthernet0`）。
+
+    Args:
+        device_type: `DEVICE/ENGINE/TYPE` 的文本（如 `MultiLayerSwitch`）。
+        port_type: `PORT/TYPE` 的电气类型（如 `eCopperFastEthernet`）。
+        counter: 调用方持有的计数器（会被就地更新）。约定：键 `""` 存全局序号，
+            其余键存各前缀序号。调用方只需传一个空 dict。
     """
-    prefix = _PORT_PREFIX.get(port_type, "Port")
-    n = counter.get(port_type, 0)
-    counter[port_type] = n + 1
-    t = (device_type or "").strip().lower().replace("-", "").replace("_", "").replace(" ", "")
-    if t in ("switch", "multilayerswitch", "l3switch"):
-        return f"{prefix}0/{n + 1}"
-    if t in ("router",):
-        return f"{prefix}0/{n}"
-    return f"{prefix}{n}"  # 主机等：FastEthernet0、FastEthernet1...
+    cls = capabilities.device_class(device_type)
+    if cls is None:
+        return ""
+    prefix = capabilities.electrical_prefix(port_type)
+    if not prefix:
+        return ""  # 非链路端点（无线/蓝牙/同轴/电话线/空槽）
+
+    if cls.key in capabilities.GLOBAL_INDEX_CLASSES:
+        n = counter.get("", 0)
+        counter[""] = n + 1
+    else:
+        n = counter.get(prefix, 0)
+        counter[prefix] = n + 1
+    return cls.interface.format(prefix=prefix, n=n + cls.first_index)
 
 
 def parse_topology_xml(xml_text: str) -> dict[str, Any]:
@@ -153,11 +179,17 @@ def parse_topology_xml(xml_text: str) -> dict[str, Any]:
 
         # 端口：先给全部 PORT 元素按类型/顺序命名（保证命名序号正确），
         # 再只保留有 IP/子网信息量的端口（MAC 对配置生成无意义，视为噪声）。
+        #
+        # 第十四轮：`_derive_port_name` 对非链路端点（无线/蓝牙/同轴/空槽）返回
+        # 空串，这里必须显式跳过——否则会以 `name=""` 混进端口列表，
+        # 后面 `port_names_by_device` 自愈逻辑会把空名字当成"一个端口"。
         ports: list[dict[str, str]] = []
         counter: dict[str, int] = {}
         for port_el in dev_el.findall(".//PORT"):
             port_type = (port_el.findtext("TYPE") or "").strip()
             pname = _derive_port_name(dtype, port_type, counter)
+            if not pname:
+                continue
             ip = (port_el.findtext("IP") or "").strip()
             subnet = (port_el.findtext("SUBNET") or "").strip()
             mac = (port_el.findtext("MACADDRESS") or "").strip()

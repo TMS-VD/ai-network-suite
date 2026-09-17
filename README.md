@@ -6,7 +6,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-541-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-569-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -349,6 +349,7 @@ ai-network-suite/
 │   ├── pipeline.py                # 业务序列（CLI 与 GUI 共用）
 │   ├── cli_generator.py           # 离线 CLI 配置生成
 │   ├── api_providers.py           # API 提供商注册表
+│   ├── capabilities.py            # 设备类别与端口命名的唯一真源
 │   ├── models.py                  # Pydantic 数据模型
 │   ├── topology_scenarios.py      # 场景模板
 │   ├── gui_app.py                 # 可视化面板 + 自检模式
@@ -358,7 +359,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 兼容性夹具（自造拓扑 + 真实 .pkt 加密容器，自检用）
-├── tests/                         # 541 项测试
+├── tests/                         # 569 项测试
 ├── scripts/                       # 可复现截图 + 只读目录验证脚本
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
@@ -457,7 +458,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：541 项测试通过 · 整体覆盖率 89%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+**当前状态**：569 项测试通过 · 整体覆盖率 89%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
 ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
@@ -473,8 +474,16 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
 
 ## 扩充设备模板
 
-模板银行（`src/ai_network_suite/resources/templates/`）决定"能生成哪些设备型号"。
-要加入新型号（ASA 防火墙、打印机、无线控制器……）：
+模板银行（`src/ai_network_suite/resources/templates/`）决定"能生成哪些设备型号"，
+当前 **48 个模板 / 10 个设备类别**（交换机、路由器、防火墙、无线控制器、AP、
+无线路由器、集线器、中继器、主机、服务器）。
+
+**先看类别，再看型号**：一个 CPT 设备能不能用，取决于它有没有**可接链路的铜缆口**
+（骨架的电缆模板只有铜缆直通）。无线口、蓝牙口、同轴口、电话线口都不是链路端点
+——设备库 192 台设备里有 149 个这样的端口，它们不会得到端口名，也不该进模板银行。
+`SMARTPHONE-PT` / `TabletPC-PT` 就是因此被剔除的（可用端口 0 个）。
+
+要加入新型号：
 
 1. 用与骨架**同代**的 CPT 搭一个只含目标设备的最小拓扑并保存为 `.pkt`
 2. 运行收集工具：
@@ -485,8 +494,22 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
 ```
 
 3. 生成的 `resources/templates/<型号>.xml` 会被自动纳入模板银行
+4. **登记型号**（否则提示词不会推荐它、`canonical_model` 也归一不了它）：
+   * 在 `roles.MODEL_CATALOG` 加一行 `"型号": ("类别", "层级", 端口数, ("别名",))`
+   * 若它属于**新类别**，在 `capabilities.DEVICE_CLASSES` 与 `capabilities.DEVICE_CLASS`
+     各加一行——端口语法、兜底白名单、默认口、端口上限、布局层级全部自动跟上
+   * **别名只写"完整写法"**：两三个字母的缩写（`ap`/`asa`）会与别的规范名共用前缀，
+     落进包含式回退就可能命中另一台设备（第十四轮 `AccessPoint-PT` 被解成
+     `AccessPoint-PT-A` 就是这个机制）
 
 > 若生成时提示"缺少某型号模板"，程序会跳过该设备并给出提示，不会中断整体流程。
+
+> **端口名是推定的，不是实测的**：`.pkt` 文件里**不存端口名**（只有 `<PORT><TYPE>`
+> 电气类型），端口名由 CPT 打开文件时自己推导。交换机的 `FastEthernet0/1`、
+> 路由器的 `FastEthernet0/0`、主机的 `FastEthernet0` 已用真实 `.pkt` 里写入的链路
+> 端口名验证；防火墙 `Ethernet0/0`、AP `FastEthernet0` 等按真机 IOS 命名惯例推定
+> （见 `capabilities.PORT_NAME_EVIDENCE`）。**若在 CPT 里发现端口名不对，
+> 那就是这里要改的一行。**
 
 ---
 
@@ -563,7 +586,10 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
       需在 CPT 中实测确认后再启用（这是本项目的既定原则：不写入未验证的格式取值）。
 - [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前整体覆盖率 89%、`cli_generator` 100%、布局引擎 99%），分模块 ≥90% 由 `test_repo_hygiene.py` 的聚焦子集覆盖率断言锁定
 - [x] 界面截图可复现生成（`scripts/screenshot_gui.py`）与英文文档（[`README.en.md`](README.en.md)）
-- [ ] 更多设备型号模板（ASA、无线控制器等）
+- [ ] 更多设备型号模板（**同轴/电话线类**：Cable/DSL Modem、Cell-Tower、TV 等）——
+      它们需要骨架里**没有的电缆模板**，不是加个型号就能用
+- [ ] **无线链路**（`eAccessPointWireless*`）：无线端口已能识别，但不会为它写链路——
+      那需要无线链路的模板，光有端口名不够
 - [ ] 布局策略扩展（正交连线、层次压缩）
 
 ---

@@ -26,7 +26,7 @@ from typing import Any
 import requests
 from dotenv import load_dotenv
 
-from . import api_providers, logging_setup, paths, roles, spec_contract
+from . import api_providers, capabilities, logging_setup, paths, roles, spec_contract
 from .models import validate_topology
 
 _log = logging_setup.get_logger(__name__)
@@ -878,38 +878,72 @@ def _model_vocab_text() -> str:
     能力测试的教训：提示词原文只写"核心用 3560-24PS、接入用 2960-24TT"，
     模型照抄没问题；但一旦它自由发挥（``Catalyst 3560-24PS``）就会漏配模板并静默
     回退。把目录里的**规范名**列出来，模型有了明确、可验证的选择空间。
+
+    第十四轮：类别从 4 个扩到 10 个，标签直接取自
+    :data:`capabilities.DEVICE_CLASSES` 的 ``prompt_role``——新增一个设备类别时，
+    提示词自动多出一行，不需要再来这里手改一次（"三处各写一份"就是这么来的）。
     """
     vocab = roles.model_vocabulary_for_prompt()
     parts = []
-    for dtype, label in (
-        ("switch", "交换机"),
-        ("router", "路由器"),
-        ("pc", "主机"),
-        ("server", "服务器"),
-    ):
+    for dtype in capabilities.DEVICE_CLASSES:
         models = vocab.get(dtype) or []
-        if models:
-            parts.append(f"{label} {'/'.join(models)}")
+        if not models:
+            continue
+        label = capabilities.DEVICE_CLASSES[dtype].prompt_role
+        parts.append(f"{label}({dtype}) {'/'.join(models)}")
     return "；".join(parts)
+
+
+def _port_scheme_text() -> str:
+    """各类设备的端口命名约定文本（从 capabilities 生成，供提示词使用）。
+
+    第十四轮**修掉一处早已过期的提示词**：原文写"链路端口只用 FastEthernet，
+    当前不支持 GigabitEthernet 链路"—— 但第十三轮就已经放开铜缆千兆口了
+    （`_PORT_SYNTAX` 一直允许 `GigabitEthernet0/N`）。提示词比代码落后一轮，
+    等于**主动劝模型不要用千兆口**，而用户的 2901/ISR4321/3650 上只有千兆口。
+
+    写成"起止两个**完整**端口名"（`FastEthernet0/1 ~ FastEthernet0/24`）而不是
+    抽出来的编号：模型要逐字抄进 JSON，附近有完整样例比让它自己拼要稳。
+    """
+    lines = []
+    for key, cls in capabilities.DEVICE_CLASSES.items():
+        if not cls.configurable:
+            continue
+        lo = cls.first_index
+        hi = lo + (cls.fallback_max or 24) - 1
+        if "{n}" in cls.interface:
+            start = cls.interface.format(prefix="FastEthernet", n=lo)
+            end = cls.interface.format(prefix="FastEthernet", n=hi)
+            # 前缀家族由型号决定：百兆型号是 FastEthernet，纯千兆型号是 GigabitEthernet。
+            lines.append(f"   - {cls.prompt_role}（{key}）：{start} ~ {end}")
+        else:
+            start = cls.interface.format(prefix="FastEthernet", n=0)
+            lines.append(
+                f"   - {cls.prompt_role}（{key}）：{start}（也可能只有一个 GigabitEthernet0）"
+            )
+    return "\n".join(lines)
 
 
 TOPO_GEN_SYSTEM_PROMPT = """你是一名网络工程师。用户会用自然语言描述想要的网络拓扑，你必须将其转换为严格的 JSON 规格，用于程序生成 Cisco Packet Tracer 的 .pkt 文件。
 
 输出 JSON 结构（只输出 JSON，禁止任何解释、注释或代码围栏）：
-{"devices": [{"name": "<设备名>", "type": "switch|router|pc|server", "model": "<可选型号>", "config": ["<running-config行>", ...]}], "links": [{"src": "<设备名>", "src_port": "<端口>", "dst": "<设备名>", "dst_port": "<端口>"}]}
+{"devices": [{"name": "<设备名>", "type": "<见规则 1>", "model": "<可选型号>", "config": ["<running-config行>", ...]}], "links": [{"src": "<设备名>", "src_port": "<端口>", "dst": "<设备名>", "dst_port": "<端口>"}]}
 
 规则：
-1. 设备类型仅限 switch（交换机）/ router（路由器）/ pc（主机）/ server（服务器）；设备名唯一且简洁（如 SW1、R1、PC1、SRV1）。
+1. 设备类型只能从这个清单里选：__TYPE_VOCAB__。
+   设备名唯一且简洁（如 SW1、R1、PC1、SRV1、FW1、AP1）。类型与型号必须**配套**
+   （`switch` 配交换机型号、`firewall` 配 5505/5506-X、`ap` 配 AP 型号……）。
    **型号必须从下面这份清单里逐字选择一个**（写别的名字会导致找不到模板而被迫回退）：__MODEL_VOCAB__。
    核心交换机必须选"能做三层"的那个（支持 SVI 与 ip routing）；接入交换机选二层型号；不写该字段则按类型默认。
-2. 端口命名必须符合 Cisco Packet Tracer 习惯（**链路端口只用 FastEthernet**，当前不支持 GigabitEthernet 链路）：
-   - 交换机（2960/3560 系列）：FastEthernet0/1 ~ FastEthernet0/24
-   - 路由器（2811/1841）：FastEthernet0/0、FastEthernet0/1、Serial0/0/0、Serial0/0/1
-   - PC / Server：FastEthernet0
+2. 端口命名必须符合 Cisco Packet Tracer 习惯（**铜缆千兆口已支持**，端口号必须从模板/型号真实拥有的范围里取）：
+__PORT_SCHEME__
+   注意：交换机 24 口型号的上行口是 GigabitEthernet0/25、0/26（不是 0/1、0/2）；
+   模块化路由器（2901/ISR4321 等）**只有** GigabitEthernet。
 3. links 的 src/dst 必须引用 devices 中存在的设备名；src_port/dst_port 必须是该类型设备合法的端口。
 4. config 是每台设备的 running-config 内容（不要 enable/configure terminal/end/write memory 等模式包装命令）：
    - 交换机划分 VLAN：["hostname SW1", "vlan 10", "name VLAN10", "exit", "interface FastEthernet0/1", "switchport mode access", "switchport access vlan 10", "exit", ...]
-   - 路由器配置接口 IP、路由协议/静态路由；PC 的 config 给 []。
+   - 路由器配置接口 IP、路由协议/静态路由；防火墙配置接口安全级别、NAT 与 ACL。
+   - **PC / AP / 集线器 / 网桥 / 中继器 / 嗅探器的 config 一律给 `[]`**（这些设备在 CPT 里没有 IOS 配置界面，写了也不会生效）。
 5. 用户未指定 IP 网段时默认按 192.168.1.0/24 规划各设备地址。
 6. 设备数量控制在 1~12 台；拓扑要贴近真实场景。
 7. **架构质量（硬性规则）**：规模>=4 台网络设备时优先三层架构——接入交换机上联核心/汇聚交换机，核心再连接防火墙/路由器等边界设备，**接入层不要直连边界设备**。
@@ -926,6 +960,12 @@ TOPO_GEN_SYSTEM_PROMPT = """你是一名网络工程师。用户会用自然语�
 13. 输出必须完整、可执行，不追问。"""
 
 TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace("__MODEL_VOCAB__", _model_vocab_text())
+TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace(
+    "__TYPE_VOCAB__",
+    " / ".join(f"{cls.prompt_role}（{key}）" for key, cls in capabilities.DEVICE_CLASSES.items()),
+)
+TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace("__PORT_SCHEME__", _port_scheme_text())
+
 
 # 端口命名约定校验（自动修正到该类型默认端口）
 #
@@ -944,34 +984,81 @@ TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace("__MODEL_VOCAB__", _mode
 # 当合法端口做归一与查重（有专门用例）；README 自己也写着"Incompatible 通常意味着
 # 使用了**未经实证**的格式取值"。因此这里放开**铜缆**千兆口；
 # **光纤口与无线口仍不支持**（骨架的电缆模板只有铜缆直通，那才是真正的未知项）。
+#
+# **第十四轮：四处端口表合并成"从 capabilities 派生"**。
+# 扩充设备库时要加防火墙/AP/WLC/集线器等 6 个新类别，若照旧手写，`_PORT_SYNTAX`、
+# `_PORT_OK`、`_PORT_DEFAULT`、`_PORT_MAX` 会各长一份平行清单——四份不同步就是
+# 四类新 bug（第十三轮已经因为"语法表 vs 范围表"混用砍掉过 3650 的 4 个口）。
+# 现在四张表全部由 `capabilities.DEVICE_CLASSES` 生成，新增类别只需改一处。
 #: **语法**校验（端口名的书写形式是否合法）——**不含**"这一型号有没有这么多口"。
-#: 范围由 :func:`_fix_port` 依据模板（型号已知）或 :data:`_PORT_MAX`（未知）裁定，
+#: 范围由 :func:`_fix_port` 依据模板（型号已知）或该类别的 `fallback_max`（未知）裁定，
 #: 这样 28 口的 3650-24PS 不会被"24 口"的兜底上限砍掉端口。
+#:
+#: （第十四轮删除了原先手写的 4 条正则，改为下方由 capabilities 派生。）
+def _shape_pattern(cls: capabilities.DeviceClass) -> re.Pattern[str]:
+    """端口名**形状**正则（不含数量上界）。
+
+    委托 :func:`capabilities.interface_pattern`——形状规则只该有一份，
+    否则"读回时认不认这个名字"与"校验时认不认"会各说各话。
+    `{n}` 展开成 `\\d{1,3}`，天然挡住 `"9"*400000` 这类超长数字串
+    （对抗式复核 A4 关心的 O(n^2) 整数转换），位数上限另有 3 位预检。
+    """
+    return capabilities.interface_pattern(cls)
+
+
+def _range_pattern(cls: capabilities.DeviceClass) -> re.Pattern[str]:
+    """端口名形状 + **数量上界**正则（无型号时的兜底白名单）。
+
+    `fallback_max` 为 `None` 时等价于 :func:`_shape_pattern`。
+    """
+    if cls.fallback_max is None:
+        return _shape_pattern(cls)
+    prefixes = "|".join(sorted(set(capabilities.LINK_ELECTRICAL_PREFIX.values())))
+    lo, hi = cls.first_index, cls.first_index + cls.fallback_max - 1
+    body = re.escape(cls.interface).replace(r"\{prefix\}", f"(?:{prefixes})")
+    if hi <= 9:
+        rng = f"[{lo}-{hi}]"
+    elif lo == 0:
+        rng = r"(?:[0-9]|1[0-9]|2[0-4])" if hi >= 24 else rf"(?:[0-9]|1[0-{hi - 10}])"
+    else:
+        rng = r"(?:[1-9]|1[0-9]|2[0-4])" if hi >= 24 else rf"(?:[1-9]|1[0-{hi - 10}])"
+    # `{prefix}0` 这种主机命名式没有 `{n}`，替换不生效即为形状本身。
+    body = body.replace(r"\{n\}", rng)
+    if r"\{" in body:  # 命名式里还有别的占位符 → 退回形状匹配，不能编一个错正则
+        return _shape_pattern(cls)
+    return re.compile(rf"^{body}$")
+
+
+#: 各类别的命名式正则（与 `capabilities.DEVICE_CLASSES` 一一对应，自动派生）。
+#: 第十四轮起不再手写：新增一个设备类别只需在 capabilities 里加一行。
 _PORT_SYNTAX: dict[str, re.Pattern] = {
-    "switch": re.compile(r"^(?:FastEthernet|GigabitEthernet|Ethernet)0/[1-9][0-9]{0,2}$"),
-    "router": re.compile(
-        r"^(?:(?:FastEthernet|GigabitEthernet)0/[0-9]{1,2}|Serial0/0/[0-9]{1,2})$"
-    ),
-    "pc": re.compile(r"^(?:FastEthernet|GigabitEthernet)0$"),
-    "server": re.compile(r"^(?:FastEthernet|GigabitEthernet)0$"),
+    key: _shape_pattern(cls) for key, cls in capabilities.DEVICE_CLASSES.items()
 }
 
 #: 兜底白名单：**无型号可用时**按经典规模判定（2960 类 24 口）。
 _PORT_OK: dict[str, re.Pattern] = {
-    "switch": re.compile(r"^(?:FastEthernet|GigabitEthernet)0/([1-9]|1[0-9]|2[0-4])$"),
-    "router": re.compile(r"^(?:(?:FastEthernet|GigabitEthernet)0/[0-9]|Serial0/0/[0-9]{1,2})$"),
-    "pc": re.compile(r"^(?:FastEthernet|GigabitEthernet)0$"),
-    "server": re.compile(r"^(?:FastEthernet|GigabitEthernet)0$"),
+    key: _range_pattern(cls) for key, cls in capabilities.DEVICE_CLASSES.items()
 }
-_PORT_DEFAULT = {
-    "switch": "FastEthernet0/1",
-    "router": "FastEthernet0/0",
-    "pc": "FastEthernet0",
-    "server": "FastEthernet0",
+
+#: 无型号可用时的默认端口。
+_PORT_DEFAULT: dict[str, str] = {
+    key: cls.default_port for key, cls in capabilities.DEVICE_CLASSES.items()
 }
-#: 兜底端口上限（**仅无型号时**）：交换机 24 口、路由器 2 个百兆口。
-#: 型号已知时以**模板实际端口数**为准，不吃这个上限（48 口型号照样能用）。
-_PORT_MAX = {"switch": 24, "router": 2, "pc": 1, "server": 1}
+
+#: 兜底端口上限（**仅无型号时**）：交换机 24 口、路由器 2 个百兆口、防火墙 8 口…
+#: 型号已知时以**模板实际端口数**为准，不吃这个上限（28 口的 3650 照样能用）。
+_PORT_MAX: dict[str, int | None] = {
+    key: cls.fallback_max for key, cls in capabilities.DEVICE_CLASSES.items()
+}
+
+#: `_PORT_MAX` 的整数兜底：`None`（不设上限）时按 48 夹，
+#: 免得 `_fix_port` 里出现 `min(n, None)` 这种类型错误。
+_PORT_MAX_CLAMP = 48
+
+
+def _port_max_of(device_type: str) -> int:
+    """该类别在**无型号**时的端口数上限（`None` 视为 48）。"""
+    return _PORT_MAX.get(device_type) or _PORT_MAX_CLAMP
 
 
 def _device_model_index() -> dict[str, list[str]]:
@@ -1006,7 +1093,7 @@ def _device_model_index() -> dict[str, list[str]]:
         if t is None:
             continue
         model = (t.get("model") or "").strip().lower()
-        dtype = (t.text or "").strip().lower()
+        dtype = (t.text or "").strip()
         if not model:
             continue
         counter: dict[str, int] = {}
@@ -1014,11 +1101,20 @@ def _device_model_index() -> dict[str, list[str]]:
         for port in root.iter("PORT"):
             ptype_el = port.find("TYPE")
             ptype = (ptype_el.text or "").strip() if ptype_el is not None else ""
-            names.append(topology_reader._derive_port_name(dtype, ptype, counter))
-        # 只保留"可作为链路端点"的端口（排除蓝牙/无线/光纤等当前不支持的）。
-        # 用**语法**正则而不是 `_PORT_OK`：后者带 24 口的上界，会把 28 口的
-        # 3650-24PS 砍成 24 个口（这个错是本轮用例抓出来的）。
-        ok = _PORT_SYNTAX.get(dtype)
+            name = topology_reader._derive_port_name(dtype, ptype, counter)
+            if name:  # 非链路端点（无线/蓝牙/同轴/空槽）已被推导层判空
+                names.append(name)
+        # 只保留"可作为链路端点"的端口。用**语法**正则而不是 `_PORT_OK`：后者带
+        # `fallback_max` 上界，会把 28 口的 3650-24PS 砍成 24 个口
+        # （这个错是第十三轮用例抓出来的）。
+        #
+        # 第十四轮修正：这里原先直接拿**原始**类型名查表（`_PORT_SYNTAX.get(dtype)`），
+        # 而表里的键是**规范类别**（`switch`/`router`/…）。于是 `MultiLayerSwitch`
+        # 查不到 → `ok is None` → 过滤被跳过。本轮 `_derive_port_name` 已经保证
+        # 只产出合法名，所以不是活 bug，但"查不到就不过滤"是错的默认行为，
+        # 改为先归一成类别再查。
+        cls_key = capabilities.classify(dtype)
+        ok = _PORT_SYNTAX.get(cls_key) if cls_key else None
         usable = [n for n in names if ok is None or ok.match(n)]
         if usable:
             cache.setdefault(model, usable)
@@ -1041,19 +1137,23 @@ def template_ports(device_type: str, model: str | None) -> list[str]:
     ports = _device_model_index().get(str(model).strip().lower(), [])
     if not ports:
         return []
-    # 按设备类型过滤掉不该参与链路的口（例如主机的蓝牙/无线口）
-    ok = _PORT_SYNTAX.get(device_type)
+    # 按**规范类别**过滤掉不该参与链路的口（例如主机的蓝牙/无线口）。
+    # 归一化不可省：调用方传进来的可能是 `MultiLayerSwitch`/`multilayer-switch`
+    # 这类原始写法，而表的键是 `switch`。
+    cls_key = _normalize_device_type(device_type)
+    ok = _PORT_SYNTAX.get(cls_key)
     if ok is None:
         return ports
     return [p for p in ports if ok.match(p)]
 
 
 def _normalize_device_type(device_type: str) -> str:
-    """把模板里的设备类别压成 ``_PORT_OK`` 的键：``MultiLayerSwitch`` → ``switch``。"""
-    t = (device_type or "").strip().lower().replace("-", "").replace("_", "").replace(" ", "")
-    if t in ("multilayerswitch", "l3switch"):
-        return "switch"
-    return t
+    """把设备类型压成端口校验表的键：`MultiLayerSwitch`/`ASA` → `switch`/`firewall`。
+
+    第十四轮起委托 :func:`capabilities.classify`——那是"CPT 类型 → 规范类别"的
+    唯一真源。空类型返回空串（而不是硬塞一个 `pc`），调用方据此走"无类别"分支。
+    """
+    return capabilities.classify(device_type) or ""
 
 
 def default_port_for(device_type: str, model: str | None = None) -> str:
@@ -1061,12 +1161,20 @@ def default_port_for(device_type: str, model: str | None = None) -> str:
 
     为什么不能继续硬编码：模块化路由器（2901/ISR4321 等）在 CPT 画布上
     **只有 GigabitEthernet**，硬编码 `FastEthernet0/0` 会给出一个不存在的口。
+    防火墙（ASA 5505 的 `Ethernet0/0`）、集线器（`Ethernet0/1`）同理。
     """
     dtype = _normalize_device_type(device_type)
     ports = template_ports(dtype, model)
     if ports:
         return ports[0]
-    return _PORT_DEFAULT.get(dtype, _PORT_DEFAULT["pc"])
+    # 类别不认识时也要先按型号取模板端口（`template_ports` 不依赖类别）；
+    # 取不到才退回通用主机口。顺序不能颠倒，否则一个没登记过类别、
+    # 但模板里有 `GigabitEthernet0/0` 的型号会被硬塞 `FastEthernet0`。
+    if not dtype and model:
+        raw = _device_model_index().get(str(model).strip().lower(), [])
+        if raw:
+            return raw[0]
+    return _PORT_DEFAULT.get(dtype) or _PORT_DEFAULT["pc"]
 
 
 def _fix_port(device_type: str, port: str, model: str | None = None) -> tuple[str, str | None]:
@@ -1105,7 +1213,7 @@ def _fix_port(device_type: str, port: str, model: str | None = None) -> tuple[st
             # 一个 4 MB 的 "9"*4000000 可让线程空转一分钟以上——对抗式复核 A4）
             if len(digits) > 3:
                 return fallback, f"端口 {port} 超出范围，已修正为 {fallback}"
-            n = min(max(int(digits), 1), _PORT_MAX["switch"])
+            n = min(max(int(digits), 1), _port_max_of("switch"))
             family = "GigabitEthernet" if port.lower().startswith("gigabit") else "FastEthernet"
             cand = f"{family}0/{n}"
             if any(x.lower() == cand.lower() for x in real):
@@ -1113,9 +1221,13 @@ def _fix_port(device_type: str, port: str, model: str | None = None) -> tuple[st
             return fallback, f"端口 {port} 在该型号上不存在，已修正为 {fallback}"
         return fallback, f"端口 {port} 在该型号（{model}）上不存在，已修正为 {fallback}"
     # 型号/模板取不到：退回按类型判命名。
-    # 兜底正则的上界是 24（经典 2960 规模），因此还要再夹一次整数——
+    # 兜底正则的上界就是该类别的 `fallback_max`，因此还要再夹一次整数——
     # `Fa0/99` 在这里会被夹到 `/24`，而不是因为"看起来像端口"就原样写进 `.pkt`
     # （第二轮复核 A7 的语义：端口必须真实存在）。
+    #
+    # 第十四轮：`device_type` 由 `_normalize_device_type` 归一，新增类别
+    # （firewall/wlc/ap/…）自动进入这条路径；`_port_max_of` 对不设上限的类别
+    # 返回 48，避免出现 `min(n, None)`。
     m = re.match(r"^(FastEthernet|GigabitEthernet)0/(\d+)$", port, re.IGNORECASE)
     if m and device_type in ("switch", "router"):
         digits = m.group(2)
@@ -1125,7 +1237,7 @@ def _fix_port(device_type: str, port: str, model: str | None = None) -> tuple[st
             return fallback, f"端口 {port} 超出范围，已修正为 {fallback}"
         lo = 1 if device_type == "switch" else 0
         value = int(digits)
-        n = min(max(value, lo), _PORT_MAX[device_type])
+        n = min(max(value, lo), _port_max_of(device_type))
         family = m.group(1)
         cand = f"{family}0/{n}"
         if cand != port:
@@ -1135,9 +1247,11 @@ def _fix_port(device_type: str, port: str, model: str | None = None) -> tuple[st
             reason = "已归一为" if value == n else "超出范围，已修正为"
             return cand, f"端口 {port} {reason} {cand}"
         return port, None
-    if _PORT_OK[device_type].match(port):
+    if _PORT_OK.get(device_type) and _PORT_OK[device_type].match(port):
         return port, None
-    return fallback, f"端口 {port!r} 不符合 {device_type} 命名约定，已改为 {fallback}"
+    # 类别不认识（空类型或没登记过的类型）：默认口通用化为 `FastEthernet0`，
+    # 沿用旧实现给 `pc` 的那条兜底——比返回 `""` 安全（空端口名会写进 `.pkt`）。
+    return fallback, f"端口 {port!r} 不符合 {device_type or '该'} 类别命名约定，已改为 {fallback}"
 
 
 def generate_topology_spec(

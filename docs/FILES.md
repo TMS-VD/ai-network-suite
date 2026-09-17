@@ -24,6 +24,7 @@
 | 文件 | 职责 | 不要放什么 |
 | --- | --- | --- |
 | `roles.py` | 设备角色识别（**唯一来源**） | 不要在任何其它模块里再写一套边界/核心/防火墙关键词 |
+| `capabilities.py` | 设备**类别**与**端口命名**的唯一真源（CPT 类型 → 类别、电气类型 → 端口名前缀、命名式/默认口/端口上限/证据等级） | 不要在任何其它模块里再写一套端口语法或端口上限（第十四轮起 `nlp_parser` 的四张端口表全部由它派生） |
 | `layout.py` | 分层布局引擎（纯函数：spec → 坐标） | XML 操作、加解密、模板 |
 | `topology_quality.py` | 防呆检查 + 确定性拓扑修复 | 布局计算（那是 `layout.py`） |
 | `models.py` | 能力①（自然语言→CLI 配置）的 Pydantic 模型 | 能力②的拓扑规格（那是 `nlp_parser` 的 dict 结构） |
@@ -37,7 +38,7 @@
 | `topology_builder.py` | 规格 → `.pkt`（模板银行 + 骨架克隆 + 坐标写入 + 链路重建） | LLM 调用、布局算法 |
 | `topology_reader.py` | `.pkt`/`.xml` → LLM 可读的紧凑拓扑摘要 | 生成配置（那在 `nlp_parser`） |
 | `resources/skeleton_82.pkt` | CPT 8.2 骨架（容器模板、LINK 模板来源） | — |
-| `resources/templates/*.xml` | 设备模板银行（每文件一个 `DEVICE` 元素） | — |
+| `resources/templates/*.xml` | 设备模板银行（每文件一个 `DEVICE` 元素，当前 **48 个模板 / 10 个设备类别**） | — |
 | `resources/fixtures/*.pkt` | 兼容性夹具：**容器是真实的 .pkt 加密格式**，内容是本项目自造的拓扑 XML（自检与测试共用） | — |
 
 ### LLM 与业务
@@ -65,7 +66,7 @@
 | 路径 | 职责 | 说明 |
 | --- | --- | --- |
 | `gui_app.py` / `main.py`（仓库根） | **薄启动脚本** | 仅把 `src/` 加入导入路径后转发到包内实现，不含业务逻辑。存在的目的是让既有的 `python gui_app.py` 用法继续可用 |
-| `tests/` | 541 项单元测试 | 自包含、确定性、不写仓库目录 |
+| `tests/` | 569 项单元测试 | 自包含、确定性、不写仓库目录 |
 | `tests/test_docs_claims.py` | **文档声明 vs 代码事实**：测试数、布局指标数字、路径可达性、CI 矩阵与版本一致性、中英文 README 信息等价 | 这类声明最容易漂移，必须机器校验 |
 | `tests/test_layout.py` | 布局质量断言 + 3 个基准场景 | 断言的是**可量化指标**（交叉数/重叠/对齐/确定性），不是坐标字面量 |
 | `tests/test_security.py` | XML 实体膨胀/XXE 拒绝（`fromstring` 与**文件入口** `parse` 两条路）、密钥脱敏、中文角色识别 | — |

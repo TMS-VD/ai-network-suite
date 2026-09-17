@@ -95,9 +95,27 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
     (
         "N4 位数预检阈值放宽到 30",
         "src/ai_network_suite/nlp_parser.py",
-        "if len(digits) > 3:",
-        "if len(digits) > 30:",
-        ["tests/test_nlp_parser.py"],
+        # 锚点必须带唯一上下文：`nlp_parser.py` 里 `if len(digits) > 3:` 出现
+        # **两次**（无型号分支 / 型号已知分支），而 `_apply` 用的是
+        # `replace(old, new, 1)`——只改第一处。第一处恰好没有用例覆盖，
+        # 于是这条变异长期"存活"（每次门禁都报 2 个 SURVIVED）。
+        #
+        # 第十四轮实测澄清两者并**不等价**：
+        #   * 改第一处（无型号分支）：`Fa0/9999` 仍会被后面的
+        #     `min(max(9999, 1), 24)` 夹成 `/24`，对外行为不变 → 无法被杀死；
+        #   * 改第二处（型号已知分支）：`Fa0/9999` 从"直接拒绝、给默认端口"
+        #     退化成"截断成 /24" → `test_digit_precheck_threshold_is_exactly_three_digits`
+        #     立刻变红。
+        # 用例盯的是后者的语义，所以锚点指向后者（带下一行做去重）。
+        (
+            "if len(digits) > 3:\n            return fallback, "
+            'f"端口 {port} 超出范围，已修正为 {fallback}"\n        lo = 1'
+        ),
+        (
+            "if len(digits) > 30:\n            return fallback, "
+            'f"端口 {port} 超出范围，已修正为 {fallback}"\n        lo = 1'
+        ),
+        ["tests/test_nlp_parser.py", "tests/test_device_library.py"],
     ),
     (
         "G1 GUI 输出不脱敏",
@@ -121,7 +139,15 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         ["tests/test_gui_app.py"],
     ),
     (
-        "G5 worker 只捕 Exception",
+        # 名字改正：锚点 `except BaseException as exc:` 在 gui_app.py 里出现 **5 次**，
+        # `_apply` 的 `replace(old, new, 1)` 只改**第一处** —— 那是
+        # `_on_close_window` 的关窗保存处理器，不是原名字说的 worker。
+        # 第十四轮以前它一直"存活"，根因就是**用例覆盖的是另一处**：
+        # `test_worker_failure_of_any_baseexception_kind_still_releases_the_latch`
+        # 打的是 `_work_refresh_models`（第 3 处），第一处无人问津。
+        # 本轮补了 `test_close_is_not_blocked_by_a_non_exception_throwable`
+        # 覆盖关窗这一侧，于是这条变异真的被杀死。
+        "G5 关窗保存只捕 Exception（原 G5 锚点实际命中的就是这一处）",
         "src/ai_network_suite/gui_app.py",
         "except BaseException as exc:",
         "except Exception as exc:",

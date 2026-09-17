@@ -1,0 +1,474 @@
+<DEVICE>
+    <ENGINE>
+     <TYPE customModel="" model="DLC100">HomeGateway</TYPE>
+     <NAME translate="true">Home Gateway0</NAME>
+     <POWER>true</POWER>
+     <DESCRIPTION></DESCRIPTION>
+     <MODULE>
+      <TYPE>eNonRemovableModule</TYPE>
+      <MODEL></MODEL>
+      <SLOT>
+       <TYPE>eNonRemovableModule</TYPE>
+       <MODULE>
+        <TYPE>eNonRemovableModule</TYPE>
+        <MODEL></MODEL>
+        <PORT>
+         <TYPE>eCopperFastEthernet</TYPE>
+         <POWER>true</POWER>
+         <MEDIATYPE>0</MEDIATYPE>
+         <PINS>false</PINS>
+         <BANDWIDTH>100000</BANDWIDTH>
+         <FULLDUPLEX>false</FULLDUPLEX>
+         <AUTONEGOTIATEBANDWIDTH>true</AUTONEGOTIATEBANDWIDTH>
+         <AUTONEGOTIATEDUPLEX>true</AUTONEGOTIATEDUPLEX>
+         <MACADDRESS>00D0.D39D.5601</MACADDRESS>
+         <BIA>00D0.D39D.5601</BIA>
+         <CLOCKRATE>2000000</CLOCKRATE>
+         <CLOCKRATEFLAG>false</CLOCKRATEFLAG>
+         <DESCRIPTION></DESCRIPTION>
+         <CHANNEL>0</CHANNEL>
+         <CHANNEL5GHZ>0</CHANNEL5GHZ>
+         <COVERAGERANGE>0</COVERAGERANGE>
+         <SAVED_FULLDUPLEX>false</SAVED_FULLDUPLEX>
+         <UP_METHOD>5</UP_METHOD>
+         <IP></IP>
+         <SUBNET></SUBNET>
+         <PORT_GATEWAY></PORT_GATEWAY>
+         <PORT_DNS></PORT_DNS>
+         <PORT_DHCP_ENABLE>false</PORT_DHCP_ENABLE>
+         <ND_SUPPRESSED>false</ND_SUPPRESSED>
+         <ND_IPV6_DNS_ADDRESSES></ND_IPV6_DNS_ADDRESSES>
+         <TIMEOUT>14400000</TIMEOUT>
+         <PC_FIREWALL>false</PC_FIREWALL>
+         <PC_IPV6_FIREWALL>false</PC_IPV6_FIREWALL>
+         <IPV6_ENABLED>false</IPV6_ENABLED>
+         <IPV6_ADDRESS_AUTOCONFIG>false</IPV6_ADDRESS_AUTOCONFIG>
+         <IPV6_PORT_GATEWAY></IPV6_PORT_GATEWAY>
+         <IPV6_PORT_DNS></IPV6_PORT_DNS>
+         <IPV6_LINK_LOCAL></IPV6_LINK_LOCAL>
+         <IPV6_DEFAULT_LINK_LOCAL>FE80::2D0:D3FF:FE9D:5601</IPV6_DEFAULT_LINK_LOCAL>
+         <IPV6_PORT_DHCP_ENABLED>false</IPV6_PORT_DHCP_ENABLED>
+         <IPV6_ADDRESSES></IPV6_ADDRESSES>
+         <IP_UNNUMBERED></IP_UNNUMBERED>
+         <DHCP_SERVER_IP>0.0.0.0</DHCP_SERVER_IP>
+         <MANAGEMENT_INTERFACE>false</MANAGEMENT_INTERFACE>
+        </PORT>
+        <PORT>
+         <TYPE>eCopperFastEthernet</TYPE>
+         <POWER>true</POWER>
+         <MEDIATYPE>0</MEDIATYPE>
+         <PINS>true</PINS>
+         <BANDWIDTH>100000</BANDWIDTH>
+         <FULLDUPLEX>false</FULLDUPLEX>
+         <AUTONEGOTIATEBANDWIDTH>true</AUTONEGOTIATEBANDWIDTH>
+         <AUTONEGOTIATEDUPLEX>true</AUTONEGOTIATEDUPLEX>
+         <MACADDRESS>00D0.D39D.5602</MACADDRESS>
+         <BIA>00D0.D39D.5602</BIA>
+         <CLOCKRATE>2000000</CLOCKRATE>
+         <CLOCKRATEFLAG>false</CLOCKRATEFLAG>
+         <DESCRIPTION></DESCRIPTION>
+         <CHANNEL>0</CHANNEL>
+         <CHANNEL5GHZ>0</CHANNEL5GHZ>
+         <COVERAGERANGE>0</COVERAGERANGE>
+         <SAVED_FULLDUPLEX>false</SAVED_FULLDUPLEX>
+         <UP_METHOD>5</UP_METHOD>
+        </PORT>
+        <PORT>
+         <TYPE>eCopperFastEthernet</TYPE>
+         <POWER>true</POWER>
+         <MEDIATYPE>0</MEDIATYPE>
+         <PINS>true</PINS>
+         <BANDWIDTH>100000</BANDWIDTH>
+         <FULLDUPLEX>false</FULLDUPLEX>
+         <AUTONEGOTIATEBANDWIDTH>true</AUTONEGOTIATEBANDWIDTH>
+         <AUTONEGOTIATEDUPLEX>true</AUTONEGOTIATEDUPLEX>
+         <MACADDRESS>00D0.D39D.5603</MACADDRESS>
+         <BIA>00D0.D39D.5603</BIA>
+         <CLOCKRATE>2000000</CLOCKRATE>
+         <CLOCKRATEFLAG>false</CLOCKRATEFLAG>
+         <DESCRIPTION></DESCRIPTION>
+         <CHANNEL>0</CHANNEL>
+         <CHANNEL5GHZ>0</CHANNEL5GHZ>
+         <COVERAGERANGE>0</COVERAGERANGE>
+         <SAVED_FULLDUPLEX>false</SAVED_FULLDUPLEX>
+         <UP_METHOD>5</UP_METHOD>
+        </PORT>
+        <PORT>
+         <TYPE>eCopperFastEthernet</TYPE>
+         <POWER>true</POWER>
+         <MEDIATYPE>0</MEDIATYPE>
+         <PINS>true</PINS>
+         <BANDWIDTH>100000</BANDWIDTH>
+         <FULLDUPLEX>false</FULLDUPLEX>
+         <AUTONEGOTIATEBANDWIDTH>true</AUTONEGOTIATEBANDWIDTH>
+         <AUTONEGOTIATEDUPLEX>true</AUTONEGOTIATEDUPLEX>
+         <MACADDRESS>00D0.D39D.5604</MACADDRESS>
+         <BIA>00D0.D39D.5604</BIA>
+         <CLOCKRATE>2000000</CLOCKRATE>
+         <CLOCKRATEFLAG>false</CLOCKRATEFLAG>
+         <DESCRIPTION></DESCRIPTION>
+         <CHANNEL>0</CHANNEL>
+         <CHANNEL5GHZ>0</CHANNEL5GHZ>
+         <COVERAGERANGE>0</COVERAGERANGE>
+         <SAVED_FULLDUPLEX>false</SAVED_FULLDUPLEX>
+         <UP_METHOD>5</UP_METHOD>
+        </PORT>
+        <PORT>
+         <TYPE>eCopperFastEthernet</TYPE>
+         <POWER>true</POWER>
+         <MEDIATYPE>0</MEDIATYPE>
+         <PINS>true</PINS>
+         <BANDWIDTH>100000</BANDWIDTH>
+         <FULLDUPLEX>false</FULLDUPLEX>
+         <AUTONEGOTIATEBANDWIDTH>true</AUTONEGOTIATEBANDWIDTH>
+         <AUTONEGOTIATEDUPLEX>true</AUTONEGOTIATEDUPLEX>
+         <MACADDRESS>00D0.D39D.5605</MACADDRESS>
+         <BIA>00D0.D39D.5605</BIA>
+         <CLOCKRATE>2000000</CLOCKRATE>
+         <CLOCKRATEFLAG>false</CLOCKRATEFLAG>
+         <DESCRIPTION></DESCRIPTION>
+         <CHANNEL>0</CHANNEL>
+         <CHANNEL5GHZ>0</CHANNEL5GHZ>
+         <COVERAGERANGE>0</COVERAGERANGE>
+         <SAVED_FULLDUPLEX>false</SAVED_FULLDUPLEX>
+         <UP_METHOD>5</UP_METHOD>
+        </PORT>
+        <PORT>
+         <TYPE>eAccessPointWirelessN</TYPE>
+         <POWER>true</POWER>
+         <MEDIATYPE>0</MEDIATYPE>
+         <PINS>true</PINS>
+         <BANDWIDTH>11000</BANDWIDTH>
+         <FULLDUPLEX>false</FULLDUPLEX>
+         <AUTONEGOTIATEBANDWIDTH>true</AUTONEGOTIATEBANDWIDTH>
+         <AUTONEGOTIATEDUPLEX>true</AUTONEGOTIATEDUPLEX>
+         <MACADDRESS>00D0.D39D.5606</MACADDRESS>
+         <BIA>00D0.D39D.5606</BIA>
+         <CLOCKRATE>2000000</CLOCKRATE>
+         <CLOCKRATEFLAG>false</CLOCKRATEFLAG>
+         <DESCRIPTION></DESCRIPTION>
+         <CHANNEL>6</CHANNEL>
+         <CHANNEL5GHZ>112</CHANNEL5GHZ>
+         <COVERAGERANGE>250</COVERAGERANGE>
+         <SAVED_FULLDUPLEX>false</SAVED_FULLDUPLEX>
+         <UP_METHOD>5</UP_METHOD>
+        </PORT>
+       </MODULE>
+      </SLOT>
+     </MODULE>
+     <CUSTOM_VARS>AAAAAA==</CUSTOM_VARS>
+     <CUSTOM_INTERFACE></CUSTOM_INTERFACE>
+     <SYS_CONTACT></SYS_CONTACT>
+     <SYS_LOCATION></SYS_LOCATION>
+     <COORD_SETTINGS>
+      <X_COORD>1239.49</X_COORD>
+      <Y_COORD>1232</Y_COORD>
+      <Z_COORD>0</Z_COORD>
+     </COORD_SETTINGS>
+     <SERIALNUMBER></SERIALNUMBER>
+     <EXT_ATTRIBUTES>MTBF:300000;cost:100;power source:0;rack units:1;wattage:20;</EXT_ATTRIBUTES>
+     <USB_PORT_COUNT>0</USB_PORT_COUNT>
+     <TEMPLATE_CREATION_TIME>0</TEMPLATE_CREATION_TIME>
+     <STARTTIME>730915200000</STARTTIME>
+     <STARTSIMTIME>380805</STARTSIMTIME>
+     <USER_APPS>
+      <RUNNING_APPS></RUNNING_APPS>
+      <DESKTOP_APPS></DESKTOP_APPS>
+     </USER_APPS>
+     <SAVE_REF_ID>save-ref-id:17136604688539596496</SAVE_REF_ID>
+     <SYS_NAME></SYS_NAME>
+     <RUNNINGCONFIG></RUNNINGCONFIG>
+     <STARTUPCONFIG></STARTUPCONFIG>
+     <BUILD_IN_ADDR>0090.2B43.36B0</BUILD_IN_ADDR>
+     <BIOS_VERSION></BIOS_VERSION>
+     <SECURITY>
+      <KEY_NAME></KEY_NAME>
+      <TEMP_KEY_NAME></TEMP_KEY_NAME>
+      <RSA_KEY></RSA_KEY>
+      <TEMP_RSA_KEY></TEMP_RSA_KEY>
+      <TIME_DATE></TIME_DATE>
+      <ENABLED>0</ENABLED>
+      <MODULUS_BITS>0</MODULUS_BITS>
+     </SECURITY>
+     <ALGORITHM_SETTINGS>
+      <USE_GLOBAL>true</USE_GLOBAL>
+      <CBAC_HALF_OPEN_SESSION_MULTIPLIER>1</CBAC_HALF_OPEN_SESSION_MULTIPLIER>
+      <TCP_MAX_CONNECTING_SESSIONS>100</TCP_MAX_CONNECTING_SESSIONS>
+      <TCP_MAX_OPENED_SESSIONS>1000</TCP_MAX_OPENED_SESSIONS>
+      <INTERFACE_QUEUE_SIZE>10</INTERFACE_QUEUE_SIZE>
+      <STORM_CONTROL_MULTIPLIER>10</STORM_CONTROL_MULTIPLIER>
+      <TCP_MAX_RETRANSMISSION_TIMEOUT>1000</TCP_MAX_RETRANSMISSION_TIMEOUT>
+     </ALGORITHM_SETTINGS>
+     <SCP_SERVER_ENABLED>false</SCP_SERVER_ENABLED>
+     <VLANS>
+      <VLAN name="default" rspan="0" number="1"></VLAN>
+      <VLAN name="fddi-default" rspan="0" number="1002"></VLAN>
+      <VLAN name="token-ring-default" rspan="0" number="1003"></VLAN>
+      <VLAN name="fddinet-default" rspan="0" number="1004"></VLAN>
+      <VLAN name="trnet-default" rspan="0" number="1005"></VLAN>
+     </VLANS>
+     <VTP>
+      <DOMAIN_NAME></DOMAIN_NAME>
+      <MODE>0</MODE>
+      <VERSION>1</VERSION>
+      <PASSWORD></PASSWORD>
+      <CONFIG_REVISION>0</CONFIG_REVISION>
+      <UPDATER_IP>0.0.0.0</UPDATER_IP>
+      <UPDATE_TIMESTAMP>0-0-00 00:00:00</UPDATE_TIMESTAMP>
+     </VTP>
+     <SIG_IPSPROCESS>
+      <SIGNATURE>
+       <SIG_ID>2004</SIG_ID>
+       <SUB_ID>0</SUB_ID>
+       <RETIRED>0</RETIRED>
+       <ENABLED>0</ENABLED>
+       <EVENT_ACTION>0</EVENT_ACTION>
+      </SIGNATURE>
+     </SIG_IPSPROCESS>
+     <CELLULAR_CLIENT_MANAGER>
+      <PORT_TO_CLIENT_MAP></PORT_TO_CLIENT_MAP>
+     </CELLULAR_CLIENT_MANAGER>
+     <NDV6>
+      <ENABLED_HOST></ENABLED_HOST>
+      <ENABLED_ROUTER>0</ENABLED_ROUTER>
+      <SERVER_ROUTER_PORT_DATA_HEAD></SERVER_ROUTER_PORT_DATA_HEAD>
+     </NDV6>
+     <WIRELESS_SERVER>
+      <WIRELESS_COMMON>
+       <NETWORK_MODE>7</NETWORK_MODE>
+       <SSID>HomeGateway</SSID>
+       <ENCRYPT_TYPE>0</ENCRYPT_TYPE>
+       <AUTHEN_TYPE>0</AUTHEN_TYPE>
+       <RADIO_BAND>0</RADIO_BAND>
+       <WIDE_CHANNEL>0</WIDE_CHANNEL>
+       <STANDARD_CHANNEL>0</STANDARD_CHANNEL>
+       <STANDARD_CHANNEL5G>112</STANDARD_CHANNEL5G>
+      </WIRELESS_COMMON>
+      <SSID_BROADCAST_ENABLED>1</SSID_BROADCAST_ENABLED>
+      <MAC_FILTER_ENABLED>0</MAC_FILTER_ENABLED>
+      <ALLOW_ACCESS>0</ALLOW_ACCESS>
+      <CONTROL_FLAGS>0</CONTROL_FLAGS>
+     </WIRELESS_SERVER>
+     <FIRMWARE_VERSION>v0.93.3</FIRMWARE_VERSION>
+     <INTERNET_CONNECTION_TYPE>0</INTERNET_CONNECTION_TYPE>
+     <DEFAULT_GATEWAY>0.0.0.0</DEFAULT_GATEWAY>
+     <START_IP></START_IP>
+     <MAX_USERS></MAX_USERS>
+     <LAN_IP_ADDRESS>192.168.25.1</LAN_IP_ADDRESS>
+     <LAN_SUBNET_MASK>255.255.255.0</LAN_SUBNET_MASK>
+     <INTERNET_IP_ADDRESS>0.0.0.0</INTERNET_IP_ADDRESS>
+     <INTERNET_SUBNET_MASK>0.0.0.0</INTERNET_SUBNET_MASK>
+     <REMOTE_MANAGEMENT>0</REMOTE_MANAGEMENT>
+     <DHCP_SERVER>
+      <ENABLED>1</ENABLED>
+      <POOLS>
+       <POOL>
+        <NAME>linksysPool</NAME>
+        <NETWORK>192.168.25.0</NETWORK>
+        <MASK>255.255.255.0</MASK>
+        <DEFAULT_ROUTER>0.0.0.0</DEFAULT_ROUTER>
+        <TFTP_ADDRESS>0.0.0.0</TFTP_ADDRESS>
+        <START_IP>192.168.25.100</START_IP>
+        <END_IP>192.168.25.149</END_IP>
+        <DNS_SERVER>0.0.0.0</DNS_SERVER>
+        <MAX_USERS>50</MAX_USERS>
+        <DOMAIN_NAME></DOMAIN_NAME>
+        <DHCP_POOL_LEASES></DHCP_POOL_LEASES>
+        <LEASE_TIME>86400000</LEASE_TIME>
+        <WLC_ADDRESS>0.0.0.0</WLC_ADDRESS>
+       </POOL>
+      </POOLS>
+      <DHCP_RESERVATIONS></DHCP_RESERVATIONS>
+      <AUTOCONFIG></AUTOCONFIG>
+     </DHCP_SERVER>
+     <PPPOE_CLIENT>
+      <USERNAME></USERNAME>
+      <PASSWORD></PASSWORD>
+      <SERVICE_NAME></SERVICE_NAME>
+     </PPPOE_CLIENT>
+     <DNS_CLIENT>
+      <SERVER_IP></SERVER_IP>
+      <SERVER_IPV6></SERVER_IPV6>
+     </DNS_CLIENT>
+     <HTTP_SERVER>
+      <ENABLED>1</ENABLED>
+      <USERNAME>admin</USERNAME>
+      <PASSWORD>admin</PASSWORD>
+     </HTTP_SERVER>
+     <SINGLE_PORT_FORWARDING></SINGLE_PORT_FORWARDING>
+     <ACCESS_POLICIES></ACCESS_POLICIES>
+     <DMZ_SETTINGS>
+      <STATUS>false</STATUS>
+      <DESTINATION_IP_ADDR>0.0.0.0</DESTINATION_IP_ADDR>
+     </DMZ_SETTINGS>
+     <QOS>
+      <QOS_PROTOCOLS></QOS_PROTOCOLS>
+      <QOS_ENABLED>0</QOS_ENABLED>
+      <QOS_QUEUE_SIZES>5000^10000^15000^20000</QOS_QUEUE_SIZES>
+     </QOS>
+     <IOE_CONDITIONS></IOE_CONDITIONS>
+     <DEVICE_ALIASES></DEVICE_ALIASES>
+     <FILE_MANAGER>
+      <FILE class="CDirectory">
+       <FILE_NUMBER>0</FILE_NUMBER>
+       <NAME></NAME>
+       <DATE_TIME>0</DATE_TIME>
+       <PERMISSION>6</PERMISSION>
+       <FILE_CONTENT></FILE_CONTENT>
+       <FILES>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>flash:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES>
+          <FILE class="CFile">
+           <FILE_NUMBER>2</FILE_NUMBER>
+           <NAME>sigdef-category.xml</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CIpsCategoryFileContent">
+            <SIG_CAT></SIG_CAT>
+           </FILE_CONTENT>
+          </FILE>
+          <FILE class="CFile">
+           <FILE_NUMBER>1</FILE_NUMBER>
+           <NAME>sigdef-default.xml</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CIpsDatFileContent">
+            <ICMP_SIGNATURE>
+             <SIGNATURE>
+              <SIG_ID>2004</SIG_ID>
+              <SUB_ID>0</SUB_ID>
+              <RETIRED>0</RETIRED>
+              <ENABLED>0</ENABLED>
+              <EVENT_ACTION>0</EVENT_ACTION>
+             </SIGNATURE>
+            </ICMP_SIGNATURE>
+           </FILE_CONTENT>
+          </FILE>
+         </FILES>
+         <FILE_COUNTER>2</FILE_COUNTER>
+         <CAPACITY>64016384</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>http:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES></FILES>
+         <FILE_COUNTER>21</FILE_COUNTER>
+         <CAPACITY>100000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>ioe:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES>
+          <FILE class="CFile">
+           <FILE_NUMBER>1</FILE_NUMBER>
+           <NAME>index.php</NAME>
+           <DATE_TIME>0</DATE_TIME>
+           <PERMISSION>6</PERMISSION>
+           <FILE_CONTENT class="CHttpPage">
+            <TEXT>&lt;html&gt;
+&lt;head&gt;
+&lt;script&gt;
+function validateLogin(form)
+{
+  var userid = document.forms["login"]["userid"].value;
+  var password = document.forms["login"]["pw"].value;
+  if (userid.length == 0)
+  {
+    alert("Please enter the userid.");
+  }
+  else if (password.length == 0)
+  {
+    alert("Please enter the password.");
+  }
+  else
+  {
+    CHttpFormExtractor.submitIoeLogin(userid, password, function(rtn) {form.submit();});
+  }
+  return false;
+}
+&lt;/script&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;center&gt;
+&lt;h3&gt;Home Gateway Login&lt;/h3&gt;
+&lt;table&gt;
+&lt;tr&gt;&lt;td&gt;
+&lt;form name="login" method="post" action="login_action.php" onsubmit="return validateLogin(this)"&gt;
+Username: &lt;input type="text" name="userid" id="userid" value="" size="20"&gt;&lt;br&gt;
+Password: &lt;input type="password" name="pw" id="pw" value="" size="20"&gt;&lt;br&gt;
+&lt;br&gt;
+&lt;center&gt;
+&lt;input type="submit" value="Submit"&gt;
+&lt;/center&gt;
+&lt;/form&gt;
+&lt;/td&gt;&lt;/tr&gt;
+&lt;/table&gt;
+&lt;/center&gt;
+&lt;/body&gt;
+&lt;/html&gt;</TEXT>
+           </FILE_CONTENT>
+          </FILE>
+         </FILES>
+         <FILE_COUNTER>1</FILE_COUNTER>
+         <CAPACITY>100000000</CAPACITY>
+        </FILE>
+        <FILE class="CFileSystem">
+         <FILE_NUMBER>0</FILE_NUMBER>
+         <NAME>ioeusers:</NAME>
+         <DATE_TIME>0</DATE_TIME>
+         <PERMISSION>6</PERMISSION>
+         <FILE_CONTENT></FILE_CONTENT>
+         <FILES></FILES>
+         <FILE_COUNTER>0</FILE_COUNTER>
+         <CAPACITY>1000000000</CAPACITY>
+        </FILE>
+       </FILES>
+      </FILE>
+     </FILE_MANAGER>
+     <IOE_USER_MANAGER>
+      <USERS>
+       <USER>
+        <NAME>admin</NAME>
+        <PASSWORD>admin</PASSWORD>
+        <DEVICES></DEVICES>
+        <IOE_CONDITIONS></IOE_CONDITIONS>
+        <IOE_RULES></IOE_RULES>
+       </USER>
+      </USERS>
+     </IOE_USER_MANAGER>
+    </ENGINE>
+    <WORKSPACE>
+     <LOGICAL>
+      <X>2282</X>
+      <Y>660</Y>
+      <DEVCLUSTERID>1-1</DEVCLUSTERID>
+      <CUSTOM_IMAGE_LOGICAL></CUSTOM_IMAGE_LOGICAL>
+      <CUSTOM_IMAGE_PHYSICAL></CUSTOM_IMAGE_PHYSICAL>
+      <MEM_ADDR>3201284778576</MEM_ADDR>
+      <DEV_ADDR>3201286167808</DEV_ADDR>
+     </LOGICAL>
+     <PHYSICAL>{4efc9b6f-cad5-4df6-8060-96ffff99f204},{15f1dceb-74a8-4f24-99f7-3f41b385423f},{1544dad6-ba23-4518-ad2c-2f2270e73a7f},{6cc5fe77-77c5-4c89-8d10-577c8d3a4f63}</PHYSICAL>
+     <PHYSICAL_CPUR>
+      <X_PN>0.172</X_PN>
+      <Y_PN>0.1075</Y_PN>
+      <X>344</X>
+      <Y>215</Y>
+      <SLOT>0</SLOT>
+      <SUBSLOT>0</SUBSLOT>
+      <PARENT_PATH>{4efc9b6f-cad5-4df6-8060-96ffff99f204},{15f1dceb-74a8-4f24-99f7-3f41b385423f},{1544dad6-ba23-4518-ad2c-2f2270e73a7f}</PARENT_PATH>
+      <CONTAINER_ID>{1544dad6-ba23-4518-ad2c-2f2270e73a7f}</CONTAINER_ID>
+     </PHYSICAL_CPUR>
+    </WORKSPACE>
+   </DEVICE>
+   
