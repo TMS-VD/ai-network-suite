@@ -6,15 +6,16 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-600-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-620-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
-**版本**：0.2.2 · 详见 [CHANGELOG](CHANGELOG.md) — 0.2.0 为面向企业审核级的工程化升级，
+**版本**：0.3.0 · 详见 [CHANGELOG](CHANGELOG.md) — 0.2.0 为面向企业审核级的工程化升级，
 包含**项目结构变更**，升级前请阅读其中的 `BREAKING` 段；0.2.1 / 0.2.2 是交付前对抗式复核的
 修复版本（门禁真实化、脱敏与解压炸弹防护、端口/自环等数据完整性、打包挂死、界面与文档声明校正）。
-**尚未发版的改动**（第四~六轮复核的修复与新门禁）全部记在 CHANGELOG 的 `[Unreleased]` 段，
-包内 `__version__` 仍为 `0.2.2`——是否切一个 `0.2.3` 由发布者决定。
+0.3.0 是**功能版**：设备库 6 → **52 个型号**、连接方式扩到**六种介质**（已在真实 CPT 中
+打开成功）、两个功能都有了内置提示词预设，并把这十六轮踩过的坑按
+**问题 → 原因 → 解决** 重写进 `CHANGELOG.md`。
 
 ---
 
@@ -66,7 +67,7 @@ Cisco Packet Tracer 里摆出来、再把每台设备的配置敲进去"。
 | **② 生成配置** | 读取已有 `.pkt` / `.xml` → 每台设备的完整 IOS 配置（SVI / DHCP 中继 / NAT / 回程路由 / EtherChannel），复制即用 |
 | **分层自动布局** | 按互联网 → 防火墙 → 核心 → 汇聚 → 接入 → 主机的网络层次自动排布，父设备居中于其子设备之上；可切换布局策略 |
 | **确定性兜底** | 即使模型布错线，代码也会纠正（移除接入交换机互环、把违规主机改接接入交换机、补默认路由） |
-| **可视化面板** | ttkbootstrap 暗色界面；两个功能相互独立（不串联、互不阻塞）；场景模板、多 API 提供商、进度反馈 |
+| **可视化面板** | ttkbootstrap 暗色界面；两个功能相互独立（不串联、互不阻塞）；场景模板与配置需求预设、多 API 提供商、进度反馈 |
 | **可分发** | PyInstaller 单文件 exe，目标机免装 Python；API Key 由使用者自备 |
 
 ### 布局改进的实测结果
@@ -127,7 +128,7 @@ Cisco Packet Tracer 里摆出来、再把每台设备的配置敲进去"。
 界面分两个相互独立的区域（各自有独立的忙碌状态与进度，一个在跑时另一个仍可操作）：
 
 - **① 生成拓扑**：场景模板 → 需求描述 → 输出路径 → **布局策略** → 生成
-- **② 生成配置指令**：拓扑文件 → 配置需求 → 生成 → 可按设备导出 `.txt`
+- **② 生成配置指令**：配置模板 → 拓扑文件 → 配置需求 → 生成 → 可按设备导出 `.txt`
 - 顶部为两个功能共用的 **AI 接口设置**（提供商预设 / 模型 / 服务地址 / API Key）
 
 ---
@@ -264,7 +265,10 @@ exe 运行时会从同目录的 `config.json` 读取配置；该文件在你在�
 界面分两个相互独立的功能区（互不串联、各自有独立的状态与进度）：
 
 - **① 生成拓扑**：选场景模板（或自己写需求）→ 选布局策略 → 选输出路径 → 生成
-- **② 生成配置指令**：选拓扑文件 → 写配置需求 → 生成 → 可"导出配置 .txt（按设备）"
+- **② 生成配置指令**：选配置模板（或自己写需求）→ 选拓扑文件 → 生成 → 可"导出配置 .txt（按设备）"
+- **需求留空时两者行为不同（有意如此）**：① 会提示"请输入拓扑需求描述"并拦下
+  （空需求生成拓扑没有意义）；② 自动改用**内置默认提示词**，让模型直接读取拓扑
+  自行判断最佳配置，且这句默认词会填进输入框——看得见、改得动
 
 两个功能区各有独立的忙碌标志：一个在跑时另一个仍可操作。
 
@@ -276,6 +280,9 @@ exe 运行时会从同目录的 `config.json` 读取配置；该文件在你在�
 
 # ② 读取拓扑 -> 为该拓扑生成完整配置
 .\.venv\Scripts\python main.py --topology out/topo.pkt --input "为全网生成完整配置"
+
+# ② 省略 --input 时使用内置默认配置需求（让模型自行判断最佳配置）
+.\.venv\Scripts\python main.py --topology out/topo.pkt
 
 # 离线快速模式（不调用 API，用于自检与体验）
 .\.venv\Scripts\python main.py --offline --input "两台PC连到交换机"
@@ -351,7 +358,8 @@ ai-network-suite/
 │   ├── api_providers.py           # API 提供商注册表
 │   ├── capabilities.py            # 设备类别与端口命名的唯一真源
 │   ├── models.py                  # Pydantic 数据模型
-│   ├── topology_scenarios.py      # 场景模板
+│   ├── topology_scenarios.py      # 场景模板（功能①）
+│   ├── config_scenarios.py        # 配置需求预设 + 内置默认提示词（功能②）
 │   ├── gui_app.py                 # 可视化面板 + 自检模式
 │   ├── main.py                    # 命令行入口
 │   ├── collect_templates.py       # 模板收集工具
@@ -359,7 +367,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 兼容性夹具（自造拓扑 + 真实 .pkt 加密容器，自检用）
-├── tests/                         # 600 项测试
+├── tests/                         # 620 项测试
 ├── scripts/                       # 可复现截图 + 只读目录验证脚本
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
@@ -458,7 +466,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：600 项测试通过 · 整体覆盖率 89%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+**当前状态**：620 项测试通过 · 整体覆盖率 89%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
 ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
@@ -597,6 +605,12 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
         `Switch-PT` 的 `FastEthernet4/1`）登记在 `capabilities.MODEL_PORT_NAMES`，
         未实测的型号**不猜**，宁可由"端口必须存在"守卫拦下也不写不存在的名字。
       * **不写 `cable` 时行为与历轮完全一致**（铜缆直通），不引入回归。
+- [x] **两个功能的内置提示词预设**（第十七轮）：功能① 场景模板 4 → **8 个真实场景**
+      （新增单臂路由 / 中型园区网 / 企业边界 + DMZ / 双出口冗余），功能② 新增
+      `config_scenarios.py`（**6 个配置预设** + 内置默认提示词），GUI 新增「配置模板」下拉框，
+      选中即填充、仍可编辑。**空需求时两个功能有意不同**：① 继续拦截（用户原话"这是无意义的
+      生成"），② 自动改用默认提示词让模型直接读取拓扑自行判断最佳配置，并把这句默认词
+      **填回输入框**（看得见、改得动）；CLI 的 `--topology` 不带 `--input` 走**同一份**默认词。
 - [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前整体覆盖率 89%、`cli_generator` 100%、布局引擎 99%），分模块 ≥90% 由 `test_repo_hygiene.py` 的聚焦子集覆盖率断言锁定
 - [x] 界面截图可复现生成（`scripts/screenshot_gui.py`）与英文文档（[`README.en.md`](README.en.md)）
 - [ ] 更多设备型号模板（**同轴/电话线类**：Cell-Tower、TV、Home-VoIP 等）——

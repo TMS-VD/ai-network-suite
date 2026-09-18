@@ -19,6 +19,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import tempfile
+import unicodedata
 import unittest
 import warnings
 from pathlib import Path
@@ -36,7 +37,13 @@ try:
 
     import ttkbootstrap as tb
 
-    from ai_network_suite import cli_generator, gui_app, layout
+    from ai_network_suite import (
+        cli_generator,
+        config_scenarios,
+        gui_app,
+        layout,
+        topology_scenarios,
+    )
 except ImportError as _exc:  # pragma: no cover - 取决于运行环境
     tk = None  # type: ignore[assignment]
     tb = None  # type: ignore[assignment]
@@ -118,6 +125,11 @@ class _AppTestCase(unittest.TestCase):
         self.app._testing_connection = False
         self.app._refreshing_models = False
         self.app.last_cfg_result = None
+        # 下拉预设与需求框是**共享窗口上的状态**：上个用例选过的模板会留给下个用例，
+        # 于是用例之间会互相影响（例如"选了自定义"让后面的空需求用例失去意义）。
+        # 这里统一回到启动态——默认预设 + 默认提示词已填进框里。
+        self.app.config_scenario_var.set(config_scenarios.DEFAULT_CONFIG_SCENARIO)
+        self.app._on_config_scenario_selected()
 
     def _fill_reqs(self):
         self.app.topo_req_text.delete("1.0", "end")
@@ -576,6 +588,151 @@ class TestGuiSafety(_AppTestCase):
     def _overlaps(self, first, second) -> bool:
         a, b = self._rect(first), self._rect(second)
         return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
+
+
+class TestPresetTemplatesInGui(_AppTestCase):
+    """两个功能的下拉预设：单一真源、标题不被截断、选中即填充（本阶段新增）。"""
+
+    @staticmethod
+    def _display_width(text: str) -> int:
+        """按 Tk 的口径估算显示宽度：东亚宽/全角字符占两格，其余占一格。
+
+        这正是 UI-3 那条缺陷的判据——"场景模板/布局下拉框文字被截断：中文按两个
+        字符宽计，`width` 给少了"。**标题字符数**与**显示宽度**是两回事：13 个汉字
+        的标题占 26 格，按字符数给 width 必然截断，而且只有真的渲染出来才看得出来。
+        """
+        return sum(2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1 for ch in text)
+
+    def _assert_titles_fit(self, box, titles: list[str], label: str):
+        width = int(box.cget("width"))
+        for title in titles:
+            with self.subTest(widget=label, title=title):
+                self.assertLessEqual(
+                    self._display_width(title),
+                    width - 2,  # 给下拉箭头留 2 格
+                    f"{label} 的「{title}」显示宽度 {self._display_width(title)} "
+                    f"超过下拉框 width={width}，会被截断",
+                )
+
+    def test_scenario_titles_fit_the_combobox(self):
+        self._assert_titles_fit(
+            self.app.scenario_box,
+            [t for t, _ in topology_scenarios.SCENARIOS],
+            "场景模板",
+        )
+
+    def test_config_scenario_titles_fit_the_combobox(self):
+        """功能② 的配置模板与功能① 同样受 UI-3 约束。"""
+        self._assert_titles_fit(
+            self.app.config_scenario_box,
+            [t for t, _ in config_scenarios.CONFIG_SCENARIOS],
+            "配置模板",
+        )
+
+    def test_combobox_values_come_from_the_single_source(self):
+        self.assertEqual(
+            list(self.app.scenario_box.cget("values")),
+            [t for t, _ in topology_scenarios.SCENARIOS],
+        )
+        self.assertEqual(
+            list(self.app.config_scenario_box.cget("values")),
+            [t for t, _ in config_scenarios.CONFIG_SCENARIOS],
+        )
+
+    def test_selecting_a_config_preset_fills_the_box(self):
+        """选中即填充；「自定义」清空——与功能① 的语义一致。"""
+        for title, text in config_scenarios.CONFIG_SCENARIOS:
+            with self.subTest(title=title):
+                self.app.config_scenario_var.set(title)
+                self.app._on_config_scenario_selected()
+                self.assertEqual(
+                    self.app.req_text.get("1.0", "end").strip(),
+                    text.strip(),
+                    f"选「{title}」后输入框内容与该预设正文不一致",
+                )
+
+    def test_selecting_a_topo_scenario_fills_the_box(self):
+        for title, text in topology_scenarios.SCENARIOS:
+            with self.subTest(title=title):
+                self.app.scenario_var.set(title)
+                self.app._on_scenario_selected()
+                self.assertEqual(self.app.topo_req_text.get("1.0", "end").strip(), text.strip())
+
+    def test_default_selection_is_the_builtin_config_prompt(self):
+        """启动即选中「默认」预设，输入框里就是那句内置默认提示词（可见、可改）。"""
+        self.app.config_scenario_var.set(config_scenarios.DEFAULT_CONFIG_SCENARIO)
+        self.app._on_config_scenario_selected()
+        self.assertEqual(
+            self.app.req_text.get("1.0", "end").strip(),
+            config_scenarios.DEFAULT_CONFIG_PROMPT.strip(),
+        )
+
+
+class TestEmptyRequirementBehaviour(_AppTestCase):
+    """空输入时两个功能的**行为有意不一致**（用户 2026-09-18 明确要求）。
+
+    * ① 生成拓扑：空输入**继续拦截**——"这是无意义的生成"；
+    * ② 生成配置：空输入**不再拦截**——回退到内置默认提示词。
+
+    两条都得有用例钉住：否则哪天有人"顺手统一成默认填充"，功能① 的拦截会
+    静默消失；或者反过来，② 又退回弹窗。
+    """
+
+    def test_config_empty_req_uses_default_prompt_without_warning(self):
+        self.app.req_text.delete("1.0", "end")
+        self.app.api_base_var.set("http://x/v1")
+        with (
+            mock.patch("ai_network_suite.gui_app.threading.Thread") as thr,
+            mock.patch("ai_network_suite.gui_app.messagebox.showwarning") as warn,
+        ):
+            self.app.on_gen_cfg()
+        warn.assert_not_called()  # 不再弹"缺少需求"
+        thr.assert_called_once()
+        # 传给 worker 的需求必须**逐字**是内置默认提示词
+        self.assertEqual(
+            thr.call_args.kwargs["args"][1],
+            config_scenarios.DEFAULT_CONFIG_PROMPT,
+        )
+        # 用户确认的呈现方式：填回输入框，可见可改
+        self.assertEqual(
+            self.app.req_text.get("1.0", "end").strip(),
+            config_scenarios.DEFAULT_CONFIG_PROMPT.strip(),
+        )
+        self.app._busy_cfg = False  # 别把忙碌闩锁留给下个用例
+
+    def test_config_whitespace_only_req_also_falls_back(self):
+        """只敲了空格/换行也算空——否则用户会拿到一份"需求是空白"的配置。"""
+        self.app.req_text.delete("1.0", "end")
+        self.app.req_text.insert("1.0", "   \n  \t ")
+        self.app.api_base_var.set("http://x/v1")
+        with mock.patch("ai_network_suite.gui_app.threading.Thread") as thr:
+            self.app.on_gen_cfg()
+        self.assertEqual(thr.call_args.kwargs["args"][1], config_scenarios.DEFAULT_CONFIG_PROMPT)
+        self.app._busy_cfg = False
+
+    def test_config_explicit_req_is_passed_through_unchanged(self):
+        """用户写了需求就用他自己的，默认词不得覆盖。"""
+        self.app.req_text.delete("1.0", "end")
+        self.app.req_text.insert("1.0", "只给 VLAN 10 配 DHCP")
+        self.app.api_base_var.set("http://x/v1")
+        with mock.patch("ai_network_suite.gui_app.threading.Thread") as thr:
+            self.app.on_gen_cfg()
+        self.assertEqual(thr.call_args.kwargs["args"][1], "只给 VLAN 10 配 DHCP")
+        self.app._busy_cfg = False
+
+    def test_topo_empty_req_still_warns_and_does_not_start(self):
+        """功能① 的空输入拦截**有意保留**（别顺手统一成默认填充）。"""
+        self.app.topo_req_text.delete("1.0", "end")
+        self.app.api_base_var.set("http://x/v1")
+        with (
+            mock.patch("ai_network_suite.gui_app.threading.Thread") as thr,
+            mock.patch("ai_network_suite.gui_app.messagebox.showwarning") as warn,
+        ):
+            self.app.on_gen_topo()
+        warn.assert_called_once()
+        self.assertEqual(warn.call_args.args[0], "缺少需求")
+        thr.assert_not_called()
+        self.assertFalse(self.app._busy_topo, "被拦截时不得置忙碌闩锁")
 
 
 class TestCloseWindowPersistsApiConfig(_AppTestCase):

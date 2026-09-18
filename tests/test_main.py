@@ -12,7 +12,7 @@ import os
 import unittest
 from unittest import mock
 
-from ai_network_suite import layout, main, pipeline
+from ai_network_suite import config_scenarios, layout, main, pipeline
 
 
 def _run_main(argv: list[str]) -> tuple[int, str]:
@@ -146,10 +146,26 @@ class TestArgparseRouting(unittest.TestCase):
         self.assertIn("usage:", out)
         self.assertIn("--gen-topology", out)
 
-    def test_topology_without_input_errors(self):
-        code, out = _run_main(["--topology", "x.pkt"])
-        self.assertNotEqual(code, 0)
-        self.assertIn("--input", out)
+    def test_topology_without_input_uses_the_builtin_default_prompt(self):
+        """② 空需求**不再报错**：走与 GUI 同一份内置默认需求（用户 2026-09-18 要求）。
+
+        本条原先断言"缺 --input 时退出码非零 + 提示 --input"，行为已被用户改掉；
+        改写而不是删除，是为了让"这里曾经拦截过"留下痕迹——将来若有人把它改回
+        报错，红的是这条用例，而不是某个用户。
+        """
+        with mock.patch("ai_network_suite.main.run_gen_configs") as fn:
+            code, out = _run_main(["--topology", "x.pkt"])
+        self.assertEqual(code, 0)
+        fn.assert_called_once_with("x.pkt", config_scenarios.DEFAULT_CONFIG_PROMPT)
+        # 默认需求必须**打印出来**：命令行用户看不到输入框，得知道模型读了什么
+        self.assertIn(config_scenarios.DEFAULT_CONFIG_PROMPT, out)
+
+    def test_topology_with_explicit_input_is_still_honoured(self):
+        """显式给了 --input 就用它，默认需求不得覆盖用户的原话。"""
+        with mock.patch("ai_network_suite.main.run_gen_configs") as fn:
+            code, _out = _run_main(["--topology", "x.pkt", "--input", "只配 VLAN 10"])
+        self.assertEqual(code, 0)
+        fn.assert_called_once_with("x.pkt", "只配 VLAN 10")
 
     def test_offline_input_prints_json_and_cli(self):
         code, out = _run_main(["--offline", "--input", "两台PC连到交换机，划分VLAN 10"])

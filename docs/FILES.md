@@ -49,7 +49,8 @@
 | `pipeline.py` | 两条业务序列的**唯一**实现（CLI 与 GUI 共用） | tkinter / print（用 `progress` 回调） |
 | `cli_generator.py` | 离线（不调用 LLM）的 Cisco IOS 配置生成 | LLM 调用 |
 | `api_providers.py` | API 提供商注册表与模型列表 | 配置持久化 |
-| `topology_scenarios.py` | 场景模板（高质量预置提示词） | 业务规则（那些在提示词与 `topology_quality`） |
+| `topology_scenarios.py` | 功能① 的场景模板（高质量预置提示词） | 业务规则（那些在提示词与 `topology_quality`） |
+| `config_scenarios.py` | 功能② 的配置需求预设 + 内置默认提示词 `DEFAULT_CONFIG_PROMPT`（空需求的单一回退源） | 界面状态、业务规则 |
 
 ### 入口
 
@@ -66,7 +67,7 @@
 | 路径 | 职责 | 说明 |
 | --- | --- | --- |
 | `gui_app.py` / `main.py`（仓库根） | **薄启动脚本** | 仅把 `src/` 加入导入路径后转发到包内实现，不含业务逻辑。存在的目的是让既有的 `python gui_app.py` 用法继续可用 |
-| `tests/` | 600 项单元测试 | 自包含、确定性、不写仓库目录 |
+| `tests/` | 620 项单元测试 | 自包含、确定性、不写仓库目录 |
 | `tests/test_docs_claims.py` | **文档声明 vs 代码事实**：测试数、布局指标数字、路径可达性、CI 矩阵与版本一致性、中英文 README 信息等价 | 这类声明最容易漂移，必须机器校验 |
 | `tests/test_layout.py` | 布局质量断言 + 3 个基准场景 | 断言的是**可量化指标**（交叉数/重叠/对齐/确定性），不是坐标字面量 |
 | `tests/test_security.py` | XML 实体膨胀/XXE 拒绝（`fromstring` 与**文件入口** `parse` 两条路）、密钥脱敏、中文角色识别 | — |

@@ -3,12 +3,14 @@
 测试隔离：所有中间产物写入临时目录，不再污染仓库 `out/`（REQ-D-12）。
 """
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
 from typing import ClassVar
 from unittest import mock
 
+from ai_network_suite import config_scenarios as cs
 from ai_network_suite import paths, spec_contract
 from ai_network_suite import topology_builder as tb
 from ai_network_suite import topology_quality as tq
@@ -27,6 +29,96 @@ class TestScenarios(unittest.TestCase):
         for title, text in ts.SCENARIOS:
             if title != "自定义":
                 self.assertTrue(len(text) > 50, f"{title} 提示词过短")
+
+    def test_covers_the_common_scenarios(self):
+        """扩容后的场景集合：常用场景都要在，且**推荐项仍在第一位**。
+
+        推荐项的位置不是装饰：`DEFAULT_SCENARIO = SCENARIOS[0][0]`，
+        启动时填进输入框的就是它——把它挪走会静默改变默认行为。
+        """
+        titles = [t for t, _ in ts.SCENARIOS]
+        self.assertEqual(ts.DEFAULT_SCENARIO, titles[0])
+        for expected in (
+            "小型办公网络",
+            "校园网（多 VLAN + 服务器）",
+            "数据中心（核心-汇聚-接入，冗余）",
+            "单臂路由（路由器 + 多 VLAN）",
+            "中型园区网（核心-汇聚-接入）",
+            "企业边界 + DMZ（防火墙隔离）",
+            "双出口冗余（两条上行）",
+        ):
+            with self.subTest(scenario=expected):
+                self.assertIn(expected, titles)
+        self.assertGreaterEqual(len(titles), 8, "场景模板应覆盖常用场景（含推荐与自定义）")
+
+    def test_titles_are_unique(self):
+        """标题是下拉框的**选中键**（按标题反查正文），重复会让选择错位。"""
+        titles = [t for t, _ in ts.SCENARIOS]
+        self.assertEqual(len(titles), len(set(titles)), f"场景标题重复: {titles}")
+
+    def test_scenarios_stay_within_the_device_budget(self):
+        """场景描述里的设备数量必须落进提示词硬规则（1~12 台）。
+
+        数字写超了会与 `TOPO_GEN_SYSTEM_PROMPT` 规则 6 直接冲突——模型要么违反
+        系统规则、要么违反用户需求，两头不讨好。这里只扫**显式台数**，不猜结构。
+        """
+        for title, text in ts.SCENARIOS:
+            if title == "自定义":
+                continue
+            for count in re.findall(r"(\d+)\s*台", text):
+                with self.subTest(scenario=title, count=count):
+                    self.assertLessEqual(int(count), 12)
+
+
+class TestConfigScenarios(unittest.TestCase):
+    """功能② 的配置需求预设（`config_scenarios`，本阶段新增）。"""
+
+    def test_has_default_entry_and_custom(self):
+        titles = [t for t, _ in cs.CONFIG_SCENARIOS]
+        self.assertEqual(cs.DEFAULT_CONFIG_SCENARIO, titles[0])
+        self.assertIn("自定义", titles)
+
+    def test_default_prompt_is_the_first_preset_body(self):
+        """单一真源：空输入的回退值与首个预设的正文必须是**同一个字面量**。
+
+        两处各写一份的话，改了一处就会出现"选模板得到的需求"与"清空后自动用的
+        需求"不一样——而两者在用户眼里是同一件事。
+        """
+        self.assertIs(cs.CONFIG_SCENARIOS[0][1], cs.DEFAULT_CONFIG_PROMPT)
+        self.assertEqual(cs.CONFIG_SCENARIOS[0][0], cs.DEFAULT_CONFIG_SCENARIO)
+
+    def test_texts_nonempty_except_custom(self):
+        for title, text in cs.CONFIG_SCENARIOS:
+            if title == "自定义":
+                self.assertEqual(text, "", "「自定义」必须是空的（选中即清空输入框）")
+            else:
+                self.assertTrue(len(text) > 50, f"{title} 提示词过短")
+
+    def test_titles_are_unique(self):
+        titles = [t for t, _ in cs.CONFIG_SCENARIOS]
+        self.assertEqual(len(titles), len(set(titles)), f"配置预设标题重复: {titles}")
+
+    def test_default_prompt_forbids_asking_back(self):
+        """默认词必须**明确禁止反问**。
+
+        功能② 的系统提示词已写了"不追问"，但实测里"请提供更多细节"仍是最容易
+        出现的退化回答——用户什么都没拿到。这条断言把"不许反问"钉在用户可见的
+        需求文本里，改词时不会顺手删掉它。
+        """
+        self.assertIn("不要反问", cs.DEFAULT_CONFIG_PROMPT)
+        self.assertIn("不要要求我补充信息", cs.DEFAULT_CONFIG_PROMPT)
+        # 也必须点名"直接读取该拓扑"，否则模型可能当成纯离题的配置问答
+        self.assertIn("直接读取该拓扑", cs.DEFAULT_CONFIG_PROMPT)
+
+    def test_presets_address_the_documented_config_areas(self):
+        """预设要覆盖功能② 的既有能力面（README 的 CLI 示例 + config_completion）。
+
+        这些是"用户真的会点"的几类需求；少一条就是少一种常用入口。
+        """
+        titles = [t for t, _ in cs.CONFIG_SCENARIOS]
+        for keyword in ("VLAN", "DHCP", "NAT", "EtherChannel"):
+            with self.subTest(keyword=keyword):
+                self.assertTrue(any(keyword in t for t in titles), f"没有覆盖 {keyword} 的预设入口")
 
 
 class TestQualityCheck(unittest.TestCase):

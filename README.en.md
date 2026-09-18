@@ -7,17 +7,18 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-600-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-620-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
-**Version**: 0.2.2 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
+**Version**: 0.3.0 · see [CHANGELOG](CHANGELOG.md) — 0.2.0 was the enterprise-grade
 engineering upgrade and contains **structural changes** (read its `BREAKING` section);
 0.2.1 / 0.2.2 fix what adversarial pre-delivery review found (gates, secret redaction,
 decompression bombs, port/self-loop integrity, packaging hangs, UI layout and documentation
-claims). Everything found by rounds 4–6 (fixes plus the two new gates) is recorded under
-`[Unreleased]`; the package `__version__` is still `0.2.2` — whether to cut a `0.2.3` is the
-release owner's call.
+claims). 0.3.0 is a **feature release**: device library 6 → **52 models**, cable media
+extended to **six kinds** (verified by opening the file in real Packet Tracer), built-in
+prompt presets for both features, and the sixteen review rounds rewritten in
+`CHANGELOG.md` as **problem → cause → fix**.
 
 > 中文文档见 [`README.md`](README.md)。本文件与中文版信息等价。
 
@@ -74,7 +75,7 @@ route fallback) is done in code rather than trusted to the model.
 | **② Generate configs** | Read an existing `.pkt`/`.xml` → complete IOS config per device (SVI / DHCP relay / NAT / return routes / EtherChannel) |
 | **Hierarchical auto-layout** | Devices placed by network role (internet → firewall → core → aggregation → access → host); parents centred above their children; layout strategy is configurable |
 | **Deterministic sanitisation** | Even if the model wires things badly, code corrects it (removes access-switch interconnects, re-homes illegal hosts, injects default routes) |
-| **Desktop GUI** | ttkbootstrap dark theme; two mutually independent panels; scenario templates; multiple API providers; progress feedback |
+| **Desktop GUI** | ttkbootstrap dark theme; two mutually independent panels; topology scenario templates and config request presets; multiple API providers; progress feedback |
 | **Distributable** | PyInstaller single-file exe — no Python needed on the target machine; the user supplies their own API key |
 
 ### Measured layout improvement
@@ -251,6 +252,9 @@ You can verify that the program itself works without any API key, using offline 
 # ② Existing topology -> per-device configuration
 .\.venv\Scripts\python main.py --topology out/topo.pkt --input "generate full configs"
 
+# ② Without --input: the built-in default config request is used
+.\.venv\Scripts\python main.py --topology out/topo.pkt
+
 # Offline fast mode (no API call)
 .\.venv\Scripts\python main.py --offline --input "两台PC连到交换机"
 ```
@@ -329,7 +333,8 @@ ai-network-suite/
 │   ├── api_providers.py           # API provider registry
 │   ├── capabilities.py            # single source of truth: device classes + port naming
 │   ├── models.py                  # Pydantic models
-│   ├── topology_scenarios.py      # scenario prompt templates
+│   ├── topology_scenarios.py      # scenario prompt templates (feature ①)
+│   ├── config_scenarios.py        # config request presets + built-in default prompt (feature ②)
 │   ├── gui_app.py                 # desktop GUI + self-test modes
 │   ├── main.py                    # command-line entry point
 │   ├── collect_templates.py       # device-template collection tool
@@ -337,7 +342,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # compat fixture: synthetic topology in a real encrypted .pkt
-├── tests/                         # 600 tests
+├── tests/                         # 620 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -409,7 +414,7 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 600 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 620 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
@@ -558,6 +563,16 @@ Log lines are redacted, but please still review before pasting into a public iss
         **never guessed** — the "port must exist" guard rejects a link instead of writing a
         plausible but non-existent name.
       * **Omitting `cable` behaves exactly as before** (copper straight-through) — no regression.
+- [x] **Built-in prompt presets for both features** (round 17): feature ① scenario templates
+      4 → **8 real scenarios** (single-arm routing / campus core-aggregation-access /
+      perimeter + DMZ / dual egress), and feature ② gains `config_scenarios.py`
+      (**6 config presets** + a built-in default prompt) with a new "config template"
+      dropdown in the GUI — picking one fills the box, and it stays editable.
+      **Empty input now differs on purpose between the two features**: ① still refuses
+      (the user's words: "generating from nothing is meaningless"), while ② falls back to
+      the default prompt so the model reads the topology and decides the best configuration
+      itself, with that prompt **written back into the input box** (visible and editable).
+      The CLI follows the same rule: `--topology` without `--input` uses the **same** default.
 - [x] Coverage thresholds enforced in config (`fail_under = 80`; currently overall coverage 89%,
       `cli_generator` 100%, layout engine 99%); the per-module >=90% targets are locked
       by a focused-subset coverage assertion in `test_repo_hygiene.py`

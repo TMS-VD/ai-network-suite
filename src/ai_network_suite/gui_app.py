@@ -36,6 +36,7 @@ from . import (
     api_providers,
     app_config,
     cli_generator,
+    config_scenarios,
     layout,
     logging_setup,
     nlp_parser,
@@ -319,7 +320,8 @@ class NetConfigGenApp:
         # 场景模板：内置质量提升的预输入提示词（选择后可继续编辑）
         tb.Label(frame, text="场景模板").grid(row=0, column=0, sticky="w")
         self.scenario_var = tk.StringVar(value=topology_scenarios.DEFAULT_SCENARIO)
-        scenario_box = tb.Combobox(
+        # 保留引用：界面回归测试用**真实控件宽度**断言标题不被截断（UI-3 的防线）
+        self.scenario_box = tb.Combobox(
             frame,
             textvariable=self.scenario_var,
             values=[s[0] for s in topology_scenarios.SCENARIOS],
@@ -327,8 +329,8 @@ class NetConfigGenApp:
             # 中文按"两个字符宽"计，场景标题约 17 个汉字 → 需要 ~36 才不截断
             width=38,
         )
-        scenario_box.grid(row=0, column=1, sticky="w", padx=8)
-        scenario_box.bind("<<ComboboxSelected>>", self._on_scenario_selected)
+        self.scenario_box.grid(row=0, column=1, sticky="w", padx=8)
+        self.scenario_box.bind("<<ComboboxSelected>>", self._on_scenario_selected)
         # 原先这里还有一句 19 字的副标题（"选择后自动填充高质量需求描述，可修改"）。
         # 它跨占 column 2-3，把可伸缩的输入列挤到 249px（截图核对时发现），
         # 而信息本身在"场景模板 + 自动填充"的交互里已经不言自明，故删除。
@@ -406,36 +408,82 @@ class NetConfigGenApp:
         frame = self._section("② 生成配置指令（读取已有拓扑 → 每台设备配置）", "📄")
         frame.columnconfigure(1, weight=1)
 
-        tb.Label(frame, text="拓扑文件").grid(row=0, column=0, sticky="w")
+        # 配置模板：与功能① 的"场景模板"同构（选中即填充，选「自定义」清空）。
+        # 与① 的区别是**空输入不拦截**：清空后直接点「生成配置」会回退到内置默认
+        # 提示词（用户要求："功能2为空则使用默认配置，自动生成最佳配置指令"）。
+        tb.Label(frame, text="配置模板").grid(row=0, column=0, sticky="w")
+        self.config_scenario_var = tk.StringVar(value=config_scenarios.DEFAULT_CONFIG_SCENARIO)
+        # 同 ①：保留引用供"标题不得被截断"的几何回归用例断言
+        self.config_scenario_box = tb.Combobox(
+            frame,
+            textvariable=self.config_scenario_var,
+            values=[s[0] for s in config_scenarios.CONFIG_SCENARIOS],
+            state="readonly",
+            # 与① 同样的"中文按两个字符宽计"：最长标题约 16 个汉字 → 给 38 才不截断
+            width=38,
+        )
+        self.config_scenario_box.grid(row=0, column=1, sticky="w", padx=8)
+        self.config_scenario_box.bind("<<ComboboxSelected>>", self._on_config_scenario_selected)
+
+        tb.Label(frame, text="拓扑文件").grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.topo_var = tk.StringVar()
-        tb.Entry(frame, textvariable=self.topo_var).grid(row=0, column=1, sticky="we", padx=8)
+        tb.Entry(frame, textvariable=self.topo_var).grid(
+            row=1, column=1, sticky="we", padx=8, pady=(8, 0)
+        )
         tb.Button(
             frame, text="浏览…", bootstyle="secondary-outline", command=self._browse_topo
-        ).grid(row=0, column=2, padx=2)
+        ).grid(row=1, column=2, padx=2, pady=(8, 0))
         self.cfg_open_btn = tb.Button(
             frame, text="打开", bootstyle="secondary-outline", command=self._open_topo_with_system
         )
-        self.cfg_open_btn.grid(row=0, column=3, padx=2)
+        self.cfg_open_btn.grid(row=1, column=3, padx=2, pady=(8, 0))
         self.topo_info_var = tk.StringVar(
             value="支持 .pkt / .xml（不选则进入快速模式：本地离线演示）"
         )
         tb.Label(frame, textvariable=self.topo_info_var, bootstyle="secondary").grid(
-            row=1, column=1, sticky="w", padx=8, pady=(2, 0)
+            row=2, column=1, sticky="w", padx=8, pady=(2, 0)
         )
 
-        tb.Label(frame, text="配置需求").grid(row=2, column=0, sticky="nw", pady=(8, 0))
+        tb.Label(frame, text="配置需求").grid(row=3, column=0, sticky="nw", pady=(8, 0))
         self.req_text = tb.Text(frame, width=46, height=2, font=(UI_FONT, 10))
-        self.req_text.grid(row=2, column=1, sticky="we", padx=8, pady=(8, 0))
-        self.req_text.insert("1.0", "例如：为所有交换机划分VLAN 10，把PC划入，配置路由器使全网互通")
+        self.req_text.grid(row=3, column=1, sticky="we", padx=8, pady=(8, 0))
 
         self.gen_cfg_btn = tb.Button(
             frame, text="生成配置", bootstyle="primary", width=14, command=self.on_gen_cfg
         )
-        # 同 ①：独占最后一列，否则会盖住 row=0 的"打开"按钮（该按钮曾不可点击）
-        self.gen_cfg_btn.grid(row=0, column=4, rowspan=3, padx=(12, 0), sticky="ns")
+        # 同 ①：独占最后一列，否则会盖住"打开"按钮（该按钮曾不可点击）
+        self.gen_cfg_btn.grid(row=1, column=4, rowspan=3, padx=(12, 0), sticky="ns")
         self.cfg_progress = tb.Progressbar(frame, mode="indeterminate", bootstyle="info-striped")
-        self.cfg_progress.grid(row=3, column=1, sticky="we", padx=8, pady=(6, 0))
+        self.cfg_progress.grid(row=4, column=1, sticky="we", padx=8, pady=(6, 0))
         self.cfg_progress.grid_remove()
+        self._on_config_scenario_selected()  # 默认填充推荐模板（即内置默认提示词）
+
+    def _on_config_scenario_selected(self, _event=None):
+        """配置模板选中 -> 填充配置需求（自定义则清空）。
+
+        与 `_on_scenario_selected` 同样是"预输入"语义：填进去的是可编辑的文本，
+        不是只读展示；清空后仍能生成（走默认词），见 `_current_config_req`。
+        """
+        for title, text in config_scenarios.CONFIG_SCENARIOS:
+            if title == self.config_scenario_var.get():
+                self.req_text.delete("1.0", END)
+                if text:
+                    self.req_text.insert("1.0", text)
+                return
+
+    def _current_config_req(self) -> str:
+        """读取功能② 的配置需求；为空则回退到内置默认提示词，并**填回输入框**。
+
+        "填进输入框"是用户确认的呈现方式：默认词可见、可改，用户在点生成之前就
+        知道模型将要读到的需求是什么。功能① 的同类分支**有意保留拦截**——
+        用户明确要求"功能1为空时进行阻止，这是无意义的生成"，别顺手统一。
+        """
+        req = self.req_text.get("1.0", END).strip()
+        if req:
+            return req
+        self.req_text.delete("1.0", END)
+        self.req_text.insert("1.0", config_scenarios.DEFAULT_CONFIG_PROMPT)
+        return config_scenarios.DEFAULT_CONFIG_PROMPT
 
     def _build_output_frame(self):
         frame = tb.Labelframe(
@@ -716,10 +764,9 @@ class NetConfigGenApp:
             self.status_var.set("配置生成进行中，请等待完成。")
             return
         topo = self.topo_var.get().strip()
-        req = self.req_text.get("1.0", END).strip()
-        if not req:
-            messagebox.showwarning("缺少需求", "请输入配置需求。")
-            return
+        # 空需求**不再拦截**：回退到内置默认提示词（用户要求，见 _current_config_req）。
+        # 注意功能① 的 on_gen_topo 仍保留"缺少需求"警告——两者是有意不一致的。
+        req = self._current_config_req()
         cfg = self._current_api_cfg()
         if not cfg["api_base"]:
             messagebox.showwarning("缺少服务地址", "请填写服务地址（API Base）。")

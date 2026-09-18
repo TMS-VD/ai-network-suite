@@ -2,6 +2,7 @@
 
 ① 生成拓扑：  python main.py --gen-topology "3台PC通过交换机接入路由器，划分VLAN 10" -o out/topo.pkt
 ② 生成配置：  python main.py --topology lab.pkt --input "为所有交换机划分VLAN 10"
+② 默认需求：  python main.py --topology lab.pkt      （省略 --input 时用内置默认需求）
 快速模式：    python main.py --offline --input "两台PC连到交换机"
 """
 
@@ -13,7 +14,7 @@ import json
 import os
 import sys
 
-from . import cli_generator, layout, logging_setup, nlp_parser, pipeline
+from . import cli_generator, config_scenarios, layout, logging_setup, nlp_parser, pipeline
 
 _log = logging_setup.get_logger(__name__)
 
@@ -86,9 +87,11 @@ def main() -> int:
     )
     parser.add_argument("-o", "--output", help="① 输出 .pkt 路径")
     parser.add_argument(
-        "--topology", metavar="FILE", help="② 读取 .pkt/.xml 拓扑（需配合 --input）"
+        "--topology",
+        metavar="FILE",
+        help="② 读取 .pkt/.xml 拓扑（不给 --input 时用内置默认配置需求）",
     )
-    parser.add_argument("--input", help="② 配置需求描述")
+    parser.add_argument("--input", help="② 配置需求描述（省略则用内置默认需求）")
     parser.add_argument(
         "--offline", action="store_true", help="快速模式：本地离线解析（不调用 AI）"
     )
@@ -117,10 +120,13 @@ def main() -> int:
         return 0
 
     if args.topology:
+        # ② 的空需求不再报错：与 GUI 走**同一份**内置默认需求（用户要求，
+        # 单一真源在 config_scenarios.DEFAULT_CONFIG_PROMPT）。① 仍要求显式需求。
+        req = args.input or config_scenarios.DEFAULT_CONFIG_PROMPT
         if not args.input:
-            parser.error("--topology 需要配合 --input 配置需求")
+            print(f"[提示] 未提供 --input，使用内置默认配置需求：\n{req}\n")
         try:
-            run_gen_configs(args.topology, args.input)
+            run_gen_configs(args.topology, req)
         except Exception as exc:
             return _handle_error(exc)
         return 0
