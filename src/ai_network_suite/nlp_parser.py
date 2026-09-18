@@ -943,10 +943,13 @@ __PORT_SCHEME__
    每条链路可以带一个**可选的** `cable` 字段，指定连接方式；可取值为：__CABLE_VOCAB__。
    * **不写 `cable` 就按铜缆直通线处理**（绝大多数以太网链路都不需要写）。
    * 两台**同类设备**互连（路由器↔路由器、交换机↔交换机、PC↔PC）按真实工程习惯应写 `"cable": "cross"`（交叉线）。
-   * 两端都是**串口**时**不要写 `"cable": "serial"`**：本项目**暂不支持串口链路**，请改用设备上真实存在的以太口。
-   * **光纤**同样不支持：光纤口按铜缆直通处理。
-   * 端口必须真实存在（例如 2811 只有 FastEthernet0/0、0/1，**没有** Serial 口；
-     2901/ISR4321 只有 GigabitEthernet）。写不存在的端口会被直接拒绝。
+   * 两端都是**串口**时必须写 `"cable": "serial"`，并写 `"dce": "src"` 或 `"dce": "dst"` 标出哪一端提供时钟。
+     串口端口名是**三段式**：`1841` 插 WIC-2T 后是 `Serial0/0/0`、`Serial0/0/1`；`2621XM` 是 `Serial0/0`。
+   * 光纤口之间写 `"cable": "fiber"`（如 `Switch-PT` 的 `FastEthernet4/1`）。
+   * 同轴/电话线分别写 `"cable": "coaxial"` / `"cable": "phone"`；
+     例如 `Cable-Modem-PT` 的 `Port 0`、`CoAxialSplitter-PT` 的 `Coaxial0`。
+   * 端口必须真实存在（例如 `2811` 只有 FastEthernet0/0、0/1，**没有** Serial 口；
+     `2901`/`ISR4321` 只有 GigabitEthernet）。写不存在的端口会被直接拒绝。
 4. config 是每台设备的 running-config 内容（不要 enable/configure terminal/end/write memory 等模式包装命令）：
    - 交换机划分 VLAN：["hostname SW1", "vlan 10", "name VLAN10", "exit", "interface FastEthernet0/1", "switchport mode access", "switchport access vlan 10", "exit", ...]
    - 路由器配置接口 IP、路由协议/静态路由；防火墙配置接口安全级别、NAT 与 ACL。
@@ -1106,12 +1109,34 @@ def _device_model_index() -> dict[str, list[str]]:
         dtype = (t.text or "").strip()
         if not model:
             continue
-        counter: dict[str, int] = {}
-        names: list[str] = []
+        # 端口电气类型（与下面 names 一一对应）
+        elecs: list[str] = []
         for port in root.iter("PORT"):
             ptype_el = port.find("TYPE")
-            ptype = (ptype_el.text or "").strip() if ptype_el is not None else ""
-            name = topology_reader._derive_port_name(dtype, ptype, counter)
+            elecs.append((ptype_el.text or "").strip() if ptype_el is not None else "")
+        # **实测端口名优先**：有些型号的名字根本推不出来（Modem 叫 `Port 0`、
+        # Splitter 叫 `Coaxial0`、Switch-PT 的光纤口是 `FastEthernet4/1`、
+        # 1841 的串口是三段式 `Serial0/0/0`），只能以实测为准。
+        # 见 `capabilities.MODEL_PORT_NAMES` 的说明。
+        measured = capabilities.model_port_names(model)
+        if measured:
+            pairs = [
+                (measured[i] if i < len(measured) else "", elecs[i]) for i in range(len(elecs))
+            ]
+            # 按**电气类型**筛掉不是链路端点的口（无线/蓝牙/空槽）。
+            #
+            # 判据用 `is_link_endpoint` 而不是 `electrical_prefix`：同轴（`eCopperCoaxial`）
+            # 与电话（`eModem`）**不在**前缀表里（骨架本来就没有对应电缆模板），
+            # 但用户实测样本证明它们现在真的能连——它们属于"有实测名的介质"，
+            # 不能因为没有电缆模板就被当成"不是端点"。
+            usable = [n for n, e in pairs if n and capabilities.is_link_endpoint(e, measured=True)]
+            if usable:
+                cache.setdefault(model, usable)
+            continue
+        counter: dict[str, int] = {}
+        names: list[str] = []
+        for e in elecs:
+            name = topology_reader._derive_port_name(dtype, e, counter)
             if name:  # 非链路端点（无线/蓝牙/同轴/空槽）已被推导层判空
                 names.append(name)
         # 只保留"可作为链路端点"的端口。用**语法**正则而不是 `_PORT_OK`：后者带
@@ -1147,6 +1172,11 @@ def template_ports(device_type: str, model: str | None) -> list[str]:
     ports = _device_model_index().get(str(model).strip().lower(), [])
     if not ports:
         return []
+    # **实测端口名不过滤**：`MODEL_PORT_NAMES` 里的名字来自真实 `.pkt`（如 `Port 0`、
+    # `Coaxial0`、`FastEthernet4/1`），它们本来就**不符合**我们的语法正则——
+    # 语法正则是"推导出来的名字长什么样"的约束，不该反过来否定实测事实。
+    if capabilities.model_port_names(model):
+        return list(ports)
     # 按**规范类别**过滤掉不该参与链路的口（例如主机的蓝牙/无线口）。
     # 归一化不可省：调用方传进来的可能是 `MultiLayerSwitch`/`multilayer-switch`
     # 这类原始写法，而表的键是 `switch`。

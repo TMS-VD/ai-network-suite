@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-598-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-600-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -337,7 +337,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # compat fixture: synthetic topology in a real encrypted .pkt
-├── tests/                         # 598 tests
+├── tests/                         # 600 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -409,7 +409,7 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 598 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 600 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
@@ -537,30 +537,37 @@ Log lines are redacted, but please still review before pasting into a public iss
 
 ### Planned
 
-- [x] **Selectable connection method** (round 15): each link may carry a `cable` field —
-      `straight` / `cross` / `serial` (with DCE/DTE) / `coaxial` / `phone`. Values and
-      structures are taken **verbatim from CPT's own examples**: the 238 Cisco-shipped
-      topologies under the installation's `saves/` folder (800 links; 144 `eCrossOver`,
-      58 `eSerial`, …).
-      * **Fibre is deliberately unsupported**: not one of those 238 topologies contains a
-        `LINK/TYPE=eFiber`. No sample, no write. Fibre ports stay usable as endpoints and
-        are written as copper straight-through.
+- [x] **Selectable connection method** (rounds 15–16): each link may carry a `cable` field —
+      `straight` / `cross` / `serial` (with DCE/DTE) / `coaxial` / `phone` / `fiber`.
+      Structures are not guessed; each has a **sample in the target format**: the 238
+      Cisco-shipped topologies under the installation's `saves/` folder (800 links;
+      144 `eCrossOver`, …) plus `设备库/connections.pkt`, which the user built by hand in
+      CPT and saved back (one serial, coaxial, phone-line and fibre link each, 8.2 format).
+      * **The criterion is "does *this format* have a sample"**, not "does CPT support the
+        medium": serial has 58 samples but all in the 6.1 format, and a 8.2 file assembled
+        from them was rejected as "not compatible with this version" (measured twice). So
+        `octal` / `iot` / `usb` stay deliberately unsupported and are rejected **with a
+        reason**, not with "unknown value".
       * **Non-copper media carry no `CABLE/TYPE`** — only copper Ethernet has two physical
-        cables; serial/coaxial/phone-line each have exactly one, so the element simply does
+        cables; serial/coaxial/phone/fibre each have exactly one, so the element simply does
         not exist in the official data.
+      * **Port names come from measurement**: a `.pkt` stores electrical types, never port
+        names — CPT derives them from the slot layout, so they cannot be reverse-engineered.
+        Names the user confirmed (e.g. `1841`'s three-segment `Serial0/0/0`, `Switch-PT`'s
+        `FastEthernet4/1`) live in `capabilities.MODEL_PORT_NAMES`; unmeasured models are
+        **never guessed** — the "port must exist" guard rejects a link instead of writing a
+        plausible but non-existent name.
       * **Omitting `cable` behaves exactly as before** (copper straight-through) — no regression.
 - [x] Coverage thresholds enforced in config (`fail_under = 80`; currently overall coverage 89%,
       `cli_generator` 100%, layout engine 99%); the per-module >=90% targets are locked
       by a focused-subset coverage assertion in `test_repo_hygiene.py`
-- [x] Device templates: 48 templates across 10 device classes (switches, routers,
+- [x] Device templates: 52 templates across 10 device classes (switches, routers,
       firewalls, wireless controllers, APs, wireless routers, hubs, repeaters, hosts,
-      servers). Still missing: coaxial/phone-line devices (cable & DSL modems, cell
-      tower, TV) — the connection methods (`coaxial`/`phone`) are already supported; what is
-      missing is getting those models into the template bank
+      servers, coaxial/phone-line devices). Still missing: cell tower, TV, Home-VoIP —
+      the connection methods (`coaxial`/`phone`) are already supported; those models have
+      no usable link ports
 - [ ] Wireless **links** (`eAccessPointWireless*`): the wireless ports are recognised but
       no link is written for them — that needs a wireless link template, not just a name
-- [ ] **Fibre links**: the `eFiber` enum exists but CPT's own examples contain zero samples;
-      enable only after saving a real fibre link in CPT and capturing its structure
 - [ ] Additional layout strategies (orthogonal routing, layer compaction)
 
 ---

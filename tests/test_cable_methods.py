@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import pathlib
 import unittest
+import xml.etree.ElementTree as ET
 from typing import ClassVar
 
 from ai_network_suite import capabilities, nlp_parser, spec_contract
@@ -45,8 +46,10 @@ class TestCableMethodTable(unittest.TestCase):
         for key, want_link, want_cable, want_evidence in (
             ("straight", "eCopper", "eStraightThrough", "verified"),
             ("cross", "eCopper", "eCrossOver", "verified"),
-            ("coaxial", "eCoaxial", None, "unverified_in_82"),
-            ("phone", "ePhoneLine", None, "unverified_in_82"),
+            ("coaxial", "eCoaxial", None, "verified"),
+            ("phone", "ePhoneLine", None, "verified"),
+            ("serial", "eSerial", None, "verified"),
+            ("fiber", "eFiber", None, "verified"),
         ):
             with self.subTest(cable=key):
                 m = capabilities.CABLE_METHODS[key]
@@ -70,47 +73,49 @@ class TestCableMethodTable(unittest.TestCase):
                         f"{key}（{m.cpt_link_type}）不该有 CABLE/TYPE",
                     )
 
-    def test_serial_is_deliberately_unsupported(self):
-        """串口**故意不支持**：判据是"这个格式有没有样本"，不是"官方有没有这种线"。
+    def test_serial_is_supported_now_that_a_82_sample_exists(self):
+        """串口**已支持**：8.2 格式的样本来自用户实测（`设备库/connections.pkt`）。
 
-        事实（CPT 8.2.2 `saves/` 下 238 个可解密拓扑，按格式分开统计）：
+        历程（这条用例记录的是判据本身）：串口一度被撤下，理由是"CPT 官方 58 条串口
+        样本**全在 6.1 格式**，本项目写的 8.2 格式零样本"。用户按指引在 CPT 里连了一条
+        串口线并保存 → 拿到 8.2 真样本 → 结构清楚了，支持随之补回。
 
-        ==============  ================  ==============
-        LINK/TYPE       8.2(save-ref-id)  6.1(整数索引)
-        ==============  ================  ==============
-        eCopper                    269             338
-        eCoaxial                     2               9
-        ePhoneLine                   1               1
-        **eSerial**              **0**              58
-        ==============  ================  ==============
-
-        串口有 58 条样本但**全在 6.1 格式里**；本项目写的是 8.2 格式，照 6.1 拼出来的
-        文件被 CPT 判为 "not compatible with this version"（用户两次实测）。
-        因此它不在表里、`normalize_cable` 不认、契约层用 `unsupported_reason` 给出原因。
+        教训固化在这条用例里：**判据是"这个格式有没有样本"，不是"官方有没有这种线"**。
         """
-        self.assertNotIn("serial", capabilities.CABLE_METHODS)
-        self.assertIsNone(capabilities.normalize_cable("serial"))
-        self.assertIsNone(capabilities.normalize_cable("串口"))
-        reason = capabilities.unsupported_reason("serial")
-        self.assertIsNotNone(reason)
-        assert reason is not None
-        self.assertIn("8.2", reason, "原因要讲清判据（8.2 格式无样本）")
-        self.assertEqual(capabilities.unsupported_reason("串口"), reason)
+        self.assertIn("serial", capabilities.CABLE_METHODS)
+        m = capabilities.CABLE_METHODS["serial"]
+        self.assertEqual(m.cpt_link_type, "eSerial")
+        self.assertIsNone(m.cpt_cable_type, "非铜缆不写 CABLE/TYPE（官方样本一致）")
+        self.assertEqual(set(m.needs), {"DCEDEV", "DCEPORT"})
+        self.assertEqual(m.evidence, "verified")
+
+    def test_fiber_is_supported_now_that_a_sample_exists(self):
+        """光纤**已支持**：用户样本里那条是 CPT 全部 313 个拓扑里唯一一条 `eFiber`。
+
+        结构最简：`LINK/TYPE=eFiber`、无 `CABLE/TYPE`、无额外字段。
+        """
+        self.assertIn("fiber", capabilities.CABLE_METHODS)
+        m = capabilities.CABLE_METHODS["fiber"]
+        self.assertEqual(m.cpt_link_type, "eFiber")
+        self.assertIsNone(m.cpt_cable_type)
+        self.assertEqual(m.needs, ())
+        self.assertEqual(m.evidence, "verified")
 
     def test_unsupported_and_unknown_are_distinguishable(self):
         """'故意不支持' 与 '纯错别字' 必须能分开——报错含义完全不同。"""
-        self.assertIsNotNone(capabilities.unsupported_reason("serial"))
-        self.assertIsNone(capabilities.unsupported_reason("corss"))
-        self.assertIsNone(capabilities.normalize_cable("serial"))
+        # 串口/光纤已支持 → 用仍然不支持的 octal 检验"故意不支持"
+        self.assertIsNotNone(capabilities.unsupported_reason("octal"))
+        self.assertIsNone(capabilities.unsupported_reason("corss"))  # 纯错别字
+        self.assertIsNone(capabilities.normalize_cable("octal"))
         self.assertIsNone(capabilities.normalize_cable("corss"))
 
-    def test_fiber_is_deliberately_absent(self):
-        """光纤故意不支持：官方 238 个拓扑里没有一条 `eFiber` 链路。
+    def test_octal_is_deliberately_absent(self):
+        """八爪线（Octal）故意不支持：全部格式零样本，且设备库无对应型号。
 
         这条用例记录的是**一个刻意的决定**，不是遗漏——所以写成断言而不是注释，
         免得后人以为是忘了加。
         """
-        for value in ("fiber", "光纤", "octal", "八爪"):
+        for value in ("octal", "八爪"):
             with self.subTest(value=value):
                 self.assertNotIn(value, capabilities.CABLE_METHODS)
                 self.assertIsNone(capabilities.normalize_cable(value))
@@ -213,21 +218,21 @@ class TestCableIsWrittenToPkt(unittest.TestCase):
                 self.assertEqual(cable_el.findtext("FROM"), "save-ref-id:111")
                 self.assertEqual(cable_el.findtext("TO"), "save-ref-id:222")
 
-    def test_serial_is_rejected_before_it_can_be_written(self):
-        """串口写不进 `.pkt`：契约层先拒，构建层根本到不了。
+    def test_serial_link_is_written_with_dce_and_no_cable_type(self):
+        """串口链路能写出来：外层 `eSerial`、**无** `CABLE/TYPE`、带 DCE 字段。
 
-        这里断言的是**防线位置**：不是"写出来会坏"，而是"根本写不出来"。
-        用户实测过两次"文件打不开"，所以宁可少一个功能，也不要再产出坏文件。
+        端口名用**实测值** `Serial0/0/0`（1841 插了 WIC-2T 之后的真名）——
+        我们原来推成 `Serial0/0` 是错的，这是用户样本纠正的。
         """
         spec = {
             "devices": [
                 {"name": "R1", "type": "router", "model": "1841"},
-                {"name": "R2", "type": "router", "model": "1841"},
+                {"name": "R2", "type": "router", "model": "2621XM"},
             ],
             "links": [
                 {
                     "src": "R1",
-                    "src_port": "Serial0/0",
+                    "src_port": "Serial0/0/0",
                     "dst": "R2",
                     "dst_port": "Serial0/0",
                     "cable": "serial",
@@ -235,19 +240,53 @@ class TestCableIsWrittenToPkt(unittest.TestCase):
                 }
             ],
         }
-        with self.assertRaises(ValueError) as ctx:
-            tb.build_pkt(spec, str(SKELETON))
-        msg = str(ctx.exception)
-        self.assertIn("串口", msg)
-        self.assertIn("8.2", msg, "报错要讲清判据（8.2 格式无样本）")
+        text = _build_xml(spec)
+        self.assertIn("<TYPE>eSerial</TYPE>", text)
+        self.assertNotIn("eStraightThrough", text, "非铜缆不该有 CABLE/TYPE")
+        self.assertIn("<DCEDEV>", text)
+        self.assertIn("<DCEPORT>Serial0/0/0</DCEPORT>", text)
 
-    def test_dce_without_a_supported_cable_is_still_rejected(self):
-        """只写 `dce` 不写 `cable` 也不行——没有连接方式就没有 DCE 可言。
+        # DCEDEV 必须是**完整的设备引用**，不是裸数字。
+        # 第十六轮真实踩过：FROM/TO 带 `save-ref-id:` 前缀，新写的 DCEDEV 却漏了，
+        # 写出来的文件与用户样本不一致（独立核对脚本发现，用户还没看到）。
+        cable_el = ET.fromstring(text).find(".//LINKS/LINK/CABLE")
+        assert cable_el is not None
+        dce_dev = cable_el.findtext("DCEDEV")
+        self.assertTrue(
+            (dce_dev or "").startswith("save-ref-id:"),
+            f"DCEDEV 必须是 save-ref-id 引用（实际 {dce_dev!r}）",
+        )
+        # DCE 放在 src 端时，DCEDEV 与 FROM 逐字相同（样本里就是这样）
+        self.assertEqual(dce_dev, cable_el.findtext("FROM"))
+        self.assertEqual(cable_el.findtext("DCEPORT"), cable_el.findall("PORT")[0].text)
 
-        这里 `cable` 缺省（铜缆直通），`dce` 会被忽略；真正要防的是"以为写了 dce
-        就能得到串口链路"。所以再断言一次：串口必须由 `cable: "serial"` 触发，
-        而它现在会被拒。
+    def test_fiber_link_is_written_without_a_cable_type(self):
+        """光纤链路：外层 `eFiber`、无 `CABLE/TYPE`、无额外字段。
+
+        端口 `FastEthernet4/1` 来自用户实测（`Switch-PT` 的光纤口）。
         """
+        spec = {
+            "devices": [
+                {"name": "S1", "type": "switch", "model": "Switch-PT"},
+                {"name": "S2", "type": "switch", "model": "Switch-PT"},
+            ],
+            "links": [
+                {
+                    "src": "S1",
+                    "src_port": "FastEthernet4/1",
+                    "dst": "S2",
+                    "dst_port": "FastEthernet4/1",
+                    "cable": "fiber",
+                }
+            ],
+        }
+        text = _build_xml(spec)
+        self.assertIn("<TYPE>eFiber</TYPE>", text)
+        self.assertNotIn("eStraightThrough", text)
+        self.assertNotIn("<DCEDEV>", text)
+
+    def test_dce_without_a_cable_stays_copper(self):
+        """只写 `dce` 不写 `cable` → 仍按铜缆处理（`dce` 只在串口链路上有意义）。"""
         spec = {
             "devices": [
                 {"name": "R1", "type": "router", "model": "1841"},
@@ -256,14 +295,13 @@ class TestCableIsWrittenToPkt(unittest.TestCase):
             "links": [
                 {
                     "src": "R1",
-                    "src_port": "Serial0/0",
+                    "src_port": "FastEthernet0/0",
                     "dst": "R2",
-                    "dst_port": "Serial0/0",
+                    "dst_port": "FastEthernet0/0",
                     "dce": "src",
                 }
             ],
         }
-        # 缺省 cable → 走铜缆路径，写出的是 eCopper（串口的 DCEDEV/DCEPORT 不会出现）
         text = _build_xml(spec)
         self.assertIn("<TYPE>eCopper</TYPE>", text)
         self.assertNotIn("<DCEDEV>", text)
@@ -314,10 +352,14 @@ class TestCableContractValidation(unittest.TestCase):
         self.assertIn("corss", msg)
         self.assertIn("straight", msg, "报错信息要列出合法取值")
 
-    def test_fiber_is_rejected_as_unsupported(self):
-        """光纤故意不支持——要在契约层明确拒绝，而不是让它静默变直通。"""
-        with self.assertRaises(ValueError):
-            spec_contract.validate_spec(self._spec("fiber"), require_ports=True)
+    def test_unsupported_media_are_rejected_at_the_contract_layer(self):
+        """仍不支持的介质要在契约层明确拒绝，而不是静默变直通。
+
+        串口/光纤已有 8.2 实测样本、不再是这一档；现在拒绝的是 octal / iot / usb。
+        """
+        for value in ("octal", "iot", "usb"):
+            with self.subTest(cable=value), self.assertRaises(ValueError):
+                spec_contract.validate_spec(self._spec(value), require_ports=True)
 
     def test_valid_cable_passes(self):
         for key in capabilities.CABLE_METHODS:
@@ -388,7 +430,8 @@ class TestPortMustExistOnTheModel(unittest.TestCase):
           * 退到兜底：「…上不存在（该型号没有此类端口），已改用 Serial0/0」
         后者是**错的说法**（1841 明明有串口）。所以文案也是行为的一部分。
         """
-        port, note = nlp_parser._fix_port("router", "Serial0/0/0", "1841")
+        # 1841 的串口真名是 Serial0/0/0、Serial0/0/1；写 Serial0/9 属于"族对、编号错"
+        port, note = nlp_parser._fix_port("router", "Serial0/9", "1841")
         self.assertTrue(port.lower().startswith("serial"), f"退化了：{port}")
         self.assertIn(port, nlp_parser.template_ports("router", "1841"))
         self.assertIsNotNone(note)
@@ -397,9 +440,9 @@ class TestPortMustExistOnTheModel(unittest.TestCase):
         self.assertNotIn("没有此类端口", note, f"误报成'该型号没有此类端口'：{note!r}")
 
     def test_fix_port_falls_back_when_the_model_truly_lacks_the_family(self):
-        """反面：2811 真的没有串口，这时才允许走"没有此类端口"的兜底说法。"""
-        port, note = nlp_parser._fix_port("router", "Serial0/0/0", "2811")
-        self.assertEqual(port, "FastEthernet0/0")
+        """反面：`2901` 只有千兆口、**没有串口**，这时才走"没有此类端口"的兜底说法。"""
+        port, note = nlp_parser._fix_port("router", "Serial0/0", "2901")
+        self.assertEqual(port, "GigabitEthernet0/0")
         assert note is not None
         self.assertIn("没有此类端口", note)
 
@@ -429,7 +472,8 @@ class TestPortMustExistOnTheModel(unittest.TestCase):
         """守卫不能误伤正常链路（型号已知、端口真实）。"""
         for model, port in (
             ("2960-24TT", "FastEthernet0/1"),
-            ("1841", "Serial0/0"),
+            # 1841 插 WIC-2T 后串口真名是**三段式**（实测；原来写 Serial0/0 是错的）
+            ("1841", "Serial0/0/0"),
             ("1841", "FastEthernet0/0"),
             ("2811", "FastEthernet0/0"),
         ):

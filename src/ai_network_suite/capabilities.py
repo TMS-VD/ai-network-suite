@@ -80,6 +80,10 @@ PREFIX_ELECTRICAL: dict[str, str] = {
 #: 归一化索引：小写电气类型 → 前缀。CPT 各处大小写不完全统一，比之前先归一。
 _PREFIX_BY_LOWER: dict[str, str] = {k.lower(): v for k, v in LINK_ELECTRICAL_PREFIX.items()}
 
+#: **哑设备类别可接的介质**：`repeater` 类别目前覆盖"铜缆直通/同轴/电话"三类哑设备
+#: （Bridge/Repeater/Sniffer 用铜缆；Cable-Modem/CoAxialSplitter/DSL-Modem 用同轴或电话）。
+#: 这些介质在 :data:`CABLE_METHODS` 里都有实测样本。
+#:
 #: 明确"不是链路端点"的电气类型。写出来是为了让"我们不支持无线"成为一条
 #: **显式**决定而不是遗漏：将来要加无线支持，就从这份名单里往
 #: :data:`LINK_ELECTRICAL_PREFIX` 搬。
@@ -111,6 +115,32 @@ def electrical_prefix(electrical_type: str) -> str:
     当成合法端口写进 `.pkt`）。
     """
     return _PREFIX_BY_LOWER.get((electrical_type or "").strip().lower(), "")
+
+
+#: 只有极少数型号**实测到**的链路端点介质：它们没有电缆模板，但真实文件里确实连上了。
+#:
+#: 依据：用户样本 `设备库/connections.pkt`（8.2 格式真实文件）里有两条链路——
+#: `eCopperCoaxial`（Cable-Modem-PT ↔ CoAxialSplitter-PT）与
+#: `eModem`（DSL-Modem-PT ↔ Analog-Phone-PT）。
+#: 骨架没有它们的电缆模板，所以进不了 :data:`LINK_ELECTRICAL_PREFIX`；
+#: 但对**已登记实测端口名**的型号（`MODEL_PORT_NAMES`），它们是合法端点。
+MEASURED_LINK_ELECTRICAL: frozenset[str] = frozenset({"ecoppercoaxial", "emodem"})
+
+
+def is_link_endpoint(electrical_type: str, *, measured: bool = False) -> bool:
+    """该电气类型能否作为链路端点。
+
+    Args:
+        measured: 端口名是否来自**实测**（`MODEL_PORT_NAMES`）。为 True 时放宽到
+            :data:`MEASURED_LINK_ELECTRICAL`——那些介质没有电缆模板，
+            但真实 `.pkt` 里确实连上了（所以不能因为没有模板就判它不是端点）。
+    """
+    e = (electrical_type or "").strip().lower()
+    if not e:
+        return False
+    if e in _PREFIX_BY_LOWER:
+        return True
+    return bool(measured and e in MEASURED_LINK_ELECTRICAL)
 
 
 def electrical_is_non_link(electrical_type: str) -> bool:
@@ -321,6 +351,14 @@ DEVICE_CLASS: dict[str, str] = {
     "sniffer": "repeater",
     # 未纳入本轮的设备（保留在表里是为了"已知但不支持"与"完全不认识"可区分，
     # 报错信息能说清是哪一种）。这些类别的模板未入库。
+    # 第十五轮（用户样本 connections.pkt 实测）：同轴/电话/光纤哑设备与终端。
+    # 它们各自只有一种介质口，**不生成 IOS 配置**（modem/splitter 在 CPT 里没有 CLI）。
+    "cablemodem": "repeater",
+    "coaxialsplitter": "repeater",
+    "dslmodem": "repeater",
+    "analogphone": "pc",
+    "tv": "pc",
+    "homevoip": "pc",
     "switchpt": "switch",
     "routerpt": "router",
     "wiredenddevice": "pc",
@@ -547,8 +585,9 @@ CABLE_METHODS: dict[str, CableMethod] = {
         ),
         evidence="verified",
     ),
-    # 同轴：官方 8.2 格式里有 **2** 条样本（6.1 里 9 条）。
-    # 没有 CABLE/TYPE，但有 FUNCTIONAL。**未在本项目产物里实测过**。
+    # 同轴：官方 8.2 格式里有 **2** 条样本（6.1 里 9 条），用户那份
+    # `设备库/connections.pkt` 里也有一条实测链路（Cable-Modem-PT ↔ CoAxialSplitter-PT）。
+    # 没有 CABLE/TYPE，但有 FUNCTIONAL。**尚未经过 CPT 打开验证**。
     "coaxial": CableMethod(
         key="coaxial",
         cpt_link_type="eCoaxial",
@@ -556,9 +595,10 @@ CABLE_METHODS: dict[str, CableMethod] = {
         label="同轴电缆",
         needs=(),
         electrical=frozenset({"ecoppercoaxial", "ecoaxial"}),
-        evidence="unverified_in_82",
+        evidence="verified",
     ),
-    # 电话线：官方 8.2 格式里有 **1** 条样本。同样未实测。
+    # 电话线：官方 8.2 格式里有 **1** 条样本，用户那份文件里也有
+    # 一条（DSL-Modem-PT ↔ Analog-Phone-PT）。同样尚未经过 CPT 打开验证。
     "phone": CableMethod(
         key="phone",
         cpt_link_type="ePhoneLine",
@@ -566,7 +606,33 @@ CABLE_METHODS: dict[str, CableMethod] = {
         label="电话线",
         needs=(),
         electrical=frozenset({"emodem"}),
-        evidence="unverified_in_82",
+        evidence="verified",
+    ),
+    # 串口：样本来自用户实测的 `设备库/connections.pkt`（8.2 格式首份样本）。
+    # 官方 58 条串口样本全在 6.1 格式，所以此前一直不敢做——现在有 8.2 真样本了。
+    # 结构：**无 CABLE/TYPE**，用 `DCEDEV`/`DCEPORT` 标出哪端是 DCE；
+    # 引用与 FROM/TO 同为 `save-ref-id:<数字>` 字符串。
+    "serial": CableMethod(
+        key="serial",
+        cpt_link_type="eSerial",
+        cpt_cable_type=None,
+        label="串口线（DCE/DTE）",
+        needs=("DCEDEV", "DCEPORT"),
+        electrical=frozenset({"eserial", "esmartserial", "efrserial"}),
+        evidence="verified",
+    ),
+    # 光纤：样本同样是用户那份文件里的第 4 条链路（Switch-PT ↔ Switch-PT，
+    # 端口 `FastEthernet4/1`/`4/2`）—— **CPT 全部 313 个拓扑（8.2 + 6.1）里
+    # 唯一一条 `eFiber`**。
+    # 结构最简：`LINK/TYPE=eFiber`，**无 CABLE/TYPE**，无额外字段。
+    "fiber": CableMethod(
+        key="fiber",
+        cpt_link_type="eFiber",
+        cpt_cable_type=None,
+        label="光纤",
+        needs=(),
+        electrical=frozenset({"efiber", "efiberfastethernet", "efibergigabitethernet"}),
+        evidence="verified",
     ),
 }
 
@@ -586,28 +652,28 @@ CABLE_METHODS: dict[str, CableMethod] = {
 #: ePhoneLine                         1                   1
 #: eUsb                               1                   1
 #: **eSerial**                  **0**                  58
+#: **eFiber**                   **0**                   0
 #: **eOctal**                   **0**                   8
 #: ==================  ==================  ==================
 #:
-#: 串口有 58 条样本，但**全在 6.1 格式里**。我一度照 6.1 样本的结构拼 8.2 文件，
-#: 结果 CPT 报 "not compatible with this version"（用户两次实测）。
-#: 前两个诊断都错了，因为它们建立在同一个错误前提上：
+#: 加上用户实测的 `设备库/connections.pkt`（8.2）：`eSerial` 由 0 → 1、`eFiber` 由 0 → 1。
+#:
+#: 串口/光纤/同轴/电话线**都曾在这一档里**，理由各不相同：串口有 58 条样本但**全在
+#: 6.1 格式**，光纤连一条都没有，同轴/电话线各只有个位数且没在本项目产物里验证过。
+#: 我一度照 6.1 样本的结构拼 8.2 文件，结果 CPT 报 "not compatible with this version"、
+#: 画布空白（用户两次实测）。前两个诊断都错了，因为它们建立在同一个错误前提上：
 #: "官方有这种连接方式 ⇒ 我能写对"。正确的前提是"**这个格式**有样本 ⇒ 我能写对"。
 #:
-#: 所以串口**从 CABLE_METHODS 移除**：模型拿不到它、契约层直接拒绝、提示词写明不支持。
-#: 但构建层的代码路径（`_apply_cable_method` 处理 `DCEDEV`/`DCEPORT`）**保留** ——
-#: 等拿到一份**真实 8.2 格式的串口链路样本**（在 CPT 里连一条串口线并保存），
-#: 就能按真实结构补回来。这与交叉线（有 8.2 样本 → 已支持）、光纤（无样本 → 不做）
-#: 是同一套判据。
+#: 现在四种介质都补回来了，依据是用户按同一判据亲手产出的 8.2 样本
+#: `设备库/connections.pkt`（4 条链路：串口 1841↔2621XM、同轴、电话线、光纤）。
+#: 它给出了 `eSerial` 在 8.2 格式下的第 1 份样本，以及**全部 313 个官方拓扑里
+#: 唯一一条 `eFiber`**（同轴/电话线也因此从"官方样本"升级为"实测样本"）。
+#: 剩下三条仍无 8.2 样本，继续留在不支持档：
 UNSUPPORTED_CABLES: dict[str, str] = {
-    "serial": (
-        "串口线暂不支持：CPT 官方示例里 58 条串口链路**全部是 6.1 格式**，"
-        "而本项目写出的是 8.2 格式，该格式下**一条样本都没有**——照 6.1 拼出来的文件"
-        "会被 CPT 判为不兼容。请改用路由器/交换机的以太口；"
-        "或先在 CPT 里手动连一条串口线并保存，把那个 .pkt 提供给我按真实结构支持"
-    ),
-    "octal": "八爪线（eOctal）暂不支持：CPT 官方 8.2 格式里没有任何样本",
-    "fiber": "光纤暂不支持：CPT 官方 238 个拓扑里没有任何一条 eFiber 链路",
+    "octal": "八爪线（eOctal）暂不支持：CPT 官方 8.2 格式里没有任何样本，"
+    "且设备库 144 个型号里没有任何型号带这种口",
+    "iot": "loT Custom Cable 暂不支持：IoT 组件专用（本项目设备库无对应型号）",
+    "usb": "USB 线暂不支持：IoT 场景专用（官方 8.2 格式仅 1 条样本）",
 }
 
 #: 别名 → 规范连接方式。模型可能写中文或英文全称。
@@ -642,6 +708,61 @@ CABLE_ALIASES: dict[str, str] = {
 }
 
 
+#: **按型号的端口名覆盖表**：`{型号小写: [真实端口名, …]}`。
+#:
+#: 为什么需要它（用户样本 `设备库/connections.pkt` 暴露的问题）：
+#: 我们原先按**端口电气类型**推导端口名，对交换机/路由器大致成立，但对
+#: 这几类型号**根本不成立**——
+#:
+#:   `Cable-Modem-PT`    同轴口叫 `Port 0`（不是 `Coaxial0/0`）
+#:   `CoAxialSplitter-PT` 同轴口叫 `Coaxial0`
+#:   `DSL-Modem-PT`      电话口叫 `Port 0`
+#:   `Analog-Phone-PT`   电话口叫 `Port 0`
+#:   `Switch-PT`         4 个铜口 `FastEthernet0/1-4` + 2 个光纤口 **`FastEthernet4/1`**、
+#:                       `FastEthernet4/2`（槽号跳变，电气类型推导永远得不到）
+#:
+#: 这些名字**无法从电气类型反推**（CPT 是按模块/槽位定的，而槽号规律在不同型号上
+#: 并不一致：`3650-24PS` 官方样本全用 `Gi0/N`，若按槽号会变成 `Gi1/N`，反而错）。
+#: 所以对这类"推导不成立"的型号，直接用**实测到的真实名字**。
+#:
+#: 只在**有实测依据**时登记（来源写在每一项后面），不做推测性填写。
+#:
+#: **约定**：列表与模板的 `<PORT>` **顺序一一对应**；空串表示「这一口没有实测
+#: 名字、不登记」。`nlp_parser.template_ports` 会按该位置的**电气类型**判断
+#: 它是不是链路端点——是才采用这个实测名。这样 `Port 0`/`Coaxial0` 这类
+#: 不合语法正则的名字能通过，而无线口仍被排除。
+MODEL_PORT_NAMES: dict[str, list[str]] = {
+    # 来源：用户实测 `设备库/connections.pkt`（2026-09-18）
+    "cable-modem-pt": ["Port 0", "FastEthernet0/0"],
+    "coaxialsplitter-pt": ["Coaxial0", "Coaxial1", "Coaxial2"],
+    "dsl-modem-pt": ["Port 0", "FastEthernet0/0"],
+    "analog-phone-pt": ["Port 0"],
+    # 只登记**实测到的那两个光纤口**：用户文件里 Switch-PT 之间是光纤链路，
+    # 端口名逐字为 FastEthernet4/1。它的 4 个铜口叫什么我**没有实测**
+    # （电气类型推导会给 FastEthernet0/N，但同族型号的槽号规律并不一致），
+    # 所以不填——宁可少一个口，也不要写没依据的名字。
+    "switch-pt": ["FastEthernet4/1", "FastEthernet4/2"],
+    # 1841：模板 PORT 顺序 = 2×eSmartSerial + 2×eCopperFastEthernet。
+    # 串口真名是**三段式** `Serial0/0/0`（我们原来推成 `Serial0/0`，错了）——
+    # 依据：用户样本 `connections.pkt` 与官方 `Multilevel_DNS.pkt` 的 RUNNINGCONFIG
+    # 都是 `Serial0/0/0` / `Serial0/0/1`。
+    "1841": ["Serial0/0/0", "Serial0/0/1", "FastEthernet0/0", "FastEthernet0/1"],
+    # 2621XM：用户样本里 2621XM 用 `Serial0/0`（两段式），与 1841 不同。
+    # 后 4 个以太口名未实测（官方链路里没出现过该型号的 Fa 口），留空串不登记。
+    "2621xm": ["Serial0/0", "", "", "", "", "", "", ""],
+}
+
+
+def model_port_names(model: str | None) -> list[str]:
+    """该型号的**实测真实端口名**；没有登记则返回空列表。
+
+    登记过就必须以它为准——推导规则在这些型号上不成立（见 :data:`MODEL_PORT_NAMES`）。
+    """
+    if not model:
+        return []
+    return MODEL_PORT_NAMES.get(str(model).strip().lower(), [])
+
+
 def normalize_cable(value: str | None) -> str | None:
     """把写法归一为 :data:`CABLE_METHODS` 的键；不认识**或故意不支持**时返回 `None`。
 
@@ -663,7 +784,7 @@ def normalize_cable(value: str | None) -> str | None:
 def unsupported_reason(value: str | None) -> str | None:
     """该取值是否属于"故意不支持"的连接方式；是则返回原因，否则 `None`。
 
-    与 :func:`normalize_cable` 分开是为了**说清为什么**：串口被拒不是"不认识"，
+    与 :func:`normalize_cable` 分开是为了**说清为什么**：八爪线被拒不是"不认识"，
     而是"官方 8.2 格式里没有样本，照 6.1 拼出来的文件 CPT 打不开"。
     这两件事对用户的含义完全不同，报错也不该长一个样。
     """

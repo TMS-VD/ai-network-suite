@@ -405,11 +405,12 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         "    return False",
         ["tests/test_security.py"],
     ),
-    # --- 第十五轮：连接方式（`capabilities.CABLE_METHODS`）---
-    # 三条都对应"实测出来的事实"，不是形式化的覆盖率填充：
+    # --- 第十五/十六轮：连接方式（`capabilities.CABLE_METHODS`）---
+    # 四条都对应"实测出来的事实"，不是形式化的覆盖率填充：
     #   K1 改的是"只有铜缆才写 CABLE/TYPE"这条结论；
     #   K2 改的是"外层 LINK/TYPE 必须跟着介质改"；
-    #   K3 改的是"串口必须有 DCE 字段"。
+    #   K3 改的是"串口必须有 DCEDEV/DCEPORT 指时钟源"；
+    #   K4 改的是"没有 8.2 样本的介质必须被拒"这条判据。
     (
         "K1 非铜缆介质也写 CABLE/TYPE（偏离官方 800 条链路的事实）",
         "src/ai_network_suite/topology_builder.py",
@@ -428,13 +429,23 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         "    pass  # 变异：不改外层",
         ["tests/test_cable_methods.py"],
     ),
-    # 串口在第十五轮被撤下（8.2 格式零样本）——K3（"串口不写 DCE 字段"）已无处施加，
-    # 换成 K4 钉住"串口必须被拒"这条新防线。
+    # K3 被 K4 顶掉过一次：第十五轮串口因"8.2 格式零样本"被撤下，它钉的
+    # "串口不写 DCE 字段"无处施加。第十六轮用户交出 8.2 实测样本
+    # （`设备库/connections.pkt`），串口按真样本恢复，K3 重新成立，请回来。
     (
-        "K4 串口重新被放行（撤下 8.2 无样本的介质这条判据）",
+        "K3 串口链路不写 DCEDEV/DCEPORT（CPT 无法确定时钟源）",
+        "src/ai_network_suite/topology_builder.py",
+        '    if "DCEDEV" in method.needs:',
+        '    if False and "DCEDEV" in method.needs:',
+        ["tests/test_cable_methods.py"],
+    ),
+    (
+        "K4 无 8.2 样本的连接方式重新被放行（『判据是目标格式有没有样本』失效）",
         "src/ai_network_suite/capabilities.py",
-        '    "serial": (\n',
-        '    "_serial_disabled": (\n',
+        "    if resolved is not None and resolved in CABLE_METHODS:\n"
+        "        return resolved\n"
+        "    return None",
+        "    if resolved is not None:\n        return resolved\n    return key",
         ["tests/test_cable_methods.py"],
     ),
     # --- 第十五轮之二：端口必须真实存在（用户报"文件打不开"的那个缺陷）---

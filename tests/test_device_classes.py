@@ -139,18 +139,20 @@ class TestPortNumberingMatchesRealHardware(unittest.TestCase):
         )
 
     def test_routers_count_each_interface_family_separately(self):
-        """路由器按电气类型各自编号 —— `1841` 是 `Fa0/0`、`Fa0/1`，**不是** `Fa0/2`。
+        """路由器按电气类型各自编号 —— `1841` 的以太口是 `Fa0/0`、`Fa0/1`，**不是** `Fa0/2`。
 
         这条是本轮实测抓到的**回归**：一度把路由器也改成"跨电气类型连续编号"，
-        于是 1841 的两个百兆口从 `/2` 起、2621XM 从 `/4` 起——把前一版**已交付**的
-        端口名整体后移，属于兼容性破坏。真实布局是：
-          * `1841`：2×`Fa0/0-1` + 2 个串口 WIC
-          * `CGR1240`：`Gi0/0` + `Fa0/0-3` + `Gi0/1-2`
-          * `819HGW`：`Gi0/0` + `Fa0/0-3` + `Serial0/0` + `Gi0/1`
+        于是 1841 的两个百兆口从 `/2` 起——把前一版**已交付**的端口名整体后移，
+        属于兼容性破坏。
+
+        第十五轮再补一层：`1841` 的**串口名是三段式** `Serial0/0/0`、`Serial0/0/1`
+        （插了 WIC-2T 之后的真名），而我们原来推成 `Serial0/0`、`Serial0/1` —— 错的。
+        依据：用户实测样本 `设备库/connections.pkt` 与官方 `Multilevel_DNS.pkt` 的
+        `RUNNINGCONFIG` 都是三段式。所以 `1841` 进了 `MODEL_PORT_NAMES`（以实测为准）。
         """
         self.assertEqual(
             nlp_parser.template_ports("router", "1841"),
-            ["Serial0/0", "Serial0/1", "FastEthernet0/0", "FastEthernet0/1"],
+            ["Serial0/0/0", "Serial0/0/1", "FastEthernet0/0", "FastEthernet0/1"],
         )
         self.assertEqual(
             nlp_parser.template_ports("router", "CGR1240"),
@@ -164,9 +166,8 @@ class TestPortNumberingMatchesRealHardware(unittest.TestCase):
                 "GigabitEthernet0/2",
             ],
         )
-        # 2621XM 的 4 个百兆口同样从 /0 起（全局计数会得到 /4）
-        fe = [p for p in nlp_parser.template_ports("router", "2621XM") if p.startswith("Fast")]
-        self.assertEqual(fe, [f"FastEthernet0/{i}" for i in range(4)])
+        # 2621XM 现在也走实测名（用户样本里它只出现过 Serial0/0 这一个口）
+        self.assertEqual(nlp_parser.template_ports("router", "2621XM"), ["Serial0/0"])
 
     def test_switches_count_continuously_across_families(self):
         """交换机反过来：端口号跨电气类型连续（`Fa0/1..24` 接 `Gi0/25..26`）。"""

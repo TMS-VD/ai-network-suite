@@ -514,8 +514,21 @@ def _apply_cable_method(
         # 默认把 WAN 侧（src）当 DCE —— 串口链路必须有一端是 DCE，
         # 否则 CPT 无法确定时钟来源。
         choose_src = dce != "dst"
-        ET.SubElement(cable, "DCEDEV").text = src_ref if choose_src else dst_ref
+        ET.SubElement(cable, "DCEDEV").text = _save_ref(src_ref if choose_src else dst_ref)
         ET.SubElement(cable, "DCEPORT").text = src_port if choose_src else dst_port
+
+
+def _save_ref(value: str) -> str:
+    """设备引用在 CPT 文件里的**唯一**合法形式：``save-ref-id:<数字>``。
+
+    为什么单独拎出来：`CABLE/FROM`、`CABLE/TO` 一直是带前缀写的，而第十六轮新增的
+    `DCEDEV` 一开始写成了**裸数字**（`_make_link` 把不带前缀的 ``src_ref`` 传了下去）。
+    这是独立核对脚本在交付前发现的真实缺陷——用户样本
+    `设备库/connections.pkt` 里 FROM/TO/DCEDEV **三处都是**完整形式。
+    写在一个函数里，将来再多一个引用字段也不会漏掉前缀。
+    """
+    text = str(value).strip()
+    return text if text.startswith("save-ref-id:") else f"save-ref-id:{text}"
 
 
 def _make_link(
@@ -552,8 +565,8 @@ def _make_link(
     to_el = cable_el.find("TO")
     if from_el is None or to_el is None:
         raise ValueError("LINK 模板的 CABLE 缺少 FROM/TO 端点")
-    from_el.text = f"save-ref-id:{src_ref}"
-    to_el.text = f"save-ref-id:{dst_ref}"
+    from_el.text = _save_ref(src_ref)
+    to_el.text = _save_ref(dst_ref)
     ports = cable_el.findall("PORT")
     if len(ports) >= 2:
         ports[0].text = src_port

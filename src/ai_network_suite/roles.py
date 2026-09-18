@@ -161,6 +161,19 @@ MODEL_CATALOG: dict[str, tuple[str, str, int, tuple[str, ...]]] = {
     "Sniffer": ("repeater", "hub", 2, ("snifferpt",)),
     # ---- 第十四轮：其它可接铜缆的终端/服务器 ----
     "Meraki-Server": ("server", "server", 1, ("merakiserver",)),
+    # ---- 第十五轮：同轴 / 电话 / 光纤设备（用户样本 connections.pkt 实测）----
+    # 这些是"哑设备/终端"：参与画布与连线，但不生成 IOS 配置。
+    # 端口名以**实测为准**（见 capabilities.MODEL_PORT_NAMES）——Modem 叫 `Port 0`、
+    # Splitter 叫 `Coaxial0`，电气类型推导不出来。
+    "Cable-Modem-PT": ("repeater", "wan", 2, ("cablemodem", "cablemodem-pt")),
+    "CoAxialSplitter-PT": (
+        "repeater",
+        "wan",
+        3,
+        ("coaxialsplitter", "coaxialsplitter-pt", "splitter"),
+    ),
+    "DSL-Modem-PT": ("repeater", "wan", 2, ("dslmodem", "dslmodem-pt")),
+    "Analog-Phone-PT": ("pc", "host", 1, ("analogphone", "analogphone-pt", "phone")),
     # ---- 基础设施（不作为网络设备推荐） ----
     "Power Distribution Device": (
         "power",
