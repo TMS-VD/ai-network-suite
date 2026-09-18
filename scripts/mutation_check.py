@@ -428,11 +428,13 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         "    pass  # 变异：不改外层",
         ["tests/test_cable_methods.py"],
     ),
+    # 串口在第十五轮被撤下（8.2 格式零样本）——K3（"串口不写 DCE 字段"）已无处施加，
+    # 换成 K4 钉住"串口必须被拒"这条新防线。
     (
-        "K3 串口不写 DCE 字段",
-        "src/ai_network_suite/topology_builder.py",
-        '    if "DCEDEV" in method.needs:',
-        "    if False:",
+        "K4 串口重新被放行（撤下 8.2 无样本的介质这条判据）",
+        "src/ai_network_suite/capabilities.py",
+        '    "serial": (\n',
+        '    "_serial_disabled": (\n',
         ["tests/test_cable_methods.py"],
     ),
     # --- 第十五轮之二：端口必须真实存在（用户报"文件打不开"的那个缺陷）---

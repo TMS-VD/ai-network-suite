@@ -211,17 +211,21 @@ def validate_spec(
                     _fail(f"links[{i}]（{link['src']} -> {link['dst']}）缺少 {port}")
             elif not isinstance(value, str):
                 _fail(f"links[{i}] 的 {port} 必须是字符串")
-        # 连接方式（第十四轮）：写了就必须是登记过的取值。
+        # 连接方式（第十四/十五轮）：写了就必须是登记过且**有 8.2 样本**的取值。
         # 为什么要在这里拦：`cable` 不认识时构建层会**静默**退回铜缆直通，
-        # 于是一个错别字（`"corss"`）或一个我们故意不支持的介质（`"fiber"`）
-        # 会表现为"用户要的交叉线/光纤没生效"，而不是一条能看懂的报错。
+        # 于是一个错别字（`"corss"`）或一个我们故意不支持的介质（`"serial"`/`"fiber"`）
+        # 会表现为"用户要的没生效"，而不是一条能看懂的报错。
         cable = link.get("cable")
-        if cable is not None and capabilities.normalize_cable(cable) is None:
-            _fail(
-                f"links[{i}]（{link['src']} -> {link['dst']}）的 cable 取值 {cable!r} 不认识；"
-                f"可选：{', '.join(capabilities.CABLE_METHODS)}。"
-                "不指定（或留空）表示按铜缆直通线处理"
-            )
+        if cable is not None:
+            reason = capabilities.unsupported_reason(cable)
+            if reason:
+                _fail(f"links[{i}]（{link['src']} -> {link['dst']}）{reason}")
+            if capabilities.normalize_cable(cable) is None:
+                _fail(
+                    f"links[{i}]（{link['src']} -> {link['dst']}）的 cable 取值 "
+                    f"{cable!r} 不认识；可选：{', '.join(capabilities.CABLE_METHODS)}。"
+                    "不指定（或留空）表示按铜缆直通线处理"
+                )
         dce = link.get("dce")
         if dce is not None and dce not in ("src", "dst"):
             _fail(f"links[{i}] 的 dce 只能是 'src' 或 'dst'，实际是 {dce!r}")

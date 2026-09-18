@@ -547,19 +547,8 @@ CABLE_METHODS: dict[str, CableMethod] = {
         ),
         evidence="verified",
     ),
-    # 串口：**没有 CABLE/TYPE**，改用 DCEDEV/DCEPORT 标出哪一端是 DCE。
-    # 官方 58 条，样本结构取自 `01 Networking/DNS/Multilevel_DNS.pkt`。
-    "serial": CableMethod(
-        key="serial",
-        cpt_link_type="eSerial",
-        cpt_cable_type=None,
-        label="串口线（DCE/DTE）",
-        needs=("DCEDEV", "DCEPORT"),
-        electrical=frozenset({"eserial", "esmartserial", "efrserial"}),
-        evidence="verified",
-    ),
-    # 同轴：官方 11 条，样本取自 `01 Networking/Wireless/Bluetooth/bluetooth tethering.pkt`。
-    # 没有 CABLE/TYPE，但**有 FUNCTIONAL**。
+    # 同轴：官方 8.2 格式里有 **2** 条样本（6.1 里 9 条）。
+    # 没有 CABLE/TYPE，但有 FUNCTIONAL。**未在本项目产物里实测过**。
     "coaxial": CableMethod(
         key="coaxial",
         cpt_link_type="eCoaxial",
@@ -567,9 +556,9 @@ CABLE_METHODS: dict[str, CableMethod] = {
         label="同轴电缆",
         needs=(),
         electrical=frozenset({"ecoppercoaxial", "ecoaxial"}),
-        evidence="verified",
+        evidence="unverified_in_82",
     ),
-    # 电话线：官方 2 条，样本取自 `01 Networking/PPPOE/client.server.modem.pppoe.pkt`。
+    # 电话线：官方 8.2 格式里有 **1** 条样本。同样未实测。
     "phone": CableMethod(
         key="phone",
         cpt_link_type="ePhoneLine",
@@ -577,8 +566,48 @@ CABLE_METHODS: dict[str, CableMethod] = {
         label="电话线",
         needs=(),
         electrical=frozenset({"emodem"}),
-        evidence="verified",
+        evidence="unverified_in_82",
     ),
+}
+
+#: **故意不支持**的连接方式 → 不支持的原因（报错信息直接用它）。
+#:
+#: 判据（第十五轮返工后修正）：**不是**"官方有没有这种连接方式"，而是
+#: "这种连接方式在 **8.2 格式**（save-ref-id）里有没有样本"——本项目写的就是 8.2 格式。
+#:
+#: 各介质按格式分开统计（CPT 8.2.2 `saves/` 下 238 个可解密拓扑）：
+#:
+#: ==================  ==================  ==================
+#: LINK/TYPE           8.2(save-ref-id)    6.1(整数索引)
+#: ==================  ==================  ==================
+#: eCopper                          269                 338
+#: eCustomIOLink                     47                  65
+#: eCoaxial                           2                   9
+#: ePhoneLine                         1                   1
+#: eUsb                               1                   1
+#: **eSerial**                  **0**                  58
+#: **eOctal**                   **0**                   8
+#: ==================  ==================  ==================
+#:
+#: 串口有 58 条样本，但**全在 6.1 格式里**。我一度照 6.1 样本的结构拼 8.2 文件，
+#: 结果 CPT 报 "not compatible with this version"（用户两次实测）。
+#: 前两个诊断都错了，因为它们建立在同一个错误前提上：
+#: "官方有这种连接方式 ⇒ 我能写对"。正确的前提是"**这个格式**有样本 ⇒ 我能写对"。
+#:
+#: 所以串口**从 CABLE_METHODS 移除**：模型拿不到它、契约层直接拒绝、提示词写明不支持。
+#: 但构建层的代码路径（`_apply_cable_method` 处理 `DCEDEV`/`DCEPORT`）**保留** ——
+#: 等拿到一份**真实 8.2 格式的串口链路样本**（在 CPT 里连一条串口线并保存），
+#: 就能按真实结构补回来。这与交叉线（有 8.2 样本 → 已支持）、光纤（无样本 → 不做）
+#: 是同一套判据。
+UNSUPPORTED_CABLES: dict[str, str] = {
+    "serial": (
+        "串口线暂不支持：CPT 官方示例里 58 条串口链路**全部是 6.1 格式**，"
+        "而本项目写出的是 8.2 格式，该格式下**一条样本都没有**——照 6.1 拼出来的文件"
+        "会被 CPT 判为不兼容。请改用路由器/交换机的以太口；"
+        "或先在 CPT 里手动连一条串口线并保存，把那个 .pkt 提供给我按真实结构支持"
+    ),
+    "octal": "八爪线（eOctal）暂不支持：CPT 官方 8.2 格式里没有任何样本",
+    "fiber": "光纤暂不支持：CPT 官方 238 个拓扑里没有任何一条 eFiber 链路",
 }
 
 #: 别名 → 规范连接方式。模型可能写中文或英文全称。
@@ -602,17 +631,50 @@ CABLE_ALIASES: dict[str, str] = {
     "phone": "phone",
     "phoneline": "phone",
     "电话线": "phone",
+    # 故意不支持的取值也要有别名，这样 `unsupported_reason()` 能用**用户的原话**
+    # 给出原因，而不是只说一句"不认识"。
+    "octal": "octal",
+    "八爪": "octal",
+    "octalcable": "octal",
+    "fiber": "fiber",
+    "光纤": "fiber",
+    "fibre": "fiber",
 }
 
 
 def normalize_cable(value: str | None) -> str | None:
-    """把写法归一为 :data:`CABLE_METHODS` 的键；不认识返回 `None`。"""
+    """把写法归一为 :data:`CABLE_METHODS` 的键；不认识**或故意不支持**时返回 `None`。
+
+    **故意不给 :data:`UNSUPPORTED_CABLES` 里的取值返回键**——它们没有 8.2 格式样本，
+    写出来会被 CPT 判为不兼容。调用方应先查 :func:`unsupported_reason` 拿到原因，
+    这样报错能说清"是错别字"还是"我们刻意不做"。
+    """
     if not value:
         return None
     key = str(value).strip().lower().replace("_", "-").replace(" ", "")
     if key in CABLE_METHODS:
         return key
-    return CABLE_ALIASES.get(key) or CABLE_ALIASES.get(str(value).strip().lower())
+    resolved = CABLE_ALIASES.get(key) or CABLE_ALIASES.get(str(value).strip().lower())
+    if resolved is not None and resolved in CABLE_METHODS:
+        return resolved
+    return None
+
+
+def unsupported_reason(value: str | None) -> str | None:
+    """该取值是否属于"故意不支持"的连接方式；是则返回原因，否则 `None`。
+
+    与 :func:`normalize_cable` 分开是为了**说清为什么**：串口被拒不是"不认识"，
+    而是"官方 8.2 格式里没有样本，照 6.1 拼出来的文件 CPT 打不开"。
+    这两件事对用户的含义完全不同，报错也不该长一个样。
+    """
+    if not value:
+        return None
+    raw = str(value).strip().lower()
+    key = raw.replace("_", "-").replace(" ", "")
+    for candidate in (key, CABLE_ALIASES.get(key), CABLE_ALIASES.get(raw)):
+        if candidate and candidate in UNSUPPORTED_CABLES:
+            return UNSUPPORTED_CABLES[candidate]
+    return None
 
 
 def cable_vocabulary_for_prompt() -> str:
@@ -636,12 +698,21 @@ def cable_vocabulary_for_prompt() -> str:
 #: 铜缆到底该直通还是交叉，交给**用户/模型显式指定** `links[].cable`；
 #: 不指定就按本项目历轮行为写直通（CPT 的 Auto-Connect 也能连通，不是硬伤）。
 def auto_cable(src_electrical: str, dst_electrical: str) -> str:
-    """按两端端口电气类型推断连接方式（铜缆一律返回 `straight`）。"""
+    """按两端端口电气类型推断连接方式（取不到把握时返回 `straight`）。
+
+    **只自动选"介质本身唯一"的那几类**（同轴、电话线）：
+    铜缆的直通/交叉**刻意排除在自动选择之外**——`.pkt` 里没有 MDI/MDI-X 信息，
+    "PC↔交换机"与"交换机↔交换机"的电气类型完全相同，推断必然出错。
+    铜缆要交叉线就显式写 `"cable": "cross"`。
+
+    串口已移出支持范围（8.2 格式无样本），所以两个串口之间也退回 `straight`，
+    不会产出串口链路。
+    """
     a = (src_electrical or "").strip().lower()
     b = (dst_electrical or "").strip().lower()
     if not a or not b:
         return "straight"
-    for key in ("serial", "coaxial", "phone"):
+    for key in ("coaxial", "phone"):
         method = CABLE_METHODS[key]
         if a in method.electrical and b in method.electrical:
             return key
