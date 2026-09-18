@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-586-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-596-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -337,7 +337,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # compat fixture: synthetic topology in a real encrypted .pkt
-├── tests/                         # 586 tests
+├── tests/                         # 596 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -409,7 +409,7 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 586 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 596 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 

@@ -96,9 +96,29 @@ class TestGenerateTopologySpec(unittest.TestCase):
         self.assertTrue(any("GHOST" in w for w in spec["warnings"]))
 
     def test_unsupported_type_raises(self):
-        bad = self.GOOD.replace('"type": "switch"', '"type": "firewall"')
+        """未纳入的设备类型必须明确报错，而不是静默生成一台奇怪设备。
+
+        第十四轮把设备类别扩到 10 类，`firewall` 已属支持范围（原用例正是拿它当
+        "不支持"的例子），所以换成仍然不支持的类型：`cloud`（CPT 里只有同轴/电话口，
+        骨架的电缆模板接不上）。
+        """
+        bad = self.GOOD.replace('"type": "switch"', '"type": "cloud"')
         with _fake(bad), self.assertRaises(RuntimeError):
             nlp_parser.generate_topology_spec("测试")
+
+    def test_newly_supported_types_pass_the_offline_parser(self):
+        """第十四轮纳入的 6 个新类别，离线解析路径也要放行。
+
+        缺陷现场：这里的白名单原先写死 `switch/router/pc/server` 四个字面量，
+        新增类别后 `type="firewall"` 会被判成"不受支持"、**整份 spec 生成失败**。
+        现在改用 `capabilities.device_class` 判定，与提示词/构建层同一份真源。
+        """
+        for dtype in ("firewall", "wlc", "ap", "wireless_router", "hub", "repeater"):
+            with self.subTest(device_type=dtype):
+                ok = self.GOOD.replace('"type": "switch"', f'"type": "{dtype}"')
+                with _fake(ok):
+                    spec = nlp_parser.generate_topology_spec("测试")
+                self.assertTrue(spec["devices"], f"{dtype} 被离线解析器拒了")
 
     def test_invalid_json_raises(self):
         with _fake("不是JSON"), self.assertRaises(RuntimeError):

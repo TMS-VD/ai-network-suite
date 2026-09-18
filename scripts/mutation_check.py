@@ -435,6 +435,31 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         "    if False:",
         ["tests/test_cable_methods.py"],
     ),
+    # --- 第十五轮之二：端口必须真实存在（用户报"文件打不开"的那个缺陷）---
+    # 这三条都来自一次**真实事故**，不是形式化覆盖率：
+    # 给 2811（只有 2 个 FastEthernet）写链路 Serial0/0/0，产物引用了不存在的端口，
+    # CPT 报 "not compatible with this version"、画布空白。用户实测发现。
+    (
+        "L1 去掉产物层的'端口必须存在'守卫",
+        "src/ai_network_suite/topology_builder.py",
+        "bad_ports = _find_links_to_missing_ports(devices, links)",
+        "bad_ports = []",
+        ["tests/test_cable_methods.py"],
+    ),
+    (
+        "L2 守卫比对失效（归一化后不比大小写）",
+        "src/ai_network_suite/topology_builder.py",
+        "            if not any(spec_contract.normalize_port(r).lower() == want for r in real):",
+        "            if not any(spec_contract.normalize_port(r) == want for r in real):",
+        ["tests/test_cable_methods.py"],
+    ),
+    (
+        "L3 _fix_port 退回同族端口的策略失效（串口被换掉族）",
+        "src/ai_network_suite/nlp_parser.py",
+        "        if same_family:",
+        "        if False:",
+        ["tests/test_cable_methods.py"],
+    ),
 ]
 
 

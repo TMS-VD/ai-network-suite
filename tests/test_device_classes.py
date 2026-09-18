@@ -234,6 +234,33 @@ class TestDeviceClassClassification(unittest.TestCase):
             with self.subTest(device_type=dtype):
                 self.assertIsNone(capabilities.classify(dtype))
 
+    def test_classify_is_idempotent_on_its_own_output(self):
+        """`classify(classify(t))` 必须等于 `classify(t)`。
+
+        第十五轮的真实缺陷：类别表里只登记了 CPT 的写法（`accesspoint`、
+        `wirelesslancontroller`），没有登记**我们自己的类别名** `ap`/`wlc`，
+        于是 `classify("ap")` 返回 `None`。后果不只是"不好看"——`nlp_parser` 的
+        离线解析路径直接拿 **spec 的 `type` 字段**（提示词教模型写的就是 `ap`/`wlc`）
+        来校验，于是 `type="ap"` 被判成"不受支持"、**整份 spec 生成失败**。
+
+        为什么之前没被发现：第十四轮的用例只传 CPT 类型名，从没传过规范类别名。
+        不幂等的归一函数是个通用的坑，所以立一条通用断言。
+        """
+        for key in capabilities.DEVICE_CLASSES:
+            with self.subTest(cls=key):
+                self.assertEqual(capabilities.classify(key), key)
+        # CPT 侧写法同样要收敛到同一个类别
+        for cpt_type, want in (
+            ("AccessPoint", "ap"),
+            ("LightWeightAccessPoint", "ap"),
+            ("WirelessLanController", "wlc"),
+            ("MultiLayerSwitch", "switch"),
+            ("ASA", "firewall"),
+            ("SecurityAppliance", "firewall"),
+        ):
+            with self.subTest(cpt_type=cpt_type):
+                self.assertEqual(capabilities.classify(cpt_type), want)
+
     def test_power_distribution_device_is_not_configurable(self):
         self.assertFalse(topology_reader._category("Power Distribution Device") == "pc")
         self.assertEqual(topology_reader._category("Power Distribution Device"), "other")

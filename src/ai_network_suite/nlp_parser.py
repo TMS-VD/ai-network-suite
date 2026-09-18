@@ -1227,7 +1227,30 @@ def _fix_port(device_type: str, port: str, model: str | None = None) -> tuple[st
             if any(x.lower() == cand.lower() for x in real):
                 return cand, f"端口 {port} 超出范围，已修正为 {cand}"
             return fallback, f"端口 {port} 在该型号上不存在，已修正为 {fallback}"
-        return fallback, f"端口 {port} 在该型号（{model}）上不存在，已修正为 {fallback}"
+        # **有模板但端口不在模板里**：必须替换成真实存在的口，绝不能原样放过。
+        #
+        # 第十五轮实测的严重缺陷（用户报"文件打不开"）：给 2811（模板里**只有 2 个
+        # FastEthernet、没有串口**）写链路 `Serial0/0/0`，`real` 非空、循环没命中，
+        # 于是直接 `return fallback, ...` —— 而 `fallback` 是 `default_port_for()`，
+        # 它返回的又是**被请求的那个串口名**（因为串口语法合法）。结果链路指向一个
+        # **根本不存在的端口**，CPT 直接报 "not compatible with this version"、
+        # 画布空白。教训：`fallback` 在"型号已知"时不是安全值，它可能就是错的入参本身。
+        #
+        # 修正策略**按端口族**：优先换成本型号里**同族**的真实端口（要串口就给串口），
+        # 没有同族才退到第一个真实端口。这样"串口写错编号"能被救回来，
+        # 而"这台设备压根没有串口"才降级——两种情况都要给出看得懂的告警。
+        family_m = re.match(r"^([A-Za-z]+)", port)
+        family_want = (family_m.group(1) if family_m else "").lower()
+        same_family = [x for x in real if x.lower().startswith(family_want)] if family_want else []
+        if same_family:
+            return (
+                same_family[0],
+                f"端口 {port} 在该型号（{model}）上不存在，已改用同族的 {same_family[0]}",
+            )
+        return (
+            fallback,
+            f"端口 {port} 在该型号（{model}）上不存在（该型号没有此类端口），已改用 {fallback}",
+        )
     # 型号/模板取不到：退回按类型判命名。
     # 兜底正则的上界就是该类别的 `fallback_max`，因此还要再夹一次整数——
     # `Fa0/99` 在这里会被夹到 `/24`，而不是因为"看起来像端口"就原样写进 `.pkt`
@@ -1321,12 +1344,16 @@ def generate_topology_spec(
         for d in devices
     }
     for i, (n, t) in enumerate(type_of.items()):
-        if t not in ("switch", "router", "pc", "server"):
+        # 第十四轮把设备类别扩到 10 类，这里的白名单也要跟上——否则离线解析路径下
+        # `type="firewall"` 会被判成"不受支持"而整份 spec 生成失败。
+        # 用 `capabilities.device_class` 判定，与提示词/构建层同一份真源。
+        if capabilities.device_class(t) is None:
             raise RuntimeError(
-                f"devices[{i}].type={t!r} 不受支持（设备 {n}；仅 switch/router/pc/server）"
+                f"devices[{i}].type={t!r} 不受支持（设备 {n}；可选："
+                f"{'/'.join(capabilities.DEVICE_CLASSES)}）"
             )
 
-    clean_links: list[dict[str, str]] = []
+    clean_links: list[dict[str, Any]] = []
     for link in links:
         src, dst = link.get("src", "").strip(), link.get("dst", "").strip()
         if src not in type_of or dst not in type_of:
@@ -1338,8 +1365,26 @@ def generate_topology_spec(
             warnings.append(f"{src}: {w1}")
         if w2:
             warnings.append(f"{dst}: {w2}")
-        clean_links.append({"src": src, "src_port": src_port, "dst": dst, "dst_port": dst_port})
-
+        # **第十五轮修的缺陷**：原实现只写回 4 个字段，把 `cable`/`dce` 悄悄丢掉了。
+        # 后果很隐蔽：模型按提示词写了 `"cable": "cross"`，经本函数后变成直通线，
+        # 用户看到的是"我要的交叉线没生效"，而且**没有任何告警**。
+        clean: dict[str, Any] = {
+            "src": src,
+            "src_port": src_port,
+            "dst": dst,
+            "dst_port": dst_port,
+        }
+        cable = capabilities.normalize_cable(link.get("cable"))
+        if cable:
+            clean["cable"] = cable
+        elif link.get("cable"):
+            warnings.append(
+                f"{src} -> {dst}: 连接方式 {link.get('cable')!r} 不认识，已按铜缆直通线处理"
+                f"（可选：{'/'.join(capabilities.CABLE_METHODS)}）"
+            )
+        if link.get("dce") in ("src", "dst"):
+            clean["dce"] = link["dce"]
+        clean_links.append(clean)
     # **归一化 type 后再返回**（第三轮复核 A5）：校验层用 ``strip().lower()`` 判定，
     # 但原实现把**原始** devices 原样返回，于是 ``type="Switch"``/``" pc"`` 一路传到
     # 下游 —— ``has_template`` 按原文查模板表失败 → 设备被"缺少模板"静默丢弃，

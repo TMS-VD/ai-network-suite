@@ -605,6 +605,47 @@ def _estimate_cable_length(
     return min(100.0, max(1.0, distance / 10.0))
 
 
+def _find_links_to_missing_ports(
+    devices: list[dict[str, Any]], links: list[dict[str, Any]]
+) -> list[str]:
+    """找出"引用了我方模板里不存在的端口"的链路，返回可读描述。
+
+    只在**型号已知且模板能给出端口清单**时判定（`nlp_parser.template_ports`）；
+    型号缺失/模板缺失时返回空——那种情况没有事实依据，不能凭语法猜。
+
+    为什么要单独一个函数：`build_topology_xml` 里要就地给出定位信息
+    （哪条链路、哪台设备、哪个端口），逻辑塞在主流程里会淹没它。
+    """
+    from . import nlp_parser  # 延迟导入：避免与解析层形成导入环
+
+    by_name: dict[str, dict[str, Any]] = {}
+    for entry in devices:
+        by_name[str(entry.get("name", "")).strip()] = entry
+
+    probs: list[str] = []
+    for link in links:
+        for side in ("src", "dst"):
+            dev = by_name.get(str(link.get(side, "")).strip())
+            if dev is None:
+                continue  # 引用不存在的设备由别处的校验负责
+            port = str(link.get(f"{side}_port", "") or "").strip()
+            if not port:
+                continue
+            model = dev.get("model")
+            if not model:
+                continue
+            real = nlp_parser.template_ports(str(dev.get("type", "")), str(model))
+            if not real:
+                continue
+            want = spec_contract.normalize_port(port).lower()
+            if not any(spec_contract.normalize_port(r).lower() == want for r in real):
+                probs.append(
+                    f"{dev.get('name')}（{model}）的 {port}"
+                    f"（该型号可用：{'、'.join(real[:6])}{' …' if len(real) > 6 else ''}）"
+                )
+    return probs
+
+
 def build_topology_xml(
     spec: dict[str, Any],
     skeleton_root: ET.Element,
@@ -639,6 +680,23 @@ def build_topology_xml(
             raise ValueError(
                 f"暂不支持设备类型 {d.get('type')!r}（支持: {', '.join(SUPPORTED_TYPES)}）"
             )
+
+    # 端口必须真实存在（第十五轮加，来自一次真实事故）。
+    #
+    # 事故：给 2811（模板里只有 2 个 FastEthernet）写链路 `Serial0/0/0`，链路指向一个
+    # **不存在的端口**，CPT 打开时直接报 "not compatible with this version"、画布空白。
+    # 上游 `_fix_port` 本该拦住，但它的"兜底值"恰好就是被请求的那个名字（串口语法合法），
+    # 于是错误原样流过整条管线，直到用户在 CPT 里才发现。
+    #
+    # 为什么放在这里而不是只修 `_fix_port`：这是**产物层**的守卫。只要产物不引用不存在的
+    # 端口，CPT 就不会因此打不开——无论错误从哪条路径（LLM、手写 spec、离线解析器）进来。
+    bad_ports = _find_links_to_missing_ports(devices, links)
+    if bad_ports:
+        raise ValueError(
+            "链路引用了设备上不存在的端口（会让 CPT 打不开该文件）: "
+            + "；".join(bad_ports)
+            + "。请改用该型号真实拥有的端口（可用型号可从提示词清单里查）"
+        )
 
     # 重建 DEVICES：先为每个目标设备克隆模板（此时骨架设备还在），再清空重建
     devices_el = skeleton_root.find(".//DEVICES")

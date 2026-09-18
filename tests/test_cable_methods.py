@@ -22,7 +22,7 @@ from __future__ import annotations
 import unittest
 from typing import ClassVar
 
-from ai_network_suite import capabilities, spec_contract
+from ai_network_suite import capabilities, nlp_parser, spec_contract
 from ai_network_suite import topology_builder as tb
 from ai_network_suite.pkt_crypto import decrypt_pkt_bytes
 from ai_network_suite.topology_reader import parse_topology_xml
@@ -145,15 +145,17 @@ class TestCableIsWrittenToPkt(unittest.TestCase):
         """串口：外层变 `eSerial`，且**不写** `CABLE/TYPE`，改带 DCE 字段。"""
         spec = {
             "devices": [
-                {"name": "R1", "type": "router", "model": "2811"},
-                {"name": "R2", "type": "router", "model": "2811"},
+                # 串口必须用**真正带串口**的型号：2811 模板里没有串口，
+                # 用它写串口链路会被产物层守卫拦下（第十五轮真实事故）。
+                {"name": "R1", "type": "router", "model": "1841"},
+                {"name": "R2", "type": "router", "model": "1841"},
             ],
             "links": [
                 {
                     "src": "R1",
-                    "src_port": "Serial0/0/0",
+                    "src_port": "Serial0/0",
                     "dst": "R2",
-                    "dst_port": "Serial0/0/0",
+                    "dst_port": "Serial0/0",
                     "cable": "serial",
                     "dce": "src",
                 }
@@ -164,20 +166,20 @@ class TestCableIsWrittenToPkt(unittest.TestCase):
         self.assertNotIn("eStraightThrough", text)
         self.assertNotIn("eCrossOver", text)
         self.assertIn("<DCEDEV>", text)
-        self.assertIn("<DCEPORT>Serial0/0/0</DCEPORT>", text)
+        self.assertIn("<DCEPORT>Serial0/0</DCEPORT>", text)
 
     def test_dce_can_be_put_on_the_other_end(self):
         spec = {
             "devices": [
-                {"name": "R1", "type": "router", "model": "2811"},
-                {"name": "R2", "type": "router", "model": "2811"},
+                {"name": "R1", "type": "router", "model": "1841"},
+                {"name": "R2", "type": "router", "model": "1841"},
             ],
             "links": [
                 {
                     "src": "R1",
-                    "src_port": "Serial0/0/0",
+                    "src_port": "Serial0/0",
                     "dst": "R2",
-                    "dst_port": "Serial0/0/0",
+                    "dst_port": "Serial0/0",
                     "cable": "serial",
                     "dce": "dst",
                 }
@@ -279,6 +281,166 @@ class TestBackwardCompatibility(unittest.TestCase):
         text = _build_xml(spec)
         self.assertIn("<TYPE>eCopper</TYPE>", text)
         self.assertIn("<TYPE>eStraightThrough</TYPE>", text)
+
+
+class TestPortMustExistOnTheModel(unittest.TestCase):
+    """**第十五轮真实事故的回归用例**：链路引用了型号上不存在的端口。
+
+    事故现场：给 `2811`（模板里**只有 2 个 FastEthernet、没有任何串口**）写链路
+    `Serial0/0/0`。上游 `_fix_port` 本该拦住，但它的"兜底值"
+    （`default_port_for`）恰好**就是被请求的那个名字**（串口语法合法），于是错误
+    原样流过整条管线；产物里的链路指向一个不存在的端口，**CPT 打开时报
+    "not compatible with this version" 并显示空白画布**。
+
+    两条防线都要钉住：
+      * `_fix_port`：型号已知时，端口不存在就必须换成真实端口（**优先同族**）；
+      * `build_pkt`：产物层的守卫，任何来源的错误 spec 都不许写出坏文件。
+    """
+
+    def test_fix_port_replaces_a_port_the_model_does_not_have(self):
+        port, note = nlp_parser._fix_port("router", "Serial0/0/0", "2811")
+        self.assertNotEqual(port, "Serial0/0/0", "2811 没有串口，不许原样放过")
+        self.assertIn(port, nlp_parser.template_ports("router", "2811"))
+        self.assertIsNotNone(note)
+
+    def test_fix_port_keeps_the_interface_family_when_it_exists(self):
+        """1841 有串口：写错编号应当换成**同族**的串口，而不是退成 FastEthernet。
+
+        这里连**告警文案**一起钉住，原因是踩过一次：变异把"退回同族"那条分支关掉后，
+        `fallback`（`default_port_for` → 模板第一个可用口）**恰好也是 `Serial0/0`**，
+        于是端口值不变、只查端口的断言照样通过——变异存活。
+        两种路径的差别体现在告警上：
+          * 同族修正：「…上不存在，已改用同族的 Serial0/0」
+          * 退到兜底：「…上不存在（该型号没有此类端口），已改用 Serial0/0」
+        后者是**错的说法**（1841 明明有串口）。所以文案也是行为的一部分。
+        """
+        port, note = nlp_parser._fix_port("router", "Serial0/0/0", "1841")
+        self.assertTrue(port.lower().startswith("serial"), f"退化了：{port}")
+        self.assertIn(port, nlp_parser.template_ports("router", "1841"))
+        self.assertIsNotNone(note)
+        assert note is not None
+        self.assertIn("同族", note, f"走的不是同族修正路径：{note!r}")
+        self.assertNotIn("没有此类端口", note, f"误报成'该型号没有此类端口'：{note!r}")
+
+    def test_fix_port_falls_back_when_the_model_truly_lacks_the_family(self):
+        """反面：2811 真的没有串口，这时才允许走"没有此类端口"的兜底说法。"""
+        port, note = nlp_parser._fix_port("router", "Serial0/0/0", "2811")
+        self.assertEqual(port, "FastEthernet0/0")
+        assert note is not None
+        self.assertIn("没有此类端口", note)
+
+    def test_build_refuses_a_link_to_a_missing_port(self):
+        spec = {
+            "devices": [
+                {"name": "R1", "type": "router", "model": "2811"},
+                {"name": "R2", "type": "router", "model": "2811"},
+            ],
+            "links": [
+                {
+                    "src": "R1",
+                    "src_port": "Serial0/0/0",
+                    "dst": "R2",
+                    "dst_port": "Serial0/0/0",
+                }
+            ],
+        }
+        with self.assertRaises(ValueError) as ctx:
+            tb.build_pkt(spec, str(SKELETON))
+        msg = str(ctx.exception)
+        self.assertIn("不存在的端口", msg)
+        self.assertIn("Serial0/0/0", msg)
+        self.assertIn("FastEthernet0/0", msg, "报错要列出该型号真实可用的端口")
+
+    def test_build_still_accepts_ports_that_do_exist(self):
+        """守卫不能误伤正常链路（型号已知、端口真实）。"""
+        for model, port in (
+            ("2960-24TT", "FastEthernet0/1"),
+            ("1841", "Serial0/0"),
+            ("1841", "FastEthernet0/0"),
+            ("2811", "FastEthernet0/0"),
+        ):
+            with self.subTest(model=model, port=port):
+                dtype = "switch" if model.startswith("29") else "router"
+                spec = {
+                    "devices": [
+                        {"name": "A", "type": dtype, "model": model},
+                        {"name": "B", "type": dtype, "model": model},
+                    ],
+                    "links": [
+                        {
+                            "src": "A",
+                            "src_port": port,
+                            "dst": "B",
+                            "dst_port": port,
+                        }
+                    ],
+                }
+                self.assertTrue(tb.build_pkt(spec, str(SKELETON)))
+
+    def test_build_does_not_second_guess_when_the_model_is_unknown(self):
+        """型号缺失时没有事实依据，守卫必须放行（不能凭语法猜）。"""
+        spec = {
+            "devices": [
+                {"name": "A", "type": "router"},
+                {"name": "B", "type": "router"},
+            ],
+            "links": [
+                {
+                    "src": "A",
+                    "src_port": "FastEthernet0/0",
+                    "dst": "B",
+                    "dst_port": "FastEthernet0/0",
+                }
+            ],
+        }
+        self.assertTrue(tb.build_pkt(spec, str(SKELETON)))
+
+
+class TestCableSurvivesTheParsingLayer(unittest.TestCase):
+    """连接方式不能被**解析层**悄悄丢掉（第十五轮修的第二处缺陷）。
+
+    缺陷现场：离线解析路径重建每条链路时只写回 `src/src_port/dst/dst_port` 四个字段，
+    于是模型按提示词写的 `"cable": "cross"` 被无声丢弃，产物退回铜缆直通——
+    用户看到的是"我要的交叉线没生效"，而且**一条告警都没有**。
+    这类"静默降级"比直接报错难查得多，所以单独立一条用例。
+    """
+
+    def test_normalize_cable_converges_aliases(self):
+        """写进 spec 的 `cable` 必须是规范键（中英文别名收敛到同一套键）。"""
+        for raw, want in (
+            ("cross", "cross"),
+            ("交叉线", "cross"),
+            ("StraightThrough", "straight"),
+            ("串口", "serial"),
+            ("同轴", "coaxial"),
+            ("电话线", "phone"),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(capabilities.normalize_cable(raw), want)
+
+    def test_reader_still_resolves_links_written_with_a_cable(self):
+        """带 `cable` 写出的链路，读回时端点与端口都对得上（不是只写了类型）。"""
+        spec = {
+            "devices": [
+                {"name": "A", "type": "switch", "model": "2960-24TT"},
+                {"name": "B", "type": "switch", "model": "2960-24TT"},
+            ],
+            "links": [
+                {
+                    "src": "A",
+                    "src_port": "FastEthernet0/1",
+                    "dst": "B",
+                    "dst_port": "FastEthernet0/1",
+                    "cable": "cross",
+                }
+            ],
+        }
+        data = parse_topology_xml(_build_xml(spec))
+        self.assertEqual(len(data["links"]), 1)
+        link = data["links"][0]
+        by_idx = {d["index"]: d for d in data["devices"]}
+        self.assertEqual(by_idx[link["src"]["device"]]["name"], "A")
+        self.assertEqual(link["src"]["port"], "FastEthernet0/1")
 
 
 if __name__ == "__main__":

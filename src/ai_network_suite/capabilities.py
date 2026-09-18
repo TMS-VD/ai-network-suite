@@ -283,24 +283,32 @@ GLOBAL_INDEX_CLASSES: frozenset[str] = frozenset({"switch"})
 #:
 #: 键是**归一化**后的写法（小写、去掉 `-`/`_`/空格），这样 `MultiLayerSwitch`、
 #: `multilayer_switch`、`multilayer-switch` 都命中同一条。
+#:
+#: 第十五轮补：**规范类别名自身也要在这里登记**（`ap`/`wlc` 等）。
+#: 缺陷现场：`classify("ap")` 返回 `None`——因为表里只有 CPT 的写法
+#: `accesspoint`/`wirelesslancontroller`，没有我们自己的类别名。后果是
+#: "把 `classify` 的输出再喂回 `classify`"会失败，而 `nlp_parser` 的离线解析路径
+#: 正是直接拿 **spec 的 `type` 字段**（提示词教模型写的就是 `ap`/`wlc`）来判定的，
+#: 于是 `type="ap"` 被判成"不受支持"、整份 spec 生成失败。
+#: 一条自洽性要求：**`classify(classify(t))` 必须等于 `classify(t)`**（幂等）。
 DEVICE_CLASS: dict[str, str] = {
-    # 传统四类
+    # 规范类别名自身（保证 classify 幂等）
     "switch": "switch",
-    "multilayerswitch": "switch",
-    "l3switch": "switch",
     "router": "router",
+    "firewall": "firewall",
+    "wlc": "wlc",
+    "ap": "ap",
+    "wireless_router": "wireless_router",
+    "hub": "hub",
+    "repeater": "repeater",
     "pc": "pc",
     "server": "server",
-    # 第十四轮：防火墙
+    # 第十四轮：CPT 实际写法
+    "multilayerswitch": "switch",
+    "l3switch": "switch",
     "asa": "firewall",
-    "firewall": "firewall",
-    # Meraki 的 `SecurityAppliance`（MX65W 等）就是防火墙/安全网关：
-    # 10 个千兆口 + 1 个无线口，真机跑的是安全网关镜像。第十四轮实测：
-    # 漏登记它会让类别兜底成 `pc`，于是 10 个千兆口全部推导成同名
-    # `GigabitEthernet0`（`{prefix}0` 命名式没有 `{n}`，编号被丢掉）。
     "securityappliance": "firewall",
     "merakiserver": "server",
-    # 第十四轮：无线
     "accesspoint": "ap",
     "lightweightaccesspoint": "ap",
     "wirelessenddevice": "ap",
@@ -309,9 +317,6 @@ DEVICE_CLASS: dict[str, str] = {
     "wirelessrouter": "wireless_router",
     "wirelessrouternewgeneration": "wireless_router",
     "homegateway": "wireless_router",
-    # 第十四轮：哑设备
-    "hub": "hub",
-    "repeater": "repeater",
     "bridge": "repeater",
     "sniffer": "repeater",
     # 未纳入本轮的设备（保留在表里是为了"已知但不支持"与"完全不认识"可区分，
