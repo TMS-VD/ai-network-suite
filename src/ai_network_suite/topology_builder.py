@@ -462,6 +462,62 @@ def _clone_device(
     return dev
 
 
+def _apply_cable_method(
+    link: ET.Element,
+    method: capabilities.CableMethod,
+    src_ref: str,
+    src_port: str,
+    dst_ref: str,
+    dst_port: str,
+    dce: str | None,
+) -> None:
+    """把克隆来的铜缆 LINK 改写成目标介质的结构。
+
+    这一步的每个判断都有官方数据支撑（统计见 `capabilities.CABLE_METHODS` 上方注释）：
+
+    * ``LINK/TYPE`` **必须**跟着介质改（`eCopper`/`eSerial`/`eCoaxial`/`ePhoneLine`）；
+    * ``CABLE/TYPE`` **只有铜缆以太网才写** —— 官方 800 条链路里，串口/同轴/电话线/
+      USB/IoT 自定义线**一条都没有**这个元素（它们各只有一种物理线，无需区分）。
+      所以这里对非铜缆介质是**删除**该元素，而不是改成别的枚举值；
+    * 串口用 ``DCEDEV``/``DCEPORT`` 标出哪一端是 DCE，且**必须**指向真实的
+      save-ref-id 与端口名（官方样本 `Multilevel_DNS.pkt` 里就是这样）。
+
+    Args:
+        dce: 串口时哪一端是 DCE，``"src"`` / ``"dst"``；其余介质忽略。
+    """
+    # 外层介质类型
+    type_el = link.find("TYPE")
+    if type_el is None:
+        type_el = ET.Element("TYPE")
+        link.insert(0, type_el)
+    type_el.text = method.cpt_link_type
+
+    cable = link.find("CABLE")
+    if cable is None:
+        raise ValueError("LINK 模板缺少 CABLE")
+
+    # CABLE/TYPE：铜缆写枚举值，其余介质**不要这个元素**
+    existing = cable.find("TYPE")
+    if method.cpt_cable_type:
+        if existing is None:
+            existing = ET.SubElement(cable, "TYPE")
+        existing.text = method.cpt_cable_type
+    elif existing is not None:
+        cable.remove(existing)
+
+    # 串口：DCE 端
+    for tag in ("DCEDEV", "DCEPORT"):
+        el = cable.find(tag)
+        if el is not None:
+            cable.remove(el)
+    if "DCEDEV" in method.needs:
+        # 默认把 WAN 侧（src）当 DCE —— 串口链路必须有一端是 DCE，
+        # 否则 CPT 无法确定时钟来源。
+        choose_src = dce != "dst"
+        ET.SubElement(cable, "DCEDEV").text = src_ref if choose_src else dst_ref
+        ET.SubElement(cable, "DCEPORT").text = src_port if choose_src else dst_port
+
+
 def _make_link(
     template: ET.Element,
     src_ref: str,
@@ -470,29 +526,35 @@ def _make_link(
     dst_port: str,
     color: str | None = None,
     length: float | None = None,
+    cable: str | None = None,
+    dce: str | None = None,
 ) -> ET.Element:
     """克隆真实 LINK 模板（保留完整 CABLE 结构），改写端点，重新生成地址字段。
 
     Args:
         color: ``GEO_VIEW_COLOR`` 色值（按链路语义着色，纯显示属性）。
         length: ``LENGTH`` 值。未传时保留模板值。
+        cable: 连接方式（:data:`ai_network_suite.capabilities.CABLE_METHODS` 的键）。
+            未传或无法识别时保持模板原样（即铜缆直通），**不引入任何行为变化**。
+        dce: 串口链路哪一端是 DCE（``"src"``/``"dst"``）；默认 `src`。
 
-    关于**电缆类型**：本函数刻意不改写 ``CABLE/TYPE``。真实 CPT 8.2 骨架文件中
-    只出现过 ``eStraightThrough`` 一个取值，``eCrossOver`` 未经实证；凭空写入一个
-    未验证的枚举值可能导致 CPT 打开失败（CON-01/CON-05/CON-06）。因此"路由器↔
-    路由器应为交叉线"这一改进被**显式记录为待 CPT 实测后再启用**，而不是靠猜测。
+    关于**电缆类型**（第十四轮更新）：原先本函数刻意不改写 ``CABLE/TYPE``，理由
+    "只有 `eStraightThrough` 经实证"。这个理由现在**部分过时**了——CPT 官方
+    `saves/` 里 238 个拓扑有 144 条 `eCrossOver`、58 条 `eSerial`，实证已经拿到。
+    因此现在按 :func:`_apply_cable_method` 支持多种介质；但**默认行为不变**
+    （不传 `cable` 就是骨架那一条直通线），避免影响已交付结果。
     """
     link = copy.deepcopy(template)
-    cable = link.find("CABLE")
-    if cable is None:
+    cable_el = link.find("CABLE")
+    if cable_el is None:
         raise ValueError("LINK 模板缺少 CABLE")
-    from_el = cable.find("FROM")
-    to_el = cable.find("TO")
+    from_el = cable_el.find("FROM")
+    to_el = cable_el.find("TO")
     if from_el is None or to_el is None:
         raise ValueError("LINK 模板的 CABLE 缺少 FROM/TO 端点")
     from_el.text = f"save-ref-id:{src_ref}"
     to_el.text = f"save-ref-id:{dst_ref}"
-    ports = cable.findall("PORT")
+    ports = cable_el.findall("PORT")
     if len(ports) >= 2:
         ports[0].text = src_port
         ports[1].text = dst_port
@@ -502,19 +564,24 @@ def _make_link(
         "FROM_PORT_MEM_ADDR",
         "TO_PORT_MEM_ADDR",
     ):
-        el = cable.find(tag)
+        el = cable_el.find(tag)
         if el is not None:
             el.text = str(_next_addr())
     if color:
-        el = cable.find("GEO_VIEW_COLOR")
+        el = cable_el.find("GEO_VIEW_COLOR")
         if el is None:
-            el = ET.SubElement(cable, "GEO_VIEW_COLOR")
+            el = ET.SubElement(cable_el, "GEO_VIEW_COLOR")
         el.text = color
     if length is not None:
-        el = cable.find("LENGTH")
+        el = cable_el.find("LENGTH")
         if el is None:
-            el = ET.SubElement(cable, "LENGTH")
+            el = ET.SubElement(cable_el, "LENGTH")
         el.text = f"{length:.4f}".rstrip("0").rstrip(".")
+
+    if cable:
+        method = capabilities.CABLE_METHODS.get(capabilities.normalize_cable(cable) or "")
+        if method is not None:
+            _apply_cable_method(link, method, src_ref, src_port, dst_ref, dst_port, dce)
     return link
 
 
@@ -667,6 +734,10 @@ def build_topology_xml(
                     role_of.get(src, roles.Role.OTHER), role_of.get(dst, roles.Role.OTHER)
                 ),
                 length=_estimate_cable_length(positions.get(src), positions.get(dst)),
+                # 连接方式：spec 里给了就用，没给就保持骨架原样（铜缆直通）。
+                # 这保证"旧 spec 的产物字节不变"，不引入回归。
+                cable=link.get("cable"),
+                dce=link.get("dce"),
             )
         )
     for link_el in links_el.findall("LINK"):

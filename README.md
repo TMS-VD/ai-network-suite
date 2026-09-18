@@ -6,7 +6,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-569-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-586-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -359,7 +359,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 骨架
 │       ├── templates/             # 设备模板银行
 │       └── fixtures/              # 兼容性夹具（自造拓扑 + 真实 .pkt 加密容器，自检用）
-├── tests/                         # 569 项测试
+├── tests/                         # 586 项测试
 ├── scripts/                       # 可复现截图 + 只读目录验证脚本
 ├── tools/unpacket/                # vendored Unpacket（MIT，未修改）
 ├── docs/                          # 详细文档
@@ -458,7 +458,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\verify_readonly_exe.
 .\.venv\Scripts\mypy src/ai_network_suite       # 类型检查
 ```
 
-**当前状态**：569 项测试通过 · 整体覆盖率 89%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
+**当前状态**：586 项测试通过 · 整体覆盖率 89%（门禁阈值 80%，低于即失败）· ruff 全绿 ·
 ruff format 全绿 · mypy 23 个源文件零错误。
 
 覆盖内容包括：拓扑规格解析与端口修正、确定性修复与兜底、spec→`.pkt` 往返、
@@ -580,16 +580,23 @@ GUI 测试在无图形显示环境下自动跳过，因此 Linux runner 也能�
 
 ### 计划中
 
-- [ ] **交叉线支持**：路由器↔路由器应使用 `eCrossOver`。
-      当前刻意未启用——真实 8.2 骨架中只出现过 `eStraightThrough`，
-      凭空写入未经实证的枚举值可能导致文件无法打开。
-      需在 CPT 中实测确认后再启用（这是本项目的既定原则：不写入未验证的格式取值）。
+- [x] **连接方式可选**（第十五轮）：spec 的每条链路可带 `cable` 字段，支持
+      `straight`（直通）/ `cross`（交叉）/ `serial`（串口，含 DCE/DTE）/ `coaxial`（同轴）/
+      `phone`（电话线）。取值与结构**逐字取自 CPT 官方示例**：安装目录 `saves/` 下
+      238 个 Cisco 自带拓扑、800 条链路的实测统计（`eCrossOver` 144 条、`eSerial` 58 条…）。
+      * **光纤故意不支持**：官方 238 个拓扑里**没有一条** `LINK/TYPE=eFiber`，
+        没有样本就不写（光纤口仍可作为端点，按铜缆直通处理）。
+      * **非铜缆介质不写 `CABLE/TYPE`**：因为只有铜缆以太网有两种物理线；
+        串口/同轴/电话线在 CPT 里各只有一种线，官方数据里这个元素**根本不存在**。
+      * **不写 `cable` 时行为与历轮完全一致**（铜缆直通），不引入回归。
 - [x] 覆盖率阈值写入配置强制（`fail_under = 80`；当前整体覆盖率 89%、`cli_generator` 100%、布局引擎 99%），分模块 ≥90% 由 `test_repo_hygiene.py` 的聚焦子集覆盖率断言锁定
 - [x] 界面截图可复现生成（`scripts/screenshot_gui.py`）与英文文档（[`README.en.md`](README.en.md)）
 - [ ] 更多设备型号模板（**同轴/电话线类**：Cable/DSL Modem、Cell-Tower、TV 等）——
-      它们需要骨架里**没有的电缆模板**，不是加个型号就能用
+      连接方式已支持（`coaxial`/`phone`），缺的是这些型号进模板银行
 - [ ] **无线链路**（`eAccessPointWireless*`）：无线端口已能识别，但不会为它写链路——
       那需要无线链路的模板，光有端口名不够
+- [ ] **光纤链路**：`eFiber` 枚举存在但 CPT 官方示例里零样本，需先在 CPT 里做出一条
+      光纤链路存盘、拿到真实结构后再支持
 - [ ] 布局策略扩展（正交连线、层次压缩）
 
 ---

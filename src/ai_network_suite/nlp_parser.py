@@ -927,7 +927,7 @@ def _port_scheme_text() -> str:
 TOPO_GEN_SYSTEM_PROMPT = """你是一名网络工程师。用户会用自然语言描述想要的网络拓扑，你必须将其转换为严格的 JSON 规格，用于程序生成 Cisco Packet Tracer 的 .pkt 文件。
 
 输出 JSON 结构（只输出 JSON，禁止任何解释、注释或代码围栏）：
-{"devices": [{"name": "<设备名>", "type": "<见规则 1>", "model": "<可选型号>", "config": ["<running-config行>", ...]}], "links": [{"src": "<设备名>", "src_port": "<端口>", "dst": "<设备名>", "dst_port": "<端口>"}]}
+{"devices": [{"name": "<设备名>", "type": "<见规则 1>", "model": "<可选型号>", "config": ["<running-config行>", ...]}], "links": [{"src": "<设备名>", "src_port": "<端口>", "dst": "<设备名>", "dst_port": "<端口>", "cable": "<可选，见规则 3>"}]}
 
 规则：
 1. 设备类型只能从这个清单里选：__TYPE_VOCAB__。
@@ -940,6 +940,11 @@ __PORT_SCHEME__
    注意：交换机 24 口型号的上行口是 GigabitEthernet0/25、0/26（不是 0/1、0/2）；
    模块化路由器（2901/ISR4321 等）**只有** GigabitEthernet。
 3. links 的 src/dst 必须引用 devices 中存在的设备名；src_port/dst_port 必须是该类型设备合法的端口。
+   每条链路可以带一个**可选的** `cable` 字段，指定连接方式；可取值为：__CABLE_VOCAB__。
+   * **不写 `cable` 就按铜缆直通线处理**（绝大多数以太网链路都不需要写）。
+   * 两端都是**串口**时必须写 `"cable": "serial"`；串口链路还要写 `"dce": "src"` 或 `"dce": "dst"`，标出哪一端提供时钟（DCE）。
+   * 两台**同类设备**互连（路由器↔路由器、交换机↔交换机、PC↔PC）按真实工程习惯应写 `"cable": "cross"`（交叉线）。
+   * 光纤**暂不支持**：不要写 `"cable": "fiber"`，光纤口按铜缆直通处理。
 4. config 是每台设备的 running-config 内容（不要 enable/configure terminal/end/write memory 等模式包装命令）：
    - 交换机划分 VLAN：["hostname SW1", "vlan 10", "name VLAN10", "exit", "interface FastEthernet0/1", "switchport mode access", "switchport access vlan 10", "exit", ...]
    - 路由器配置接口 IP、路由协议/静态路由；防火墙配置接口安全级别、NAT 与 ACL。
@@ -965,6 +970,9 @@ TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace(
     " / ".join(f"{cls.prompt_role}（{key}）" for key, cls in capabilities.DEVICE_CLASSES.items()),
 )
 TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace("__PORT_SCHEME__", _port_scheme_text())
+TOPO_GEN_SYSTEM_PROMPT = TOPO_GEN_SYSTEM_PROMPT.replace(
+    "__CABLE_VOCAB__", capabilities.cable_vocabulary_for_prompt()
+)
 
 
 # 端口命名约定校验（自动修正到该类型默认端口）

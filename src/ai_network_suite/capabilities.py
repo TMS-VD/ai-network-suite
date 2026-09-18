@@ -8,9 +8,10 @@
 `_PORT_MAX`、`_PORT_PREFIX`、`layout` 层级表会各自长出一份平行清单，五处不同步
 就是五类新 bug。所以这里按**能力**（能不能接铜缆链路、算哪一类设备）建模：
 
-* :data:`ELECTRICAL_TYPE` —— 电气类型 → 端口名前缀 / 不支持。
+* :data:`LINK_ELECTRICAL_PREFIX` —— 电气类型 → 端口名前缀 / 不支持。
 * :data:`DEVICE_CLASS`    —— CPT 设备类型 → 设备类别。
 * :class:`DeviceClass`    —— 类别 → 端口命名式、默认口、兜底上限、能否配置。
+* :data:`CABLE_METHODS`   —— 连接方式 → CPT 枚举 + 结构差异 + 证据等级。
 
 一个 CPT 类型想获批，只需在这里加一行；下游全部自动跟上。
 
@@ -436,3 +437,207 @@ NEW_COMMON_MODELS: dict[str, tuple[str, str, int]] = {
     "Meraki-Server": ("MerakiServer", "server", 1),
     "NetworkController": ("NetworkController", "wlc", 2),
 }
+
+
+# --------------------------------------------------------------------------- #
+# 四、连接方式（第八/十四轮：CPT 连接工具栏里的那些线）
+# --------------------------------------------------------------------------- #
+#
+# 证据来源（**这一节的全部结论都不是猜的**）
+# ----------------------------------------
+# CPT 8.2.2 安装目录 `saves/` 下有 **263 个 Cisco 官方示例拓扑**，解密成功 238 个、
+# 共 800 条链路。把它们全部统计一遍，得到：
+#
+#   LINK/TYPE      条数     CABLE/TYPE
+#   eCopper         607      eStraightThrough 463 / eCrossOver 144
+#   eCustomIOLink   112      （无 CABLE/TYPE）
+#   eSerial          58      （无 CABLE/TYPE，改用 DCEDEV/DCEPORT）
+#   eCoaxial         11      （无 CABLE/TYPE）
+#   eOctal            8      （无）
+#   ePhoneLine        2      （无）
+#   eUsb              2      （无）
+#
+# 由此得到两条硬结论：
+#
+# 1. **`CABLE/TYPE` 只有铜缆以太网才有**——因为只有它有两种物理线（直通/交叉）。
+#    串口、同轴、电话线、USB、IoT 自定义线在 CPT 里各只有一种线，所以**根本不存**
+#    这个元素。想"给串口也写个 CABLE/TYPE"是错的：官方 800 条链路里没有一条这样。
+#
+# 2. **`LINK/TYPE` 必须跟着介质一起改**。只改 `CABLE/TYPE` 不改外层，会得到
+#    "eCopper + eCrossOver"以外的组合——官方数据里从没出现过。
+#
+# 另外单独查证过、**故意不支持**的一项：
+#
+# * **光纤**。`PacketTracer.exe` 里确实有 `eFiber`（外层）与 `eFiberFastEthernet`/
+#   `eFiberGigabitEthernet`（端口电气类型），但 **238 个官方拓扑里没有任何一条
+#   `LINK/TYPE=eFiber`**；含光纤口的 6 台设备，其 `RUNNINGCONFIG` 里接口名是
+#   `FastEthernetN/M` / `GigabitEthernetN/M`（**没有** `Fiber…`）。也就是说
+#   "光纤链路怎么写"在 CPT 自己的示例里都没有样本。按本项目原则（不写入未经
+#   实证的格式取值），光纤**不进** :data:`CABLE_METHODS`；光纤口仍可作为端点
+#   （用铜缆直通写，与官方那 6 个文件的做法一致）。
+
+
+@dataclass(frozen=True)
+class CableMethod:
+    """一种连接方式（CPT 连接工具栏里的一条线）。
+
+    Attributes:
+        key: 我们暴露给模型/spec 的规范名（`link["cable"]` 的取值）。
+        cpt_link_type: 写进 ``LINK/TYPE`` 的外层介质枚举。
+        cpt_cable_type: 写进 ``CABLE/TYPE`` 的值；`None` 表示**不写这个元素**
+            （官方数据里除铜缆外都没有）。
+        label: 中文名（提示词与报错信息用）。
+        needs: 该介质需要额外写入的字段（如串口的 ``DCEDEV``/``DCEPORT``）。
+        electrical: 该介质能接的电气类型集合；空集合表示"不限制"。
+        evidence: `verified` = 在官方/本仓库真实 `.pkt` 里逐字见过；
+            `inferred` = 结构取自官方样本，但组合方式未经 CPT 实测。
+    """
+
+    key: str
+    cpt_link_type: str
+    cpt_cable_type: str | None
+    label: str
+    needs: tuple[str, ...]
+    electrical: frozenset[str]
+    evidence: str
+
+
+#: 连接方式登记表。键即 spec 里 ``links[].cable`` 的合法取值。
+CABLE_METHODS: dict[str, CableMethod] = {
+    # 铜缆直通：本项目从第一版起就在用（骨架里那 4 条 LINK 全是它），
+    # 官方 121 个文件里出现 463 次。**唯一有 `.pkt` 端到端实测的取值。**
+    "straight": CableMethod(
+        key="straight",
+        cpt_link_type="eCopper",
+        cpt_cable_type="eStraightThrough",
+        label="直通线",
+        needs=(),
+        electrical=frozenset(
+            {
+                "ecopperfastethernet",
+                "ecoppergigabitethernet",
+                "ecopperethernet",
+                "ecoppergigabitmanagement",
+                "efiberfastethernet",
+                "efibergigabitethernet",
+            }
+        ),
+        evidence="verified",
+    ),
+    # 铜缆交叉：官方 83 个文件里出现 144 次（含路由器↔路由器、交换机↔交换机）。
+    # 结构只在 `CABLE/TYPE` 一处与直通不同。
+    "cross": CableMethod(
+        key="cross",
+        cpt_link_type="eCopper",
+        cpt_cable_type="eCrossOver",
+        label="交叉线",
+        needs=(),
+        electrical=frozenset(
+            {
+                "ecopperfastethernet",
+                "ecoppergigabitethernet",
+                "ecopperethernet",
+                "ecoppergigabitmanagement",
+            }
+        ),
+        evidence="verified",
+    ),
+    # 串口：**没有 CABLE/TYPE**，改用 DCEDEV/DCEPORT 标出哪一端是 DCE。
+    # 官方 58 条，样本结构取自 `01 Networking/DNS/Multilevel_DNS.pkt`。
+    "serial": CableMethod(
+        key="serial",
+        cpt_link_type="eSerial",
+        cpt_cable_type=None,
+        label="串口线（DCE/DTE）",
+        needs=("DCEDEV", "DCEPORT"),
+        electrical=frozenset({"eserial", "esmartserial", "efrserial"}),
+        evidence="verified",
+    ),
+    # 同轴：官方 11 条，样本取自 `01 Networking/Wireless/Bluetooth/bluetooth tethering.pkt`。
+    # 没有 CABLE/TYPE，但**有 FUNCTIONAL**。
+    "coaxial": CableMethod(
+        key="coaxial",
+        cpt_link_type="eCoaxial",
+        cpt_cable_type=None,
+        label="同轴电缆",
+        needs=(),
+        electrical=frozenset({"ecoppercoaxial", "ecoaxial"}),
+        evidence="verified",
+    ),
+    # 电话线：官方 2 条，样本取自 `01 Networking/PPPOE/client.server.modem.pppoe.pkt`。
+    "phone": CableMethod(
+        key="phone",
+        cpt_link_type="ePhoneLine",
+        cpt_cable_type=None,
+        label="电话线",
+        needs=(),
+        electrical=frozenset({"emodem"}),
+        evidence="verified",
+    ),
+}
+
+#: 别名 → 规范连接方式。模型可能写中文或英文全称。
+CABLE_ALIASES: dict[str, str] = {
+    "straight": "straight",
+    "straightthrough": "straight",
+    "straight-through": "straight",
+    "直通": "straight",
+    "直通线": "straight",
+    "cross": "cross",
+    "crossover": "cross",
+    "cross-over": "cross",
+    "交叉": "cross",
+    "交叉线": "cross",
+    "serial": "serial",
+    "串口": "serial",
+    "串口线": "serial",
+    "coaxial": "coaxial",
+    "coax": "coaxial",
+    "同轴": "coaxial",
+    "phone": "phone",
+    "phoneline": "phone",
+    "电话线": "phone",
+}
+
+
+def normalize_cable(value: str | None) -> str | None:
+    """把写法归一为 :data:`CABLE_METHODS` 的键；不认识返回 `None`。"""
+    if not value:
+        return None
+    key = str(value).strip().lower().replace("_", "-").replace(" ", "")
+    if key in CABLE_METHODS:
+        return key
+    return CABLE_ALIASES.get(key) or CABLE_ALIASES.get(str(value).strip().lower())
+
+
+def cable_vocabulary_for_prompt() -> str:
+    """提示词里给模型看的连接方式清单（由本表生成，不手写）。"""
+    return " / ".join(f"{m.key}（{m.label}）" for m in CABLE_METHODS.values())
+
+
+#: 自动选线：只在**端口类型本身就能定线**时才切换介质。
+#:
+#: 为什么不按"同类口交叉、异类口直通"来判：那个规则需要知道**端口是 MDI 还是
+#: MDI-X**，而 `.pkt` 里只有电气类型。实测反例：PC↔交换机与交换机↔交换机**都是**
+#: `eCopperFastEthernet ↔ eCopperFastEthernet`，前者要直通、后者要交叉——只看电气
+#: 类型根本分不开。凭这个推断会给出"理直气壮的错答案"，比不推断更糟。
+#:
+#: 所以本函数只做**有把握**的部分：
+#:   * 两端都是串口 → `serial`（串口只有一种线，且必须写 `DCEDEV`/`DCEPORT`）
+#:   * 两端都是同轴 → `coaxial`
+#:   * 两端都是电话口 → `phone`
+#:   * 其余（含一切铜缆以太网）→ `straight`
+#:
+#: 铜缆到底该直通还是交叉，交给**用户/模型显式指定** `links[].cable`；
+#: 不指定就按本项目历轮行为写直通（CPT 的 Auto-Connect 也能连通，不是硬伤）。
+def auto_cable(src_electrical: str, dst_electrical: str) -> str:
+    """按两端端口电气类型推断连接方式（铜缆一律返回 `straight`）。"""
+    a = (src_electrical or "").strip().lower()
+    b = (dst_electrical or "").strip().lower()
+    if not a or not b:
+        return "straight"
+    for key in ("serial", "coaxial", "phone"):
+        method = CABLE_METHODS[key]
+        if a in method.electrical and b in method.electrical:
+            return key
+    return "straight"

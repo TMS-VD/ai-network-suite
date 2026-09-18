@@ -405,6 +405,36 @@ MUTATIONS: list[tuple[str, str, str, str, list[str]]] = [
         "    return False",
         ["tests/test_security.py"],
     ),
+    # --- 第十五轮：连接方式（`capabilities.CABLE_METHODS`）---
+    # 三条都对应"实测出来的事实"，不是形式化的覆盖率填充：
+    #   K1 改的是"只有铜缆才写 CABLE/TYPE"这条结论；
+    #   K2 改的是"外层 LINK/TYPE 必须跟着介质改"；
+    #   K3 改的是"串口必须有 DCE 字段"。
+    (
+        "K1 非铜缆介质也写 CABLE/TYPE（偏离官方 800 条链路的事实）",
+        "src/ai_network_suite/topology_builder.py",
+        "    if method.cpt_cable_type:\n        if existing is None:\n"
+        '            existing = ET.SubElement(cable, "TYPE")\n'
+        "        existing.text = method.cpt_cable_type\n",
+        "    if True:\n        if existing is None:\n"
+        '            existing = ET.SubElement(cable, "TYPE")\n'
+        '        existing.text = method.cpt_cable_type or "eStraightThrough"\n',
+        ["tests/test_cable_methods.py"],
+    ),
+    (
+        "K2 只改 CABLE/TYPE 不改外层 LINK/TYPE",
+        "src/ai_network_suite/topology_builder.py",
+        "    type_el.text = method.cpt_link_type",
+        "    pass  # 变异：不改外层",
+        ["tests/test_cable_methods.py"],
+    ),
+    (
+        "K3 串口不写 DCE 字段",
+        "src/ai_network_suite/topology_builder.py",
+        '    if "DCEDEV" in method.needs:',
+        "    if False:",
+        ["tests/test_cable_methods.py"],
+    ),
 ]
 
 

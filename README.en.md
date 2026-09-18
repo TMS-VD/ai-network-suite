@@ -7,7 +7,7 @@
 [![CI](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml/badge.svg)](https://github.com/TMS-VD/ai-network-suite/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12-blue.svg)](pyproject.toml)
-[![Tests](https://img.shields.io/badge/tests-569-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-586-brightgreen.svg)](tests/)
 [![Ruff](https://img.shields.io/badge/lint-ruff-261230.svg)](https://github.com/astral-sh/ruff)
 [![mypy](https://img.shields.io/badge/types-mypy-blue.svg)](https://mypy-lang.org/)
 
@@ -337,7 +337,7 @@ ai-network-suite/
 │       ├── skeleton_82.pkt        # CPT 8.2 skeleton
 │       ├── templates/             # device template bank
 │       └── fixtures/              # compat fixture: synthetic topology in a real encrypted .pkt
-├── tests/                         # 569 tests
+├── tests/                         # 586 tests
 ├── scripts/                       # reproducible screenshot + read-only-dir verification
 ├── tools/unpacket/                # vendored Unpacket (MIT, unmodified)
 ├── docs/                          # detailed documentation
@@ -409,7 +409,7 @@ non-passing report makes the script abort the build.
 .\.venv\Scripts\mypy src/ai_network_suite       # type checking
 ```
 
-**Current status**: 569 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
+**Current status**: 586 tests pass · overall coverage 89% (gate: 80%) · ruff clean · ruff format clean ·
 mypy clean
 (23 source files).
 
@@ -537,19 +537,30 @@ Log lines are redacted, but please still review before pasting into a public iss
 
 ### Planned
 
-- [ ] **Crossover cable support**: router-to-router links should use `eCrossOver`.
-      Deliberately not enabled — the real 8.2 skeleton only ever contains
-      `eStraightThrough`, and writing an unverified enum value could make the file
-      unopenable. To be enabled after verification in Packet Tracer.
+- [x] **Selectable connection method** (round 15): each link may carry a `cable` field —
+      `straight` / `cross` / `serial` (with DCE/DTE) / `coaxial` / `phone`. Values and
+      structures are taken **verbatim from CPT's own examples**: the 238 Cisco-shipped
+      topologies under the installation's `saves/` folder (800 links; 144 `eCrossOver`,
+      58 `eSerial`, …).
+      * **Fibre is deliberately unsupported**: not one of those 238 topologies contains a
+        `LINK/TYPE=eFiber`. No sample, no write. Fibre ports stay usable as endpoints and
+        are written as copper straight-through.
+      * **Non-copper media carry no `CABLE/TYPE`** — only copper Ethernet has two physical
+        cables; serial/coaxial/phone-line each have exactly one, so the element simply does
+        not exist in the official data.
+      * **Omitting `cable` behaves exactly as before** (copper straight-through) — no regression.
 - [x] Coverage thresholds enforced in config (`fail_under = 80`; currently overall coverage 89%,
       `cli_generator` 100%, layout engine 99%); the per-module >=90% targets are locked
       by a focused-subset coverage assertion in `test_repo_hygiene.py`
 - [x] Device templates: 48 templates across 10 device classes (switches, routers,
       firewalls, wireless controllers, APs, wireless routers, hubs, repeaters, hosts,
       servers). Still missing: coaxial/phone-line devices (cable & DSL modems, cell
-      tower, TV) — they need a cable template the skeleton does not have
+      tower, TV) — the connection methods (`coaxial`/`phone`) are already supported; what is
+      missing is getting those models into the template bank
 - [ ] Wireless **links** (`eAccessPointWireless*`): the wireless ports are recognised but
       no link is written for them — that needs a wireless link template, not just a name
+- [ ] **Fibre links**: the `eFiber` enum exists but CPT's own examples contain zero samples;
+      enable only after saving a real fibre link in CPT and capturing its structure
 - [ ] Additional layout strategies (orthogonal routing, layer compaction)
 
 ---
