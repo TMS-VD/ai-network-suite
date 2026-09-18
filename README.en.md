@@ -422,16 +422,16 @@ GUI tests skip automatically in headless environments.
 ## Extending device templates
 
 The template bank (`src/ai_network_suite/resources/templates/`) decides which device models
-can be generated. It currently holds **48 templates across 10 device classes** (switches,
+can be generated. It currently holds **52 templates across 10 device classes** (switches,
 routers, firewalls, wireless controllers, access points, wireless routers, hubs, repeaters,
-hosts, servers).
+hosts, servers, plus coaxial/phone-line devices).
 
 **Check the class before the model**: whether a CPT device is usable depends on it having a
-**copper port that can carry a link** (the skeleton only ships a copper straight-through
-cable template). Wireless, Bluetooth, coaxial and phone-line ports are not link endpoints —
-149 of the 192 devices in the device library have such ports; they get no port name and do
-not belong in the bank. That is why `SMARTPHONE-PT` / `TabletPC-PT` were rejected (0 usable
-ports).
+**port that can carry a link** (until round 15 the skeleton only shipped a copper
+straight-through cable template; straight/cross/serial/coaxial/phone/fibre are all supported
+now). Wireless and Bluetooth ports are not link endpoints — 149 of the 192 devices in the
+device library have such ports; they get no port name and do not belong in the bank. That is
+why `SMARTPHONE-PT` / `TabletPC-PT` were rejected (0 usable ports).
 
 To add a model:
 
